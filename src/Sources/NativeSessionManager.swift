@@ -361,11 +361,13 @@ final class NativeSessionManager: ObservableObject {
             .nilIfEmpty
         let authFilePath = account.filePath
 
-        // Antigravity IDE keeps state.vscdb open; quit first when restart-on-switch is on
-        // so the oauthToken write is not blocked / overwritten.
-        if (type == .antigravity || type == .cursor), restartApp {
+        let desktopAccountUuid = type == .claude ? await ClaudeDesktopSession.accountUuid(for: authFilePath) : nil
+
+        // These apps rewrite their login stores on quit, so quit before writing.
+        if (type == .antigravity || type == .cursor || type == .claude), restartApp {
             _ = await quitApps(for: type)
         }
+        let desktopAppRunning = type == .claude && ClaudeDesktopSession.isAppRunning
 
         let (writeError, sideStores): (String?, AntigravitySideStores?) = await Task.detached(
             priority: .userInitiated
@@ -379,7 +381,7 @@ final class NativeSessionManager: ObservableObject {
                         email: email,
                         alsoUpdateAuthFile: authFilePath
                     )
-                case .claude: try writeClaudeAuth(from: src)
+                case .claude: try writeClaudeAuth(from: src, accountUuid: desktopAccountUuid)
                 case .gemini: try writeGoogleAuth(from: src, email: email)
                 case .antigravity: return (nil, try writeAntigravityAuth(from: src, email: email))
                 case .cursor: try writeCursorAuth(from: src)
@@ -403,11 +405,22 @@ final class NativeSessionManager: ObservableObject {
             }
         }.value
 
-        if let writeError { return .failure(message: writeError) }
+        if let writeError {
+            if type == .claude, restartApp { _ = await relaunchApps(for: type) }
+            return .failure(message: writeError)
+        }
 
         // Recorded before the next suspension point, so a quota sweep that runs while
         // the app relaunches already sees the user's choice.
         if !automatic { AntigravityAutoRouter.noteManualSwitch(to: account) }
+
+        var desktopNote = ""
+        if type == .claude {
+            desktopNote = await Task.detached(priority: .userInitiated) {
+                Self.switchClaudeDesktop(to: desktopAccountUuid, appRunning: desktopAppRunning,
+                                         label: account.baseDisplayName)
+            }.value
+        }
 
         // Update live identity from disk immediately (full account list refresh follows via UI).
         redetectCurrent(type, among: [account])
@@ -416,11 +429,11 @@ final class NativeSessionManager: ObservableObject {
             ?? account.baseDisplayName
         var msg = "Switched \(type.displayName) to \(targetName)."
         if type == .kiro {
-            msg += " Start a new Kiro CLI session to use it."
+            msg += " VibeRouter's proxy uses it from the next request; start a new Kiro CLI session to use it there."
         } else if restartApp {
             // Antigravity was already quit above; only relaunch.
             let restarted: [String]
-            if type == .antigravity || type == .cursor {
+            if type == .antigravity || type == .cursor || type == .claude {
                 restarted = await relaunchApps(for: type)
             } else {
                 restarted = await restartApps(for: type)
@@ -433,6 +446,7 @@ final class NativeSessionManager: ObservableObject {
         } else {
             msg += " Restart the app (or enable restart-on-switch in Settings) to load it."
         }
+        msg += desktopNote
         switch sideStores?.cli {
         case .updated:
             msg += " agy CLI switched too; restart running agy sessions to load it."
@@ -570,7 +584,33 @@ final class NativeSessionManager: ObservableObject {
         try AccountCredentialStore.save(snap, in: authFile.deletingLastPathComponent())
     }
 
-    private func writeClaudeAuth(from src: [String: Any]) throws {
+    /// Swap the Claude desktop app's claude.ai login. Returns a note for the switch message.
+    nonisolated static func switchClaudeDesktop(
+        to accountUuid: String?,
+        appRunning: Bool,
+        label: String,
+        session: ClaudeDesktopSession = .live
+    ) -> String {
+        guard FileManager.default.fileExists(atPath: session.appSupport.path) else { return "" }
+        guard !appRunning else {
+            return " The Claude app was open, so it kept its login; turn on restart-on-switch to switch it too."
+        }
+        guard let accountUuid else {
+            return " Could not identify \(label) for the Claude app, so the app kept its login."
+        }
+        do {
+            switch try session.switchTo(accountUuid: accountUuid) {
+            case .restored:
+                return " Claude app signed in as \(label)."
+            case .needsSignIn:
+                return " Sign in to the Claude app as \(label) once; VibeRouter keeps that login for later switches."
+            }
+        } catch {
+            return " Could not switch the Claude app: \(error.localizedDescription)"
+        }
+    }
+
+    private func writeClaudeAuth(from src: [String: Any], accountUuid: String? = nil) throws {
         guard let access = nonEmpty(src["access_token"]) else {
             throw SwitchError.missingToken("access_token")
         }
@@ -616,6 +656,8 @@ final class NativeSessionManager: ObservableObject {
             for configURL in configURLs {
                 var config = readJSON(configURL) ?? [:]
                 var oauthAccount = (config["oauthAccount"] as? [String: Any]) ?? [:]
+                let sameEmail = (oauthAccount["emailAddress"] as? String)?.caseInsensitiveCompare(email) == .orderedSame
+                if accountUuid != nil || !sameEmail { oauthAccount["accountUuid"] = accountUuid }
                 oauthAccount["emailAddress"] = email
                 config["oauthAccount"] = oauthAccount
                 _ = try? backupThenWrite(json: config, to: configURL)

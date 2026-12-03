@@ -73,6 +73,10 @@ openai-compatibility:
       User-Agent: viberouter/1.0
       x-opencode-session: viberouter
     models:
+      - alias: deepseek-v4.1-flash
+        name: deepseek-v4.1-flash
+      - alias: glm-5.3
+        name: glm-5.3
       - alias: glm-5.3-flash
         name: glm-5.3-flash
       - alias: glm-5.2

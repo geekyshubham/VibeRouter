@@ -67,15 +67,22 @@ actor ClaudeNativeSessionRefresh {
 
     """
 
-    static func requestNativeRefresh(executable override: String? = nil, timeout: TimeInterval = 45,
-                                     configDir: URL? = nil) -> Bool {
+    /// The installed Claude Code CLI, in the places its installers put it.
+    static func claudeExecutable() -> String? {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         let candidates = [home.appendingPathComponent(".local/bin/claude").path,
                           "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
                           home.appendingPathComponent(".claude/local/claude").path]
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { "\($0)/claude" }
-        guard let executable = override ?? candidates.first(where: { fm.isExecutableFile(atPath: $0) }) else { return false }
+        return candidates.first(where: { fm.isExecutableFile(atPath: $0) })
+    }
+
+    static func requestNativeRefresh(executable override: String? = nil, timeout: TimeInterval = 45,
+                                     configDir: URL? = nil) -> Bool {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        guard let executable = override ?? claudeExecutable() else { return false }
         // One helper per native credential store, including separate app/CLI
         // processes. Keep the lease until the child exits, even after a timeout.
         let leaseName = configDir.map {

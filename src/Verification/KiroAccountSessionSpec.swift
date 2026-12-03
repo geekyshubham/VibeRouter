@@ -39,7 +39,7 @@ enum KiroAccountSessionSpec {
         if case .failure(let message) = ConfiguredAccountImporter.importKiroCLI(home: home, authDirectory: auth) {
             preconditionFailure(message)
         }
-        let firstFiles = try FileManager.default.contentsOfDirectory(atPath: auth.path)
+        let firstFiles = try FileManager.default.contentsOfDirectory(atPath: auth.path).filter { $0.hasSuffix(".json") }
         check(firstFiles.count == 1, "CLI import saves an account")
 
         let aws: [String: Any] = ["type": "kiro", "auth_method": "idc", "email": "free@example.com",
@@ -64,7 +64,7 @@ enum KiroAccountSessionSpec {
         if case .failure(let message) = ConfiguredAccountImporter.importKiroCLI(home: home, authDirectory: auth) {
             preconditionFailure(message)
         }
-        let allFiles = try FileManager.default.contentsOfDirectory(atPath: auth.path)
+        let allFiles = try FileManager.default.contentsOfDirectory(atPath: auth.path).filter { $0.hasSuffix(".json") }
         check(allFiles.count == 2, "switch preserves both imported accounts")
         try KiroCLISession.apply(social, home: home)
         let restored = KiroCLISession.currentPayload(home: home)!

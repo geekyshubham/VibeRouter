@@ -7,7 +7,7 @@ struct ConfigProviderAuthRecord: Equatable {
 }
 
 enum ConfigComposer {
-    static let uiMetadataKeys: Set<String> = ["display-name", "help-text", "icon-system"]
+    static let uiMetadataKeys: Set<String> = ["display-name", "help-text", "icon-system", ProviderModelDiscovery.optOutKey]
     static let runtimeEditableTopLevelKeys: Set<String> = ["api-keys"]
     /// Subtrees the management console edits at runtime; they are deep-merged
     /// over the composed root on every regeneration so console changes survive.

@@ -46,7 +46,6 @@ enum ManualTokenImporter {
                 case .success(let message):
                     imported.append(message)
                     if account.type == .codex {
-                        _ = CodexWorkspaceCredentials.materializeSeatAuthFiles(authDirectory: authDirectory)
                         AuthAccountLifecycle.clearTombstonesForPresentCodexSeats(authDirectory: authDirectory)
                     } else if let email = account.record["email"] as? String {
                         AuthAccountLifecycle.clearTombstone(
@@ -374,9 +373,10 @@ enum ManualTokenImporter {
             "expired": firstString(raw, keys: ["expired", "expires_at", "expiresAt"]) ?? iso(now.addingTimeInterval(3600)),
             "last_refresh": iso(now),
         ]
-        for key in ["client_id", "clientId", "client_secret", "clientSecret", "client_id_hash", "clientIdHash", "auth_method", "authMethod", "provider", "start_url", "profile_arn", "profileArn", "user_id", "userId", "id_token", "idToken", "oauth_flow", "oauthFlow", "client_secret_expires_at"] {
+        for key in ["client_id", "clientId", "client_secret", "clientSecret", "client_id_hash", "clientIdHash", "auth_method", "authMethod", "provider", "start_url", "startUrl", "profile_arn", "profileArn", "user_id", "userId", "id_token", "idToken", "oauth_flow", "oauthFlow", "client_secret_expires_at"] {
             if let value = firstString(raw, keys: [key]) {
                 switch key {
+                case "startUrl": record["start_url"] = value
                 case "clientId": record["client_id"] = value
                 case "clientSecret": record["client_secret"] = value
                 case "clientIdHash": record["client_id_hash"] = value

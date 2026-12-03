@@ -61,6 +61,60 @@ final class AntigravityCLISwitchTests: XCTestCase {
         XCTAssertEqual(out["refresh_token"] as? String, "1//keep")
     }
 
+    /// agy 1.5's go-keyring login: the email it reports sits beside the token, not inside it.
+    private let agyStoredLogin: [String: Any] = [
+        "auth_method": "consumer",
+        "id_token_email": "old@example.com",
+        "writer_id": "synthetic-writer",
+        "token": [
+            "access_token": "ya29.old",
+            "refresh_token": "1//old",
+            "token_type": "Bearer",
+            "expiry": "2026-01-01T00:00:00Z",
+        ],
+    ]
+
+    func testAgyReportedEmailFollowsTheSwitch() throws {
+        let out = try XCTUnwrap(update(agyStoredLogin))
+        XCTAssertEqual(out["id_token_email"] as? String, "new@example.com")
+        XCTAssertEqual(out["auth_method"] as? String, "consumer")
+        XCTAssertEqual(out["writer_id"] as? String, "synthetic-writer")
+        let token = try XCTUnwrap(out["token"] as? [String: Any])
+        XCTAssertEqual(token["access_token"] as? String, "ya29.new_access")
+        XCTAssertNil(token["id_token_email"], "the email must not be copied into the token object")
+    }
+
+    func testAgyKeyringValueKeepsItsEncodingAndGetsTheNewEmail() throws {
+        let stored = "go-keyring-base64:" + (try JSONSerialization.data(withJSONObject: agyStoredLogin)).base64EncodedString()
+        let updated = try XCTUnwrap(AntigravityCLIToken.updateKeyringValue(
+            stored, accessToken: "ya29.new", refreshToken: "1//new", idToken: nil,
+            email: "new@example.com", expiry: expiry))
+        XCTAssertTrue(updated.hasPrefix("go-keyring-base64:"))
+        let snapshot = try XCTUnwrap(AntigravityCLIToken.snapshot(ofKeyringValue: updated))
+        XCTAssertEqual(snapshot.email, "new@example.com")
+        XCTAssertEqual(snapshot.refreshToken, "1//new")
+    }
+
+    func testEmailFallsBackToTheIDTokenClaim() throws {
+        let claims = try JSONSerialization.data(withJSONObject: ["email": "claim@example.com"])
+        let payload = claims.base64EncodedString()
+            .replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+        let data = try JSONSerialization.data(withJSONObject: agyStoredLogin)
+        let out = try XCTUnwrap(AntigravityCLIToken.update(
+            data, accessToken: "ya29.new", refreshToken: nil, idToken: "e30.\(payload).sig",
+            email: nil, expiry: expiry))
+        XCTAssertEqual(AntigravityCLIToken.snapshot(of: out)?.email, "claim@example.com")
+    }
+
+    func testRenewalWithoutAnEmailLeavesTheStoredEmailAlone() throws {
+        let data = try JSONSerialization.data(withJSONObject: agyStoredLogin)
+        let out = try XCTUnwrap(AntigravityCLIToken.update(
+            data, accessToken: "ya29.renewed", refreshToken: nil, idToken: nil, email: nil, expiry: expiry))
+        XCTAssertEqual(AntigravityCLIToken.snapshot(of: out)?.email, "old@example.com")
+    }
+
     func testUnrecognizedFormatsAreRejected() {
         XCTAssertNil(update(["something": "else"]))
         XCTAssertNil(AntigravityCLIToken.update(

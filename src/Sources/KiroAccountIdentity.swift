@@ -7,16 +7,23 @@ enum KiroAccountIdentity {
     static func key(_ payload: [String: Any]) -> String? {
         if let user = value(payload, ["user_id", "userId"]) { return "user:" + user }
         if let email = email(payload) { return "email:" + email.lowercased() }
-        if let profile = value(payload, ["profile_arn", "profileArn"]) { return "profile:" + profile }
         return nil
     }
 
     static func email(_ payload: [String: Any]) -> String? {
-        let candidate = JWTEmailExtractor.email(from: value(payload, ["access_token", "accessToken"]))
-            ?? JWTEmailExtractor.email(from: value(payload, ["id_token", "idToken"]))
-            ?? value(payload, ["email", "username"])
-        // Older imports wrote "kiro-account" into every unidentified session.
-        return candidate.flatMap { $0.contains("@") ? $0 : nil }
+        let user = payload["userInfo"] as? [String: Any] ?? payload["user_info"] as? [String: Any] ?? [:]
+        let candidates = [
+            JWTEmailExtractor.email(from: value(payload, ["access_token", "accessToken"])),
+            JWTEmailExtractor.email(from: value(payload, ["id_token", "idToken"])),
+            value(payload, ["email", "emailAddress", "email_address"]),
+            value(user, ["email", "emailAddress", "email_address"]),
+            value(payload, ["username", "login"]),
+        ]
+        return candidates.compactMap { $0 }.first { $0.contains("@") }
+    }
+
+    static func displayIdentity(_ payload: [String: Any]) -> String? {
+        email(payload) ?? value(payload, ["user_id", "userId", "userID", "username", "login"])
     }
 
     static func sameAccount(_ a: [String: Any], _ b: [String: Any]) -> Bool {
@@ -32,22 +39,9 @@ enum KiroAccountIdentity {
             let normalizedRight = right == "builderid" ? "aws" : right
             if normalizedLeft != normalizedRight { return false }
         }
-        var matchedIdentity = false
-        for keys in [["user_id", "userId"], ["profile_arn", "profileArn"]] {
-            if let left = value(a, keys), let right = value(b, keys) {
-                guard left == right else { return false }
-                matchedIdentity = true
-            }
-        }
-        if let left = email(a), let right = email(b) {
-            guard left.caseInsensitiveCompare(right) == .orderedSame else { return false }
-            matchedIdentity = true
-        }
-        if matchedIdentity { return true }
-        for keys in [["refresh_token", "refreshToken"], ["access_token", "accessToken"]] {
-            if let left = value(a, keys), let right = value(b, keys), left == right { return true }
-        }
-        return false
+        // Organisation profiles and OIDC registrations are shared by members.
+        // The common matcher requires a person or matching credential lineage.
+        return AccountCredentialIdentity.sameAccount(a, b)
     }
 
     static func filename(_ payload: [String: Any]) -> String {

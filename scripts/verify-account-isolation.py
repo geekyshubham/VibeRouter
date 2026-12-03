@@ -17,7 +17,7 @@ objects = [str(p) for target in ["CLIProxyMenuBar", "Yams", "CYaml"]
 compiler = ["swiftc", "-parse-as-library", "-I", str(build / "Modules"),
             "-I", str(root / "src/.build/checkouts/Yams/Sources/CYaml/include"),
             "-F", str(build), "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", str(build)]
-test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests"]
+test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests"]
 test_sources = [(name, (root / f"src/Tests/{name}.swift").read_text()) for name in test_classes]
 methods = [(name, method, asynchronous, throwing) for name, source in test_sources
            for method, asynchronous, throwing in re.findall(r"func (test\w+)\(\)( async)?( throws)?\s*\{", source)]
@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory(prefix="viberouter-account-verification-") as d
         sources.append(str(test_file))
     subprocess.run([*compiler, *sources, *objects, "-o", str(binary)], check=True)
     subprocess.run([str(binary)], cwd=root, check=True)
-    for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec"]:
+    for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec", "ClaudeLoginExpirySpec"]:
         spec_source = Path(directory) / f"{name}.swift"
         spec_binary = Path(directory) / name
         spec_source.write_text("@testable import CLIProxyMenuBar\n" + (root / f"src/Verification/{name}.swift").read_text())

@@ -2,6 +2,152 @@ import XCTest
 @testable import CLIProxyMenuBar
 
 final class MultiAccountIsolationTests: XCTestCase {
+    func testSharedKiroOrganizationProfileCannotIdentifyItsMembers() {
+        let first: [String: Any] = ["type": "kiro", "auth_method": "idc", "profile_arn": "shared-org-profile",
+            "client_id": "shared-client", "client_secret": "shared-secret", "access_token": "access-a", "refresh_token": "refresh-a"]
+        var second = first
+        second["access_token"] = "access-b"
+        second["refresh_token"] = "refresh-b"
+        XCTAssertFalse(KiroAccountIdentity.sameAccount(first, second))
+        XCTAssertNil(KiroAccountIdentity.key(first))
+        var named = first
+        named["email"] = "member-a@example.test"
+        named["user_id"] = "member-a"
+        XCTAssertFalse(KiroAccountIdentity.sameAccount(named, second), "A CLI session without identity must not supply another member's quota or labels")
+        XCTAssertTrue(KiroAccountIdentity.sameAccount(named, first), "Matching credentials still identify an imported CLI session")
+        second["email"] = "member-b@example.test"
+        second["user_id"] = "member-b"
+        XCTAssertFalse(KiroAccountIdentity.sameAccount(named, second))
+    }
+
+    func testKiroDelayedMetadataConsolidatesDuplicateLoginsWithoutLosingAnotherMember() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var first = kiro("a")
+        first["auth_method"] = "idc"
+        let firstFile = try AccountCredentialStore.save(first, in: directory)
+        var second = kiro("new-a")
+        second["auth_method"] = "idc"
+        second["profile_arn"] = "shared-org-profile"
+        let secondFile = try AccountCredentialStore.save(second, in: directory)
+        var other = kiro("b")
+        other["auth_method"] = "idc"
+        other["email"] = "member-b@example.test"
+        other["user_id"] = "member-b"
+        let otherFile = try AccountCredentialStore.save(other, in: directory)
+        let otherBytes = try Data(contentsOf: otherFile)
+        let usage = NativeUsageFetcher.KiroAPIUsage(planName: "KIRO PRO", reportedPlan: "KIRO PRO",
+            totalUsed: 0, windows: [], userID: "member-a", email: "member-a@example.test")
+        NativeUsageFetcher.persistKiroMetadata(usage, matching: first, authFile: firstFile)
+        NativeUsageFetcher.persistKiroMetadata(usage, matching: second, authFile: secondFile)
+        let records = try authRecords(directory)
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(records.filter { $0["email"] as? String == "member-a@example.test" }.count, 1)
+        XCTAssertEqual(try Data(contentsOf: otherFile), otherBytes)
+    }
+
+    func testKiroMetadataIsBoundToQueriedTokenAndRepairsIncorrectLabels() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("kiro-member-a.json")
+        // Reproduce the reported state: A's token survived, but B's metadata was copied onto it.
+        let stored: [String: Any] = ["type": "kiro", "access_token": "access-a", "refresh_token": "refresh-a",
+            "profile_arn": "shared-org-profile", "email": "member-b@example.test", "user_id": "member-b"]
+        try write(stored, to: file)
+        let original = try Data(contentsOf: file)
+        var foreign = stored
+        foreign["access_token"] = "access-b"
+        let otherUsage = NativeUsageFetcher.KiroAPIUsage(planName: "KIRO PRO", reportedPlan: "KIRO PRO",
+            totalUsed: 0, windows: [], userID: "member-b", email: "member-b@example.test")
+        NativeUsageFetcher.persistKiroMetadata(otherUsage, matching: foreign, authFile: file)
+        XCTAssertEqual(try Data(contentsOf: file), original, "Even matching labels cannot authorize another token's metadata")
+        let ownUsage = NativeUsageFetcher.KiroAPIUsage(planName: "KIRO PRO", reportedPlan: "KIRO PRO",
+            totalUsed: 0, windows: [], userID: "member-a", email: "member-a@example.test")
+        NativeUsageFetcher.persistKiroMetadata(ownUsage, matching: stored, authFile: file)
+        let repaired = try XCTUnwrap(NativeUsageFetcher.readAuthPayload(at: file))
+        XCTAssertEqual(repaired["email"] as? String, "member-a@example.test")
+        XCTAssertEqual(repaired["user_id"] as? String, "member-a")
+        XCTAssertEqual(repaired["access_token"] as? String, "access-a")
+        XCTAssertEqual(repaired["refresh_token"] as? String, "refresh-a")
+    }
+
+    func testKiroOrganizationMembersSharingProfileStaySeparateWhenAddingAndReauthenticating() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var first = kiro("a")
+        first["profile_arn"] = "shared-org-profile"
+        first["email"] = "member-a@example.test"
+        first["user_id"] = "member-a"
+        let file = try AccountCredentialStore.save(first, in: directory)
+        let original = try Data(contentsOf: file)
+        var second = kiro("b")
+        second["profile_arn"] = "shared-org-profile"
+        second["email"] = "member-b@example.test"
+        second["user_id"] = "member-b"
+        let secondFile = try AccountCredentialStore.save(second, in: directory)
+        XCTAssertNotEqual(file, secondFile)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        second["access_token"] = "rotated-b"
+        second["refresh_token"] = "rotated-refresh-b"
+        XCTAssertEqual(try AccountCredentialStore.save(second, in: directory), secondFile)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(try authRecords(directory).count, 2)
+    }
+
+    func testKiroOrganizationLoginPreservesPortalAndRegion() throws {
+        let startURL = "https://company.awsapps.com/start"
+        try KiroAWSAuth.validateLogin(region: "eu-west-1", startURL: startURL)
+        var session = KiroAWSAuth.DeviceSession(clientID: "client", clientSecret: "secret",
+            deviceCode: "device", userCode: "code", verificationURL: "https://example.test",
+            interval: 5, expiresAt: Date().addingTimeInterval(600), region: "eu-west-1")
+        session.startURL = startURL
+        let record = KiroAWSAuth.authRecord(from: .init(accessToken: "access", refreshToken: "refresh", expiresIn: 3600), session: session)
+        XCTAssertEqual(record["start_url"] as? String, startURL)
+        XCTAssertEqual(record["region"] as? String, "eu-west-1")
+        XCTAssertTrue(KiroAWSAuth.isAWSSession(record))
+        XCTAssertTrue(AuthCommand.kiroOrganizationLogin(startURL: startURL, region: "eu-west-1").supportsCopyLink)
+        session.startURL = KiroAWSAuth.builderIDStartURL
+        XCTAssertEqual(KiroAWSAuth.authRecord(from: .init(accessToken: "access", refreshToken: "refresh", expiresIn: 3600), session: session)["start_url"] as? String, KiroAWSAuth.builderIDStartURL)
+        for (region, url) in [("", startURL), ("us-east-1.evil.test", startURL), ("us-east-1", "http://company.awsapps.com/start")] {
+            do {
+                try KiroAWSAuth.validateLogin(region: region, startURL: url)
+                XCTFail("Invalid login configuration accepted")
+            } catch { }
+        }
+    }
+
+    func testKiroIdentityUsesEmailThenUserIDForOrganizationAccounts() throws {
+        XCTAssertEqual(KiroAccountIdentity.email(["email": "kiro-account", "username": "member@example.test"]), "member@example.test")
+        XCTAssertEqual(KiroAccountIdentity.email(["userInfo": ["email": "member@example.test"]]), "member@example.test")
+        XCTAssertEqual(KiroAccountIdentity.email(["emailAddress": "member@example.test"]), "member@example.test")
+        let usage = NativeUsageFetcher.parseKiroLimits(["userInfo": ["email": "member@example.test", "userId": "user-a"]])
+        XCTAssertEqual(usage.email, "member@example.test")
+        XCTAssertEqual(usage.userID, "user-a")
+        let payload: [String: Any] = ["user_id": "user-a", "access_token": "opaque"]
+        XCTAssertEqual(KiroAccountIdentity.displayIdentity(payload), "user-a")
+        let account = AuthAccount(id: "kiro.json", email: KiroAccountIdentity.email(payload),
+            login: KiroAccountIdentity.displayIdentity(payload), type: .kiro, expired: nil,
+            filePath: URL(fileURLWithPath: "/tmp/kiro.json"), isDisabled: false)
+        XCTAssertEqual(account.baseDisplayName, "user-a")
+        XCTAssertFalse(KiroAccountIdentity.sameAccount(payload, ["user_id": "user-b", "access_token": "opaque"]))
+    }
+
+    func testKiroMetadataRequestUsesAWSProtocolAndRequestsEmail() throws {
+        let profile = "arn:aws:codewhisperer:eu-west-1:123:profile/member+one"
+        let request = try XCTUnwrap(NativeUsageFetcher.kiroLimitsRequest(payload: [
+            "accessToken": "opaque", "region": "eu-west-1", "profileArn": profile]))
+        XCTAssertEqual(request.url?.host, "codewhisperer.eu-west-1.amazonaws.com")
+        XCTAssertEqual(request.url?.path, "/")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "x-amz-target"), "AmazonCodeWhispererService.GetUsageLimits")
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first { $0.name == "isEmailRequired" }?.value, "true")
+        XCTAssertEqual(query?.first { $0.name == "profileArn" }?.value, profile)
+        let body = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]
+        XCTAssertEqual(body?["isEmailRequired"] as? Bool, true)
+        XCTAssertEqual(body?["profileArn"] as? String, profile)
+    }
+
     func testCodexImportsPreserveTwoWorkspacesForOneEmailAndReimportUpdatesOnlyOne() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -222,7 +222,8 @@ class AuthManager: ObservableObject {
                 let json = TokenRefreshService.flattenedAuth(raw)
 
                 let email = serviceType == .kiro ? KiroAccountIdentity.email(json) : json["email"] as? String
-                let login = json["login"] as? String
+                let login = (serviceType == .kiro ? KiroAccountIdentity.displayIdentity(json) : nil)
+                    ?? json["login"] as? String
                     ?? json["username"] as? String
                     ?? (serviceType == .opencodeGo || serviceType == .experientialLabs ? json["label"] as? String : nil)
                 let isDisabled = json["disabled"] as? Bool ?? false
@@ -272,25 +273,30 @@ class AuthManager: ObservableObject {
     /// One row per identity per provider.
     /// Identity includes the provider, login, scope, and token lineage or full API key.
     /// Prefer: enabled > session still usable > newer mtime > stable id.
-    private static func deduplicateAccounts(_ accounts: [AuthAccount]) -> [AuthAccount] {
+    static func deduplicateAccounts(_ accounts: [AuthAccount]) -> [AuthAccount] {
         guard accounts.count > 1 else { return accounts }
-
-        var bestByKey: [String: AuthAccount] = [:]
-        var order: [String] = []
-
+        let payloads = Dictionary(accounts.compactMap { account in
+            NativeUsageFetcher.readAuthPayload(at: account.filePath).map { (account.id, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+        var groups: [[AuthAccount]] = []
+        // ponytail: direct comparisons for small account lists; index only if lists grow large.
         for account in accounts {
-            let key = identityKey(for: account)
-            if let existing = bestByKey[key] {
-                if prefers(account, over: existing) {
-                    bestByKey[key] = account
+            let matches = groups.indices.filter { index in
+                groups[index].allSatisfy { other in
+                    guard let left = payloads[account.id], let right = payloads[other.id],
+                          AccountCredentialIdentity.provider(left) == AccountCredentialIdentity.provider(right) else { return false }
+                    return AccountCredentialIdentity.sameAccount(left, right)
                 }
-            } else {
-                bestByKey[key] = account
-                order.append(key)
+            }
+            if matches.count == 1 { groups[matches[0]].append(account) }
+            else { groups.append([account]) }
+        }
+        return groups.compactMap { group in
+            group.reduce(nil as AuthAccount?) { best, candidate in
+                guard let best else { return candidate }
+                return prefers(candidate, over: best) ? candidate : best
             }
         }
-
-        return order.compactMap { bestByKey[$0] }
     }
 
     /// Stable identity used only for UI/list dedupe (does not delete files on disk).

@@ -45,7 +45,8 @@ final class GrokUsageSyncTests: XCTestCase {
     func testNamedGrokAccountIgnoresCLITokenWithNoEmail() {
         let now = Date(timeIntervalSince1970: 1_788_000_000)
         let live = Self.jwt(exp: now.addingTimeInterval(6 * 3600))
-        let own = Self.jwt(exp: now.addingTimeInterval(6 * 3600))
+        // Distinct credentials represent different sessions; equal tokens prove the same login.
+        let own = Self.jwt(exp: now.addingTimeInterval(5 * 3600))
         let candidates = NativeUsageFetcher.grokBillingTokenCandidates(
             accountPayload: [
                 "email": "other@example.com",

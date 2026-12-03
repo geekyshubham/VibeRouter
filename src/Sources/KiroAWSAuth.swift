@@ -29,13 +29,14 @@ enum KiroAWSAuth {
 
     static func addAccount(
         region: String = defaultRegion,
+        startURL: String = builderIDStartURL,
         opensBrowser: Bool = true,
         onAuthURL: ((String) -> Void)? = nil,
         authDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cli-proxy-api")
     ) async -> ConfiguredAccountImportResult {
         do {
-            let session = try await startDeviceLogin(region: region)
+            let session = try await startDeviceLogin(region: region, startURL: startURL)
             if let url = URL(string: session.verificationURL) {
                 await MainActor.run {
                     if opensBrowser {
@@ -118,6 +119,7 @@ enum KiroAWSAuth {
         let expiresAt: Date
         let region: String
         var clientSecretExpiresAt: String? = nil
+        var startURL: String = builderIDStartURL
     }
 
     struct Tokens {
@@ -126,7 +128,18 @@ enum KiroAWSAuth {
         let expiresIn: Int
     }
 
-    static func startDeviceLogin(region: String) async throws -> DeviceSession {
+    static func validateLogin(region: String, startURL: String) throws {
+        guard region.range(of: #"^[a-z]{2}(-[a-z]+)+-\d+$"#, options: .regularExpression) != nil else {
+            throw LoginError.message("Enter the AWS Region hosting your Identity Center directory (for example us-east-1).")
+        }
+        guard let url = URL(string: startURL), url.scheme == "https", url.host != nil,
+              url.user == nil, url.password == nil, url.fragment == nil else {
+            throw LoginError.message("Enter a valid HTTPS Start URL from your organisation administrator.")
+        }
+    }
+
+    static func startDeviceLogin(region: String, startURL: String = builderIDStartURL) async throws -> DeviceSession {
+        try validateLogin(region: region, startURL: startURL)
         let oidc = oidcBase(region)
         let registerBody: [String: Any] = [
             "clientName": "Kiro",
@@ -136,7 +149,7 @@ enum KiroAWSAuth {
                 "urn:ietf:params:oauth:grant-type:device_code",
                 "refresh_token",
             ],
-            "issuerUrl": builderIDStartURL,
+            "issuerUrl": startURL,
         ]
         guard let registered = await postJSON(url: oidc + "/client/register", body: registerBody),
               let clientID = stringValue(registered, keys: ["clientId", "client_id"]),
@@ -148,7 +161,7 @@ enum KiroAWSAuth {
         let authBody: [String: Any] = [
             "clientId": clientID,
             "clientSecret": clientSecret,
-            "startUrl": builderIDStartURL,
+            "startUrl": startURL,
         ]
         guard let authorized = await postJSON(url: oidc + "/device_authorization", body: authBody),
               let deviceCode = stringValue(authorized, keys: ["deviceCode", "device_code"]),
@@ -159,7 +172,7 @@ enum KiroAWSAuth {
 
         let verification = stringValue(authorized, keys: ["verificationUriComplete", "verification_uri_complete"])
             ?? stringValue(authorized, keys: ["verificationUri", "verification_uri"])
-            ?? builderIDStartURL
+            ?? startURL
         let interval = (authorized["interval"] as? Int) ?? (authorized["interval"] as? Double).map { Int($0) } ?? 5
         let expiresIn = (authorized["expiresIn"] as? Int) ?? (authorized["expires_in"] as? Int) ?? 600
         return DeviceSession(
@@ -173,7 +186,8 @@ enum KiroAWSAuth {
             region: region,
             clientSecretExpiresAt: (registered["clientSecretExpiresAt"] as? Double).map {
                 isoString(Date(timeIntervalSince1970: $0))
-            }
+            },
+            startURL: startURL
         )
     }
 
@@ -221,7 +235,7 @@ enum KiroAWSAuth {
             "auth_method": "idc",
             "provider": "AWS",
             "region": session.region,
-            "start_url": builderIDStartURL,
+            "start_url": session.startURL,
             "client_id": session.clientID,
             "client_secret": session.clientSecret,
             "client_id_hash": clientIDHash(session.clientID),
@@ -252,7 +266,7 @@ enum KiroAWSAuth {
         do {
             try AccountCredentialStore.save(record, in: authDirectory)
             NotificationCenter.default.post(name: .authDirectoryChanged, object: nil)
-            return .success(message: "✓ Kiro AWS account saved. Signed in via Builder ID in the browser.")
+            return .success(message: "✓ Kiro AWS account saved" + (KiroAccountIdentity.displayIdentity(record).map { ": \($0)" } ?? "."))
         } catch {
             return .failure(message: error.localizedDescription)
         }

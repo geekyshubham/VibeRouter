@@ -21,6 +21,8 @@ enum AntigravityCLIToken {
         let refreshToken: String?
         let idToken: String?
         let expiry: Date?
+        /// The account agy reports itself signed in as (`id_token_email`), which it trusts without checking the token.
+        var email: String? = nil
     }
 
     static var tokenFileURL: URL {
@@ -136,7 +138,19 @@ enum AntigravityCLIToken {
         let refresh = refreshTokenKeys.lazy.compactMap { token[$0] as? String }.first
         let idToken = idTokenKeys.lazy.compactMap { token[$0] as? String }.first
         let expiry = expiryKeys.lazy.compactMap { parseExpiry(token[$0]) }.first
-        return Snapshot(accessToken: access, refreshToken: refresh, idToken: idToken, expiry: expiry)
+        return Snapshot(accessToken: access, refreshToken: refresh, idToken: idToken, expiry: expiry,
+                        email: storedEmail(in: root))
+    }
+
+    /// The first identity email in the stored login, `id_token_email` (agy's own field) first.
+    private static func storedEmail(in object: [String: Any]) -> String? {
+        for key in identityEmailKeys {
+            if let value = object[key] as? String, !value.isEmpty { return value }
+        }
+        for value in object.values {
+            if let child = value as? [String: Any], let found = storedEmail(in: child) { return found }
+        }
+        return nil
     }
 
     private static func tokenObject(in object: [String: Any]) -> [String: Any]? {
@@ -221,7 +235,8 @@ enum AntigravityCLIToken {
     private static let accessTokenKeys = ["access_token", "accessToken"]
     private static let refreshTokenKeys = ["refresh_token", "refreshToken"]
     private static let idTokenKeys = ["id_token", "idToken"]
-    private static let emailKeys = ["email", "user_email"]
+    /// agy keeps the signed-in email beside the token, not inside it: `{"id_token_email": …, "token": {…}}`.
+    private static let identityEmailKeys = ["id_token_email", "email", "user_email"]
     private static let expiryKeys = ["expiry", "expiry_date", "expiresAt", "expires_at", "expiry_timestamp"]
 
     /// Replace token fields in the existing `agy` token JSON, keeping every other field.
@@ -235,16 +250,43 @@ enum AntigravityCLIToken {
         expiry: Date
     ) -> Data? {
         guard let root = try? JSONSerialization.jsonObject(with: existing) as? [String: Any],
-              let updated = updateObject(
+              var updated = updateObject(
                   root,
                   accessToken: accessToken,
                   refreshToken: refreshToken,
                   idToken: idToken,
-                  email: email,
                   expiry: expiry
               )
         else { return nil }
+        if let email = email?.agyNonBlank ?? idToken.flatMap(emailClaim(ofIDToken:)) {
+            updated = replacingEmails(in: updated, with: email)
+        }
         return try? JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// Rewrite every identity email in the tree. agy reads `id_token_email` at the top level
+    /// and believes it over the token, so leaving it behind keeps agy on the previous account.
+    private static func replacingEmails(in object: [String: Any], with email: String) -> [String: Any] {
+        var out = object
+        for (key, value) in object {
+            if identityEmailKeys.contains(key), value is String {
+                out[key] = email
+            } else if let child = value as? [String: Any] {
+                out[key] = replacingEmails(in: child, with: email)
+            }
+        }
+        return out
+    }
+
+    private static func emailClaim(ofIDToken token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return (claims["email"] as? String)?.agyNonBlank
     }
 
     private static func updateObject(
@@ -252,7 +294,6 @@ enum AntigravityCLIToken {
         accessToken: String,
         refreshToken: String?,
         idToken: String?,
-        email: String?,
         expiry: Date
     ) -> [String: Any]? {
         guard let accessKey = accessTokenKeys.first(where: { object[$0] is String }) else {
@@ -263,7 +304,6 @@ enum AntigravityCLIToken {
                           accessToken: accessToken,
                           refreshToken: refreshToken,
                           idToken: idToken,
-                          email: email,
                           expiry: expiry
                       )
                 else { continue }
@@ -287,12 +327,6 @@ enum AntigravityCLIToken {
             if let idToken { out[key] = idToken } else { out.removeValue(forKey: key) }
         }
 
-        if let email {
-            for key in emailKeys where object[key] is String {
-                out[key] = email
-            }
-        }
-
         if let key = expiryKeys.first(where: { object[$0] != nil }) {
             out[key] = encodeExpiry(expiry, like: object[key])
         } else {
@@ -314,5 +348,12 @@ enum AntigravityCLIToken {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
         return f.string(from: date)
+    }
+}
+
+private extension String {
+    var agyNonBlank: String? {
+        let t = trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
     }
 }

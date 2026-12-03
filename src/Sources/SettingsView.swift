@@ -179,11 +179,24 @@ struct ServiceRow<ExtraContent: View>: View {
     @State private var accountToRemove: AuthAccount?
     @State private var showingRemoveConfirmation = false
     @State private var isRefreshingAll = false
+    @State private var showingKiroOrganization = false
+    @State private var organizationStartURL = ""
+    @State private var organizationRegion = KiroAWSAuth.defaultRegion
+    @State private var organizationCopyLink = false
 
     private var activeCount: Int { accounts.filter { !$0.isExpired }.count }
     private var expiredCount: Int { accounts.filter { $0.isExpired }.count }
     private let removeColor = MenuBarDesign.danger
     
+    private var organizationLoginError: String? {
+        do {
+            try KiroAWSAuth.validateLogin(
+                region: organizationRegion.trimmingCharacters(in: .whitespacesAndNewlines),
+                startURL: organizationStartURL.trimmingCharacters(in: .whitespacesAndNewlines))
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
     private var displayTitle: String {
         customTitle ?? serviceType.displayName
     }
@@ -240,6 +253,10 @@ struct ServiceRow<ExtraContent: View>: View {
                                 Button("Sign in with Google") { onKiroLogin(.kiroGoogleLogin, false) }
                                 Button("Sign in with GitHub") { onKiroLogin(.kiroGitHubLogin, false) }
                                 Button("Sign in with AWS Builder ID") { onKiroLogin(.kiroLogin, false) }
+                                Button("Sign in with AWS organisation") {
+                                    organizationCopyLink = false
+                                    showingKiroOrganization = true
+                                }
                             }
                             .controlSize(.small)
                         } else {
@@ -251,6 +268,10 @@ struct ServiceRow<ExtraContent: View>: View {
                                 Button("Google sign-in link") { onKiroLogin(.kiroGoogleLogin, true) }
                                 Button("GitHub sign-in link") { onKiroLogin(.kiroGitHubLogin, true) }
                                 Button("AWS Builder ID sign-in link") { onKiroLogin(.kiroLogin, true) }
+                                Button("AWS organisation sign-in link") {
+                                    organizationCopyLink = true
+                                    showingKiroOrganization = true
+                                }
                             }
                             .controlSize(.small)
                             .help("Copy the original sign-in link to open in Dolphin or another browser.")
@@ -385,6 +406,34 @@ struct ServiceRow<ExtraContent: View>: View {
         }
         .onChange(of: isExpanded) { newValue in
             onExpandChange?(newValue)
+        }
+        .sheet(isPresented: $showingKiroOrganization) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Sign in with AWS organisation").font(.headline)
+                Text("Enter the Start URL and AWS Region provided by your Identity Center administrator.")
+                    .foregroundStyle(.secondary)
+                Form {
+                    TextField("Start URL", text: $organizationStartURL, prompt: Text("https://company.awsapps.com/start"))
+                    TextField("AWS Region", text: $organizationRegion, prompt: Text("us-east-1"))
+                }
+                if let error = organizationLoginError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showingKiroOrganization = false }.keyboardShortcut(.cancelAction)
+                    Button(organizationCopyLink ? "Copy sign-in link" : "Continue") {
+                        showingKiroOrganization = false
+                        onKiroLogin?(.kiroOrganizationLogin(
+                            startURL: organizationStartURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                            region: organizationRegion.trimmingCharacters(in: .whitespacesAndNewlines)), organizationCopyLink)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(organizationLoginError != nil)
+                }
+            }
+            .padding(24)
+            .frame(width: 480)
         }
         .alert("Remove Account", isPresented: $showingRemoveConfirmation) {
             Button("Cancel", role: .cancel) {
@@ -1054,7 +1103,7 @@ struct SettingsView: View {
                         iconSystemName: "bolt.horizontal.circle.fill",
                         accounts: authManager.accounts(for: .kiro),
                         isAuthenticating: authenticatingService == .kiro,
-                        helpText: "Choose the same sign-in method as your paid Kiro subscription: Google, GitHub or AWS Builder ID. You can also import a signed-in Kiro CLI or IDE session below.",
+                        helpText: "Choose the same sign-in method as your paid Kiro subscription: Google, GitHub, AWS Builder ID or AWS organisation. You can also import a signed-in Kiro CLI or IDE session below.",
                         isEnabled: serverManager.isProviderEnabled("kiro"),
                         isToggleLocked: serverManager.isProviderToggleLocked("kiro"),
                         toggleHelpText: serverManager.providerConfigLockReason("kiro"),

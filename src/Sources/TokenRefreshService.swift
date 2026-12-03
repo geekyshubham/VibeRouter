@@ -379,22 +379,34 @@ enum TokenRefreshService {
                   (raw["type"] as? String)?.lowercased() == "antigravity"
             else { continue }
             let payload = flattenedAuth(raw)
-            guard refreshToken(from: payload) == cliRefresh,
-                  let access = stringValue(payload, keys: ["access_token"]),
-                  access != cli.accessToken,
-                  let expiry = accessTokenExpiry(from: payload),
-                  expiry > Date(),
-                  expiry > (cli.expiry ?? .distantPast)
-            else { continue }
+            guard refreshToken(from: payload) == cliRefresh else { continue }
+
+            var access = cli.accessToken
+            var expiry = cli.expiry
+            if let fresh = stringValue(payload, keys: ["access_token"]),
+               fresh != cli.accessToken,
+               let freshExpiry = accessTokenExpiry(from: payload),
+               freshExpiry > Date(),
+               freshExpiry > (cli.expiry ?? .distantPast)
+            {
+                access = fresh
+                expiry = freshExpiry
+            }
+            // agy believes its stored email over the token. A switch made before that field was
+            // written leaves agy announcing the previous account, so put the token's owner back.
+            let owner = stringValue(payload, keys: ["email"])
+            let emailIsStale = owner.map { $0.caseInsensitiveCompare(cli.email ?? "") != .orderedSame } ?? false
+            guard access != cli.accessToken || emailIsStale, let expiry else { return false }
+
             let result = AntigravityCLIToken.apply(
                 accessToken: access,
                 refreshToken: cliRefresh,
                 idToken: stringValue(payload, keys: ["id_token"]) ?? cli.idToken,
-                email: nil,
+                email: owner,
                 expiry: expiry
             )
             if result == .updated {
-                NSLog("[TokenRefresh] Handed renewed Antigravity token to agy CLI (%@)", file.lastPathComponent)
+                NSLog("[TokenRefresh] Handed Antigravity login to agy CLI (%@)", file.lastPathComponent)
             }
             return result == .updated
         }

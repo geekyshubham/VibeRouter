@@ -108,7 +108,10 @@ class ServerManager: ObservableObject {
     private var isResolvingConfigUpdate = false
     private var hasPendingConfigUpdate = false
     private var observedConfigInputsFingerprint = ""
-    
+    private var isDiscoveringModels = false
+    private var pendingModelDiscovery: Bool?
+    private var modelDiscoveryTimer: Timer?
+
     private enum Timing {
         static let readinessCheckDelay: TimeInterval = 1.0
         static let gracefulTerminationTimeout: TimeInterval = 2.0
@@ -318,6 +321,7 @@ class ServerManager: ObservableObject {
                 if let process = self.process, process.isRunning {
                     NotificationCenter.default.post(name: .serverStatusChanged, object: nil)
                     Self.refreshHarnessModelPickersWhenReady()
+                    self.startModelDiscovery()
                     completion(true)
                 } else {
                     self.addLog("⚠️ Server exited before becoming ready")
@@ -383,10 +387,13 @@ class ServerManager: ObservableObject {
         terminateActiveAuthProcessIfNeeded(reason: "starting a new auth attempt")
         cleanupStaleAuthProcesses()
 
-        if command == .kiroLogin || command == .kiroGoogleLogin || command == .kiroGitHubLogin {
+        if command.kiroOrganization != nil || command == .kiroLogin || command == .kiroGoogleLogin || command == .kiroGitHubLogin {
             Task {
                 let result: ConfiguredAccountImportResult
-                if command == .kiroLogin {
+                if let organization = command.kiroOrganization {
+                    result = await KiroAWSAuth.addAccount(region: organization.region, startURL: organization.startURL,
+                        opensBrowser: opensBrowser, onAuthURL: onAuthURL)
+                } else if command == .kiroLogin {
                     result = await KiroAWSAuth.addAccount(opensBrowser: opensBrowser, onAuthURL: onAuthURL)
                 } else {
                     result = await KiroSocialAuth.addAccount(provider: command == .kiroGoogleLogin ? "Google" : "Github",
@@ -859,6 +866,61 @@ class ServerManager: ObservableObject {
         markObservedConfigInputsCurrent()
         reloadCustomProviders()
         requestConfigUpdate()
+        // A new login can serve model IDs a compatible provider also lists.
+        scheduleModelDiscovery(force: true, after: 5)
+    }
+
+    private func startModelDiscovery() {
+        scheduleModelDiscovery(force: false, after: 2)
+        guard modelDiscoveryTimer == nil else { return }
+        modelDiscoveryTimer = Timer.scheduledTimer(withTimeInterval: ProviderModelDiscovery.refreshInterval, repeats: true) { [weak self] _ in
+            self?.scheduleModelDiscovery(force: true, after: 0)
+        }
+    }
+
+    /// Re-reads each OpenAI-compatible provider's `/models` and hot-reloads the
+    /// backend when a provider gained or lost models.
+    func scheduleModelDiscovery(force: Bool, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.isRunning else { return }
+            guard !self.isDiscoveringModels else {
+                self.pendingModelDiscovery = (self.pendingModelDiscovery ?? false) || force
+                return
+            }
+            self.isDiscoveringModels = true
+            let mergedConfigPath = self.authDirectoryURL().appendingPathComponent(CustomProviderConstants.mergedConfigFilename).path
+            let baseRoot = try? self.loadBaseConfigRoot().get().root
+            let runtimeResult = self.loadYAMLDictionary(atPath: mergedConfigPath)
+            let optedOut = baseRoot.map(ProviderModelDiscovery.optedOutProviderIDs) ?? []
+            Task.detached(priority: .utility) { [weak self] in
+                let (changed, added): (Bool, [String: [String]])
+                if case .success(let runtimeRoot) = runtimeResult {
+                    let previous = ProviderModelDiscovery.load()
+                    let next = await ProviderModelDiscovery.refreshed(
+                        previous, runtimeRoot: runtimeRoot, optedOut: optedOut, force: force
+                    )
+                    if next != previous { ProviderModelDiscovery.save(next) }
+                    (changed, added) = (!next.sameContent(as: previous), ProviderModelDiscovery.newModels(in: next, since: previous))
+                } else {
+                    (changed, added) = (false, [:])
+                }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isDiscoveringModels = false
+                    for (provider, models) in added.sorted(by: { $0.key < $1.key }) {
+                        self.addLog("✓ \(provider): found \(models.count) new model(s): \(models.joined(separator: ", "))")
+                    }
+                    if changed {
+                        self.requestConfigUpdate()
+                        Self.refreshHarnessModelPickersWhenReady()
+                    }
+                    if let pending = self.pendingModelDiscovery {
+                        self.pendingModelDiscovery = nil
+                        self.scheduleModelDiscovery(force: pending, after: 0)
+                    }
+                }
+            }
+        }
     }
 
     /// Re-compose the config after the management-console password preference changes.
@@ -1029,7 +1091,12 @@ class ServerManager: ObservableObject {
             && KiroDirectProvider.hasCredentials()
             ? KiroDirectProvider.advertisedModelIDs : []
         mergedRoot = ConfigComposer.settingKiroBridge(in: mergedRoot, modelIDs: kiroModels, proxyPort: 8317)
-        
+        mergedRoot = ProviderModelDiscovery.applying(
+            ProviderModelDiscovery.load(),
+            to: mergedRoot,
+            optedOut: ProviderModelDiscovery.optedOutProviderIDs(in: baseConfig.root)
+        )
+
         let mergedConfigPath = authDir.appendingPathComponent(CustomProviderConstants.mergedConfigFilename)
         if case .success(let existingRuntimeRoot) = loadYAMLDictionary(atPath: mergedConfigPath.path) {
             mergedRoot = ConfigComposer.preservingRuntimeEditableTopLevelKeys(
@@ -1387,6 +1454,8 @@ class ServerManager: ObservableObject {
         
         if isRunning {
             addLog("Config updated (hot reload)")
+            // Picks up a provider or key added by this update; cached lists are not refetched.
+            scheduleModelDiscovery(force: false, after: 1)
         }
     }
     
@@ -1409,6 +1478,7 @@ enum AuthCommand: Equatable {
     case qwenLogin(email: String)
     case antigravityLogin
     case kiroLogin
+    case kiroOrganizationLogin(startURL: String, region: String)
     case kiroGoogleLogin
     case kiroGitHubLogin
     case kiroImport
@@ -1442,8 +1512,13 @@ enum AuthCommand: Equatable {
         }
     }
 
+    var kiroOrganization: (startURL: String, region: String)? {
+        if case let .kiroOrganizationLogin(startURL, region) = self { return (startURL, region) }
+        return nil
+    }
+
     var opensBrowser: Bool {
-        proxyLoginFlag != nil || self == .kiroLogin || self == .kiroGoogleLogin || self == .kiroGitHubLogin
+        kiroOrganization != nil || proxyLoginFlag != nil || self == .kiroLogin || self == .kiroGoogleLogin || self == .kiroGitHubLogin
     }
 
     var supportsCopyLink: Bool {

@@ -36,6 +36,7 @@ actor KiroAccountPool {
     }
     private var failures: [String: Failure] = [:]
     private var preferred: [String: String] = [:]
+    private var primary: String?
 
     private func key(_ candidate: Candidate, model: String) -> String {
         candidate.identity + ":" + model
@@ -43,6 +44,11 @@ actor KiroAccountPool {
 
     func select(_ candidates: [Candidate], model: String, excluding: Set<String>, now: Date = Date()) -> Candidate? {
         failures = failures.filter { $0.value.until > now }
+        // The kiro-cli login is listed first; a different one means the user switched accounts.
+        if let first = candidates.first?.identity, first != primary {
+            if primary != nil { preferred.removeAll() }
+            primary = first
+        }
         var seen = Set<String>()
         var identities = Set<String>()
         let available = candidates.filter {

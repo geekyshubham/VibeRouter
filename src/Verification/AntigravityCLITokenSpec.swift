@@ -141,6 +141,37 @@ struct AntigravityCLITokenSpec {
         )!))!
         precondition(renewed == .init(accessToken: "ya29.renewed", refreshToken: "1//r", idToken: "keep.me.ok", expiry: expiry))
 
+        // agy 1.5 keeps the email it reports beside the token and trusts it over the token.
+        let agyLogin: [String: Any] = [
+            "auth_method": "consumer",
+            "id_token_email": "old@example.com",
+            "writer_id": "synthetic-writer",
+            "token": ["access_token": "ya29.old", "refresh_token": "1//old", "token_type": "Bearer",
+                      "expiry": "2026-01-01T00:00:00Z"],
+        ]
+        let switched = update(agyLogin)!
+        precondition(switched["id_token_email"] as? String == "new@example.com", "agy must report the new account")
+        precondition(switched["writer_id"] as? String == "synthetic-writer" && switched["auth_method"] as? String == "consumer")
+        precondition((switched["token"] as! [String: Any])["id_token_email"] == nil, "email is not copied into the token")
+
+        let agyStored = "go-keyring-base64:" + (try JSONSerialization.data(withJSONObject: agyLogin)).base64EncodedString()
+        precondition(AntigravityCLIToken.snapshot(ofKeyringValue: agyStored)?.email == "old@example.com")
+        let agySwitched = AntigravityCLIToken.updateKeyringValue(
+            agyStored, accessToken: "ya29.n", refreshToken: "1//n", idToken: nil, email: "new@example.com", expiry: expiry)!
+        precondition(AntigravityCLIToken.snapshot(ofKeyringValue: agySwitched)?.email == "new@example.com")
+
+        let claim = Data(#"{"email":"claim@example.com"}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "=", with: "").replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+        let fromClaim = AntigravityCLIToken.update(
+            try JSONSerialization.data(withJSONObject: agyLogin), accessToken: "ya29.n", refreshToken: nil,
+            idToken: "e30.\(claim).sig", email: nil, expiry: expiry)!
+        precondition(AntigravityCLIToken.snapshot(of: fromClaim)?.email == "claim@example.com", "email from id_token claim")
+        let plainRenewal = AntigravityCLIToken.update(
+            try JSONSerialization.data(withJSONObject: agyLogin), accessToken: "ya29.r", refreshToken: nil,
+            idToken: nil, email: nil, expiry: expiry)!
+        precondition(AntigravityCLIToken.snapshot(of: plainRenewal)?.email == "old@example.com", "renewal keeps the email")
+
         let source = try String(contentsOfFile: "src/Sources/AntigravityCLIToken.swift", encoding: .utf8)
         precondition(source.contains("NativeKeychain.write"), "refresh writes use noninteractive Keychain API")
         precondition(!source.contains("Process()"), "refresh cannot spawn password prompt helpers")

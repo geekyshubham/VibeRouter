@@ -2510,18 +2510,14 @@ enum NativeUsageFetcher {
     ) async -> ProviderUsageSnapshot {
         // Each saved login owns its quota. A different live CLI session must never
         // supply this card's email, plan or credits.
-        var ownPayload = payload
+        let ownPayload = payload
         let native = KiroDirectProvider.cliPayload()
         let matchesCLI = native.map { KiroAccountIdentity.sameAccount(payload, $0.payload) } ?? false
-        if let native, matchesCLI, KiroDirectProvider.cliAccessToken() != nil,
-           (TokenRefreshService.accessTokenExpiry(from: native.payload) ?? .distantPast)
-            > (TokenRefreshService.accessTokenExpiry(from: payload) ?? .distantPast) {
-            ownPayload.merge(native.payload) { _, current in current }
-        }
         var api = await fetchKiroLimitsAPI(payload: ownPayload, authFile: authFile)
         api?.profileArn = stringValue(ownPayload, keys: ["profile_arn", "profileArn"])
         if let api { persistKiroMetadata(api, matching: ownPayload, authFile: authFile) }
-        let email = api?.email ?? KiroAccountIdentity.email(ownPayload)
+        let email = api?.email ?? KiroAccountIdentity.email(ownPayload) ?? api?.userID
+            ?? KiroAccountIdentity.displayIdentity(ownPayload)
         KiroDirectProvider.rememberUserID(
             api?.userID,
             forAccount: KiroDirectProvider.Credential.authFile(authFile.lastPathComponent).ledgerAccount
@@ -2709,8 +2705,12 @@ enum NativeUsageFetcher {
         return kiroMetadata(usage)
     }
 
-    private static func persistKiroMetadata(_ usage: KiroAPIUsage, matching payload: [String: Any], authFile: URL) {
-        guard var stored = readAuthPayload(at: authFile), KiroAccountIdentity.sameAccount(stored, payload) else { return }
+    static func persistKiroMetadata(_ usage: KiroAPIUsage, matching payload: [String: Any], authFile: URL) {
+        // Metadata belongs to the credential actually queried, even when old
+        // labels are wrong or the file has been replaced during the request.
+        guard let queriedToken = AccountCredentialIdentity.access(payload),
+              var stored = readAuthPayload(at: authFile),
+              AccountCredentialIdentity.access(stored) == queriedToken else { return }
         let metadata = kiroMetadata(usage)
         guard metadata.contains(where: { key, value in (stored[key] as? String) != (value as? String) }) else { return }
         stored.merge(metadata) { _, verified in verified }
@@ -2718,6 +2718,9 @@ enum NativeUsageFetcher {
               let data = try? JSONSerialization.data(withJSONObject: stored, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? data.write(to: authFile, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: authFile.path)
+        // A login can be unidentified until this response arrives. Once its
+        // identity is known, consolidate it with any verified existing login.
+        try? AccountCredentialStore.save(stored, in: authFile.deletingLastPathComponent())
     }
 
     /// This auth file's own limits. `currentUsage` is the total burn, overage included.
@@ -2741,15 +2744,17 @@ enum NativeUsageFetcher {
         case unavailable
     }
 
-    private static func fetchKiroLimitsOnce(payload: [String: Any]) async -> KiroLimitsAttempt {
-        guard let accessToken = stringValue(payload, keys: ["access_token"]) else { return .unavailable }
-        let region = stringValue(payload, keys: ["region"]) ?? "us-east-1"
-        guard let url = URL(string: "https://codewhisperer.\(region).amazonaws.com/getUsageLimits") else { return .unavailable }
-
+    /// Match the AWS CLI SDK's JSON protocol: root path, query flags and JSON body.
+    static func kiroLimitsRequest(payload: [String: Any]) -> URLRequest? {
+        guard let accessToken = stringValue(payload, keys: ["access_token", "accessToken"]) else { return nil }
+        let region = stringValue(payload, keys: ["region"]) ?? KiroAWSAuth.defaultRegion
+        guard var endpoint = URLComponents(string: "https://codewhisperer.\(region).amazonaws.com/") else { return nil }
         var body: [String: Any] = ["origin": "KIRO_CLI", "isEmailRequired": true]
-        if let arn = stringValue(payload, keys: ["profile_arn", "profileArn"]) {
-            body["profileArn"] = arn
+        if let arn = stringValue(payload, keys: ["profile_arn", "profileArn"]) { body["profileArn"] = arn }
+        endpoint.queryItems = body.keys.sorted().map { key in
+            URLQueryItem(name: key, value: key == "isEmailRequired" ? "true" : body[key] as? String)
         }
+        guard let url = endpoint.url else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
@@ -2757,6 +2762,11 @@ enum NativeUsageFetcher {
         request.setValue("application/x-amz-json-1.0", forHTTPHeaderField: "Content-Type")
         request.setValue("AmazonCodeWhispererService.GetUsageLimits", forHTTPHeaderField: "x-amz-target")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    private static func fetchKiroLimitsOnce(payload: [String: Any]) async -> KiroLimitsAttempt {
+        guard let request = kiroLimitsRequest(payload: payload) else { return .unavailable }
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -2795,14 +2805,14 @@ enum NativeUsageFetcher {
                 ?? doubleValue(json, keys: ["overageCharges"])
         )
         windows += breakdown.compactMap { kiroBonusWindow($0, now: now) }
-        let userInfo = json["userInfo"] as? [String: Any]
+        let userInfo = json["userInfo"] as? [String: Any] ?? json["user_info"] as? [String: Any]
         return KiroAPIUsage(
             planName: planName,
             reportedPlan: reportedPlan,
             totalUsed: totalUsed,
             windows: windows,
             userID: userInfo.flatMap { stringValue($0, keys: ["userId", "userID"]) },
-            email: userInfo.flatMap { KiroAccountIdentity.email($0) }
+            email: KiroAccountIdentity.email(json)
         )
     }
 

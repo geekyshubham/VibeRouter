@@ -98,6 +98,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         usageStore.startAutoRefresh()
         // Keep OAuth access tokens fresh (refresh ~15 minutes before expiry).
         TokenRefreshService.startAutoRefresh()
+        ClaudeLoginExpiryWatcher.shared.start { [weak self] title, body in
+            self?.showNotification(title: title, body: body)
+        }
 
         setupSessionAndScheduler()
         
@@ -588,6 +591,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
 
     func applicationWillTerminate(_ notification: Notification) {
         TokenRefreshService.stopAutoRefresh()
+        ClaudeLoginExpiryWatcher.shared.stop()
         usageStore.stopAutoRefresh()
         wakeScheduler?.stop()
         NotificationCenter.default.removeObserver(self, name: .serverStatusChanged, object: nil)

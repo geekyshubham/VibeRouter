@@ -592,7 +592,8 @@ final class TokenRefreshServiceTests: XCTestCase {
             guard case .success = ConfiguredAccountImporter.importClaudeCode(
                 authDirectory: dir, displayName: "Claude Code", localClaude: nativeA
             ) else { XCTFail("Claude import failed"); throw NSError(domain: "test", code: 1) }
-            return try XCTUnwrap(FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first)
+            return try XCTUnwrap(FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+                .first { $0.pathExtension == "json" })
         }
         let file = try importA()
         var stored = try XCTUnwrap(NativeUsageFetcher.readAuthPayload(at: file))

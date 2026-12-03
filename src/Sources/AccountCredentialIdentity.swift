@@ -61,19 +61,15 @@ enum AccountCredentialIdentity {
         let a = flattened(first), b = flattened(second)
         guard !hasConflict(a, b) else { return false }
         if let left = apiKey(a), let right = apiKey(b) { return left == right }
-        // A workspace/project may contain multiple people. Require a principal
-        // or a matching token, and do not collapse different known scopes.
+        // Workspace/project boundaries remain exact. A profile is optional
+        // enrichment; conflicting known profiles were already rejected above.
         let identityA = principals(a), identityB = principals(b)
-        let scopeA = scopes(a), scopeB = scopes(b)
-        if identityA.isEmpty != identityB.isEmpty {
-            guard let left = value(a, ["refresh_token", "refreshToken", "refresh"]),
-                  let right = value(b, ["refresh_token", "refreshToken", "refresh"]), left == right else { return false }
-        }
+        let scopeA = scopes(a).filter { $0.key != "profile" }
+        let scopeB = scopes(b).filter { $0.key != "profile" }
         if scopeA == scopeB,
            identityA.contains(where: { identityB[$0.key] == $0.value }) { return true }
         for keys in [["refresh_token", "refreshToken", "refresh"], ["access_token", "accessToken", "access", "oauth_token", "token", "key"]] {
-            if let left = value(a, keys), let right = value(b, keys), left == right,
-               scopeA == scopeB { return true }
+            if let left = value(a, keys), let right = value(b, keys), left == right { return true }
         }
         return false
     }
@@ -173,6 +169,13 @@ enum AccountCredentialIdentity {
                                ("organization", ["organization_id", "organizationId", "org_id"]),
                                ("profile", ["profile_arn", "profileArn"])] {
             if let value = value(claims, aliases) ?? value(payload, aliases) { scope[key] = value }
+        }
+        if provider(payload) == "kiro" {
+            // One email may own independent Google, GitHub and AWS subscriptions.
+            if KiroAWSAuth.isAWSSession(payload) { scope["login_provider"] = "aws" }
+            else if let provider = value(payload, ["provider"])?.lowercased(), ["google", "github"].contains(provider) {
+                scope["login_provider"] = provider
+            }
         }
         return scope
     }

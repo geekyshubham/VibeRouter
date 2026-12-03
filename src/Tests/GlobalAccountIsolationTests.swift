@@ -4,6 +4,105 @@ import XCTest
 final class GlobalAccountIsolationTests: XCTestCase {
     private var oauthProviders: [ServiceType] { ServiceType.allCases.filter { !$0.isAPIKeyProvider } }
 
+    func testEveryProviderReauthenticationUpdatesOneAccountDespiteAddedMetadata() throws {
+        for provider in oauthProviders {
+            let directory = try temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let original = credentials(provider.rawValue, member: "a", email: "member@example.test")
+            let file = try AccountCredentialStore.save(original, in: directory)
+            var updated = original
+            updated["access_token"] = "new-access"
+            updated["refresh_token"] = "new-refresh"
+            updated["user_id"] = "member"
+            updated["profile_arn"] = "enriched-profile"
+            let saved = try AccountCredentialStore.save(updated, in: directory)
+            XCTAssertEqual(saved, file, "\(provider) reauthentication must update the existing account")
+            XCTAssertEqual(try authFiles(directory).count, 1)
+            XCTAssertEqual(NativeUsageFetcher.readAuthPayload(at: file)?["access_token"] as? String, "new-access")
+            var sparse = original
+            sparse["access_token"] = "third-access"
+            sparse["refresh_token"] = "third-refresh"
+            XCTAssertEqual(try AccountCredentialStore.save(sparse, in: directory), file)
+            XCTAssertEqual(NativeUsageFetcher.readAuthPayload(at: file)?["user_id"] as? String, "member")
+        }
+    }
+
+    func testEveryProviderCollapsesVerifiedLegacyFilesAndRows() throws {
+        for provider in oauthProviders {
+            let directory = try temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let original = credentials(provider.rawValue, member: "a", email: "member@example.test")
+            var enriched = original
+            enriched["user_id"] = "member"
+            enriched["profile_arn"] = "enriched-profile"
+            let first = directory.appendingPathComponent("first.json")
+            let second = directory.appendingPathComponent("second.json")
+            try write(original, to: first)
+            try write(enriched, to: second)
+            XCTAssertEqual(AuthManager.deduplicateAccounts([account(first, provider: provider), account(second, provider: provider)]).count, 1)
+            let other = credentials(provider.rawValue, member: "b", email: "other@example.test")
+            let otherFile = try AccountCredentialStore.save(other, in: directory)
+            let otherBytes = try Data(contentsOf: otherFile)
+            _ = try AccountCredentialStore.save(enriched, in: directory)
+            XCTAssertEqual(try authFiles(directory).count, 2)
+            XCTAssertEqual(try Data(contentsOf: otherFile), otherBytes)
+        }
+    }
+
+    func testAmbiguousProfileCannotMergeKnownDifferentProfiles() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sparse = credentials("kiro", member: "a", email: "member@example.test")
+        var files: [URL] = []
+        for profile in ["profile-one", "profile-two"] {
+            var record = sparse
+            record["profile_arn"] = profile
+            files.append(try AccountCredentialStore.save(record, in: directory))
+        }
+        let bytes = try files.map { try Data(contentsOf: $0) }
+        do {
+            _ = try AccountCredentialStore.save(sparse, in: directory)
+            XCTFail("A sparse account cannot choose between known different profiles")
+        } catch AccountCredentialStore.StoreError.ambiguousIdentity { }
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, bytes)
+        XCTAssertEqual(AuthManager.deduplicateAccounts(files.map { account($0, provider: .kiro) }).count, 2)
+    }
+
+    func testSameKiroEmailUnderDifferentLoginProvidersRemainsSeparate() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var files: [URL] = []
+        for provider in ["Google", "Github", "AWS"] {
+            var record = credentials("kiro", member: provider, email: "member@example.test")
+            record["provider"] = provider
+            record["auth_method"] = provider == "AWS" ? "idc" : "social"
+            files.append(try AccountCredentialStore.save(record, in: directory))
+            XCTAssertEqual(try AccountCredentialStore.save(record, in: directory), files.last)
+        }
+        XCTAssertEqual(try authFiles(directory).count, 3)
+        XCTAssertEqual(AuthManager.deduplicateAccounts(files.map { account($0, provider: .kiro) }).count, 3)
+    }
+
+    func testCodexImportDoesNotCreateSeatClones() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var record = credentials("codex", member: "a", email: "member@example.test")
+        record["account_id"] = "workspace-one"
+        for _ in 0..<3 { try importRecord(record, provider: .codex, directory: directory) }
+        XCTAssertEqual(try authFiles(directory).count, 1)
+    }
+
+    func testAccessOnlyCredentialCanGainIdentityWithoutDuplicating() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original: [String: Any] = ["type": "claude", "access_token": "same-access"]
+        let file = try AccountCredentialStore.save(original, in: directory)
+        var enriched = original
+        enriched["email"] = "member@example.test"
+        XCTAssertEqual(try AccountCredentialStore.save(enriched, in: directory), file)
+        XCTAssertEqual(try authFiles(directory).count, 1)
+    }
+
     func testEveryOAuthProviderPreservesUnidentifiedAccountsAndReimports() throws {
         for provider in oauthProviders {
             let directory = try temporaryDirectory()
