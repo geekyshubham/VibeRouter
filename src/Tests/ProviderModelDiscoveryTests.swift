@@ -60,6 +60,24 @@ final class ProviderModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(models(result, "opencode-go").map { $0["alias"]! }, ["glm-5.2", "opencode-go/claude-haiku-5-5", "kimi-k3"])
     }
 
+    /// The backend list was read while the Claude login was signed out, so it lacks Claude models.
+    func testOAuthFamiliesStayPrefixedWhenTheirLoginIsMissingFromTheBackendList() {
+        let result = ProviderModelDiscovery.applying(
+            snapshot(["opencode-go": ["claude-opus-5-5", "gemini-4-pro", "kimi-k3"]], reserved: ["gpt-6-luna"]), to: root())
+        XCTAssertEqual(models(result, "opencode-go").map { $0["alias"]! },
+                       ["glm-5.2", "opencode-go/claude-opus-5-5", "opencode-go/gemini-4-pro", "kimi-k3"])
+    }
+
+    func testReservedNamesOutliveASignedOutLogin() async {
+        let fetch: ProviderModelDiscovery.Fetch = { request in
+            guard request.url?.absoluteString == "http://127.0.0.1:18318/v1/models" else { return (503, Data()) }
+            return (200, Data(#"{"data":[{"id":"gpt-6-luna","owned_by":"openai"}]}"#.utf8))
+        }
+        let previous = snapshot([:], reserved: ["hermes-claude-mix"])
+        let next = await ProviderModelDiscovery.refreshed(previous, runtimeRoot: root(), force: true, fetch: fetch)
+        XCTAssertEqual(next.reservedModelIDs, ["gpt-6-luna", "hermes-claude-mix"])
+    }
+
     func testNonChatModelsUnsafeIDsAndOptOutsAreSkipped() {
         let ids = ["text-embedding-3-small", "tts-1", "gpt-image-2", "veo-3.1-generate-preview", "eleven_v3", "bad id", "../x", "hy4"]
         let applied = ProviderModelDiscovery.applying(snapshot(["opencode-go": ids]), to: root())

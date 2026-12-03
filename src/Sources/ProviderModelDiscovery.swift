@@ -84,7 +84,7 @@ enum ProviderModelDiscovery {
         ) == nil
     }
 
-    /// Used only before the backend's own list has been read once.
+    /// First-party model families. A third-party provider never takes these bare names.
     static func isLikelyServedByOAuthProvider(_ id: String) -> Bool {
         id.range(of: #"^(gpt-|chatgpt-|codex-|claude-|gemini-|grok-|o[134](-|$))"#, options: .regularExpression) != nil
     }
@@ -124,8 +124,9 @@ enum ProviderModelDiscovery {
             var models = ConfigComposer.stringKeyedDictionaryArray(entries[index]["models"])
             let configuredNames = Set(models.compactMap { ConfigComposer.normalizedString($0["name"]) })
             for id in discovered.models where isChatModel(id) && isSafeModelID(id) && !configuredNames.contains(id) {
-                let taken = claimed.contains(id)
-                    || (snapshot.reservedModelIDs == nil && isLikelyServedByOAuthProvider(id))
+                // First-party names always stay with their own logins, even if the
+                // backend's list was read while that login was signed out.
+                let taken = claimed.contains(id) || isLikelyServedByOAuthProvider(id)
                 let alias = taken ? "\(providerID)/\(id)" : id
                 guard !claimed.contains(alias) else { continue }
                 claimed.insert(alias)
@@ -185,7 +186,9 @@ enum ProviderModelDiscovery {
         let reservedStale = previous.reservedFetchedAt.map { now.timeIntervalSince($0) >= refreshInterval } ?? true
         if force || reservedStale || previous.reservedModelIDs == nil,
            let reserved = await backendReservedModelIDs(runtimeRoot: runtimeRoot, fetch: fetch) {
-            next.reservedModelIDs = reserved.sorted()
+            // A name once served by a login stays reserved, so a signed-out or exhausted
+            // account never hands its model names to a third-party provider.
+            next.reservedModelIDs = Set(reserved).union(previous.reservedModelIDs ?? []).sorted()
             next.reservedFetchedAt = now
         }
         return next
