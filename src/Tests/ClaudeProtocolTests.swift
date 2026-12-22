@@ -30,6 +30,17 @@ final class ClaudeProtocolTests: XCTestCase {
         XCTAssertEqual(updated["permissions"] as? [String: Bool], ["keep": true])
     }
 
+    func testFamilyShortcutsUseTheNewestVersionOnOffer() {
+        func opus(_ ids: [String]) -> String? {
+            CLIHarnessAutoconfigure.claudeModelAliases(catalog: ids.map { ["id": $0] })["ANTHROPIC_DEFAULT_OPUS_MODEL"]
+        }
+        XCTAssertEqual(opus(["claude-opus-5-5", "claude-opus-5-6", "claude-opus-4-20250514", "claude-opus-5"]), "claude-opus-5-6")
+        XCTAssertEqual(opus(["claude-opus-5-5", "claude-opus-10-1"]), "claude-opus-10-1")
+        XCTAssertEqual(opus(["kiro/claude-opus-5.5", "claude-opus-5-5"]), "claude-opus-5-5")
+        XCTAssertEqual(opus(["kiro/claude-opus-5.5", "claude-opus-4-8"]), "kiro/claude-opus-5.5")
+        XCTAssertNil(opus(["claude-opus-5-6-thinking", "experientiallabs/claude-opus-5.6", "claude-sonnet-5-6"]))
+    }
+
     func testClaudeDefaultKeepsValidChoiceWithoutKiroOpus() throws {
         let catalog = enabledCatalog.filter { $0["id"] as? String != "kiro/claude-opus-5.5" }
         let kept = try XCTUnwrap(CLIHarnessAutoconfigure.refreshedClaudePicker(root: ["model": "claude-opus-5-5"], catalog: catalog))

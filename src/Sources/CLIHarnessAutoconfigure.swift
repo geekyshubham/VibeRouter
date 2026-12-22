@@ -327,25 +327,31 @@ enum CLIHarnessAutoconfigure {
         return updated
     }
 
-    /// Prefer each family's newest published model, rather than pinning a legacy
-    /// shortcut or inventing a model the proxy cannot route.
+    /// Points Claude Code's Opus, Sonnet and Haiku shortcuts at the newest version on offer.
     static func claudeModelAliases(catalog: [[String: Any]]) -> [String: String] {
         let usable = catalog.filter { ModelProviderLabel.pickerOption(for: $0) != nil }
-        let families: [(String, [String])] = [
-            ("OPUS", ["claude-opus-5-5", "kiro/claude-opus-5.5", "claude-opus-5", "claude-opus-4-8"]),
-            ("SONNET", ["claude-sonnet-5-5", "kiro/claude-sonnet-5.5", "claude-sonnet-5", "claude-sonnet-4-6"]),
-            ("HAIKU", ["claude-haiku-5-5", "kiro/claude-haiku-5.5", "kiro/claude-haiku-4.5", "claude-haiku-4-5-20251001"]),
-        ]
         var aliases: [String: String] = [:]
-        for (family, preferences) in families {
-            guard let entry = preferences.lazy.compactMap({ id in usable.first { $0["id"] as? String == id } }).first else { continue }
-            let tagged = ModelProviderLabel.tag(entry)
-            let prefix = "ANTHROPIC_DEFAULT_\(family)_MODEL"
-            aliases[prefix] = entry["id"] as? String
+        for family in ["opus", "sonnet", "haiku"] {
+            let ranked = usable.compactMap { entry in
+                (entry["id"] as? String).flatMap { claudeVersion(of: $0, family: family) }.map { (entry: entry, version: $0) }
+            }
+            guard let newest = ranked.max(by: { $0.version < $1.version })?.entry else { continue }
+            let tagged = ModelProviderLabel.tag(newest)
+            let prefix = "ANTHROPIC_DEFAULT_\(family.uppercased())_MODEL"
+            aliases[prefix] = newest["id"] as? String
             aliases[prefix + "_NAME"] = tagged["display_name"] as? String
             aliases[prefix + "_DESCRIPTION"] = tagged["description"] as? String
         }
         return aliases
+    }
+
+    /// The version in names such as `claude-opus-5-6`, `kiro/claude-opus-5.5` and
+    /// `claude-haiku-4-5-20251001`. Of two equal versions, Claude's own route ranks above Kiro's.
+    private static func claudeVersion(of id: String, family: String) -> (Int, Int, Int)? {
+        let pattern = "^(kiro/)?claude-\(family)-([0-9]{1,2})(?:[-.]([0-9]{1,2}))?(?:-[0-9]{8})?$"
+        guard let match = try? NSRegularExpression(pattern: pattern).firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) else { return nil }
+        func group(_ index: Int) -> String? { Range(match.range(at: index), in: id).map { String(id[$0]) } }
+        return (group(2).flatMap(Int.init) ?? 0, group(3).flatMap(Int.init) ?? 0, group(1) == nil ? 1 : 0)
     }
 
     // MARK: - Codex
