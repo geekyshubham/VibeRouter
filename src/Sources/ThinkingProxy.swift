@@ -310,6 +310,7 @@ class ThinkingProxy {
         var thinkingEnabled = false
         var matchedCopilotAlias = false
         
+        if method == "POST" { ProxyActivity.mark() }
         if method == "POST" && !bodyString.isEmpty {
             let aliasRewrite = ModelAliasMapper.rewriteModelIfAlias(in: bodyString)
             modifiedBody = aliasRewrite.body
@@ -396,6 +397,7 @@ class ThinkingProxy {
                 while !Task.isCancelled {
                     do {
                         try await Task.sleep(nanoseconds: 10_000_000_000)
+                        ProxyActivity.mark()
                         try await stream?.ping()
                     } catch { break }
                 }
@@ -1021,6 +1023,7 @@ class ThinkingProxy {
                                              headers: [(String, String)], body: String) {
         targetConnection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self = self else { return }
+            if data?.isEmpty == false { ProxyActivity.mark() }
             
             if let error = error {
                 NSLog("[ThinkingProxy] Receive error: \(error)")
@@ -1096,6 +1099,7 @@ class ThinkingProxy {
     private func streamNextChunk(from targetConnection: NWConnection, to originalConnection: NWConnection) {
         targetConnection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self = self else { return }
+            if data?.isEmpty == false { ProxyActivity.mark() }
             
             if let error = error {
                 NSLog("[ThinkingProxy] Receive response error: \(error)")
@@ -1177,5 +1181,22 @@ class ThinkingProxy {
         connection.send(content: headerData, completion: .contentProcessed({ _ in
             connection.cancel()
         }))
+    }
+}
+
+
+/// When the proxy last carried model traffic. T3 Code closes a provider's running sessions when that
+/// provider's settings change, so VibeRouter only rewrites them after a quiet spell.
+enum ProxyActivity {
+    private static let lock = NSLock()
+    private static var last = Date.distantPast
+
+    static func mark(_ now: Date = Date()) {
+        lock.lock(); last = now; lock.unlock()
+    }
+
+    static func isQuiet(for seconds: TimeInterval, now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return now.timeIntervalSince(last) >= seconds
     }
 }

@@ -131,7 +131,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         registerCLICommands()
         let modelPoller = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         modelPoller.schedule(deadline: .now() + 15, repeating: 15)
-        modelPoller.setEventHandler { _ = CLIHarnessAutoconfigure.refreshManagedModelPickers() }
+        modelPoller.setEventHandler {
+            _ = CLIHarnessAutoconfigure.refreshManagedModelPickers()
+            if ProxyActivity.isQuiet(for: CLIHarnessAutoconfigure.t3QuietSeconds) {
+                T3AntigravityInstances.sync()
+            }
+        }
         modelPoller.resume()
         modelPickerPoller = modelPoller
         if notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true {

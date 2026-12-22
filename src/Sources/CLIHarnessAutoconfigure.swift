@@ -174,7 +174,7 @@ enum CLIHarnessAutoconfigure {
             ?? previous.flatMap { ids.contains($0) ? $0 : nil }
             ?? available(fallbackClaudeModels, fallback: first)
         let aliases = claudeModelAliases(catalog: catalog)
-        let options = claudePickerOptions(catalog: catalog, defaultModel: main)
+        let options = claudePickerOptions(catalog: catalog, defaultModel: main, nativeModels: nativeCodexModels())
         let root: [String: Any] = [
             "env": [
                 "ANTHROPIC_BASE_URL": baseURL,
@@ -211,8 +211,13 @@ enum CLIHarnessAutoconfigure {
     }
 
     /// Picker rows in catalog order, with the launch default listed first.
-    static func claudePickerOptions(catalog: [[String: Any]], defaultModel: String?) -> [[String: Any]] {
-        let options = catalog.compactMap(ModelProviderLabel.pickerOption)
+    static func claudePickerOptions(catalog: [[String: Any]], defaultModel: String?,
+                                    nativeModels: [String: [String: Any]] = [:]) -> [[String: Any]] {
+        let options = catalog.compactMap { entry -> [String: Any]? in
+            guard var option = ModelProviderLabel.pickerOption(for: entry) else { return nil }
+            if let known = claudeBehavesAs(for: entry, nativeModels: nativeModels) { option["behavesAs"] = known }
+            return option
+        }
         guard let defaultModel,
               let index = options.firstIndex(where: { $0["model"] as? String == defaultModel })
         else { return options }
@@ -221,7 +226,20 @@ enum CLIHarnessAutoconfigure {
         return ordered
     }
 
-    static func refreshedClaudePicker(root: [String: Any], catalog: [[String: Any]]) -> [String: Any]? {
+    /// Claude Code offers a reasoning level only for model IDs it recognizes. A row whose route
+    /// forwards effort borrows a known Claude model's capabilities; the ID it sends is unchanged.
+    static func claudeBehavesAs(for entry: [String: Any], nativeModels: [String: [String: Any]]) -> String? {
+        guard let id = entry["id"] as? String, !id.hasPrefix("claude-") else { return nil }
+        if id.hasPrefix(KiroDirectProvider.modelPrefix) {
+            let upstream = String(id.dropFirst(KiroDirectProvider.modelPrefix.count))
+            guard upstream.hasPrefix("claude-"), KiroDirectProvider.acceptsEffort(upstream) else { return nil }
+            return upstream.replacingOccurrences(of: ".", with: "-")
+        }
+        return reasoningLevels(for: entry, nativeModels: nativeModels).isEmpty ? nil : "claude-opus-5-5"
+    }
+
+    static func refreshedClaudePicker(root: [String: Any], catalog: [[String: Any]],
+                                      nativeModels: [String: [String: Any]] = [:]) -> [String: Any]? {
         let ids = catalog.compactMap { ModelProviderLabel.pickerOption(for: $0)?["model"] as? String }
         var updated = root
         let current = root["model"] as? String
@@ -231,7 +249,7 @@ enum CLIHarnessAutoconfigure {
                   let fallback = fallbackClaudeModels.first(where: ids.contains) ?? ids.first {
             updated["model"] = fallback
         }
-        let options = claudePickerOptions(catalog: catalog, defaultModel: updated["model"] as? String)
+        let options = claudePickerOptions(catalog: catalog, defaultModel: updated["model"] as? String, nativeModels: nativeModels)
         var picker = root["modelPicker"] as? [String: Any] ?? ["replaceBuiltInOptions": true]
         picker["options"] = options
         updated["modelPicker"] = picker
@@ -268,13 +286,17 @@ enum CLIHarnessAutoconfigure {
     }
 
     private static let catalogSyncLock = NSLock()
+    /// How long the proxy must carry no model traffic before T3's settings are rewritten.
+    static let t3QuietSeconds: TimeInterval = 120
 
     /// Refresh only harnesses already connected to this proxy. A single fetch is
     /// shared by all writers; unavailable catalogs leave the last good lists intact.
     @discardableResult
     static func refreshManagedModelPickers(proxyPort: Int = 8317,
                                           home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                                          catalog supplied: [[String: Any]]? = nil) -> Bool {
+                                          catalog supplied: [[String: Any]]? = nil,
+                                          includeT3: Bool = true,
+                                          t3SessionsIdle: () -> Bool = { ProxyActivity.isQuiet(for: t3QuietSeconds) }) -> Bool {
         guard catalogSyncLock.try() else { return true }
         defer { catalogSyncLock.unlock() }
         guard let catalog = supplied ?? requestProxyModels(port: proxyPort) else { return false }
@@ -289,7 +311,7 @@ enum CLIHarnessAutoconfigure {
                let env = root["env"] as? [String: Any],
                let base = env["ANTHROPIC_BASE_URL"] as? String,
                isLocalProxyURL(base, port: proxyPort),
-               let updated = refreshedClaudePicker(root: root, catalog: catalog) {
+               let updated = refreshedClaudePicker(root: root, catalog: catalog, nativeModels: nativeCodexModels(home: home)) {
                 try writeIfChanged(updated, previous: root, to: claude)
             }
             for relative in [".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"] {
@@ -320,12 +342,22 @@ enum CLIHarnessAutoconfigure {
             if let text = try? String(contentsOf: codexConfig, encoding: .utf8),
                text.contains("model_catalog_json"), text.contains("viberouter-models.json") {
                 let previous = (try? readJSONForMerge(codexCatalog)) ?? [:]
-                try writeIfChanged(["models": codexModelEntries(catalog: catalog)], previous: previous, to: codexCatalog)
+                let entries = codexModelEntries(catalog: catalog, nativeModels: nativeCodexModels(home: home))
+                try writeIfChanged(["models": entries], previous: previous, to: codexCatalog)
             }
             let gemini = home.appendingPathComponent(".gemini/settings.json")
             if let root = try? readJSONForMerge(gemini), let env = root["env"] as? [String: Any],
                let base = env["GEMINI_API_BASE"] as? String, isLocalProxyURL(base, port: proxyPort) {
                 try writeIfChanged(refreshedGeminiModels(root: root, catalog: catalog), previous: root, to: gemini)
+            }
+            // T3 closes a provider's running sessions when its settings change. Wait until no
+            // T3 session has used the proxy for a while; the next refresh retries.
+            let t3 = home.appendingPathComponent(".t3/userdata/settings.json")
+            if includeT3, let root = try? readJSONForMerge(t3),
+               let updated = refreshedT3Settings(root: root, catalog: catalog, proxyPort: proxyPort,
+                                                 nativeModels: nativeCodexModels(home: home)),
+               !NSDictionary(dictionary: root).isEqual(to: updated), t3SessionsIdle() {
+                try writeJSON(updated, to: t3)
             }
             return true
         } catch {
@@ -349,23 +381,68 @@ enum CLIHarnessAutoconfigure {
         return models
     }
 
-    static func codexModelEntries(catalog: [[String: Any]]) -> [[String: Any]] {
+    static func codexModelEntries(catalog: [[String: Any]], nativeModels: [String: [String: Any]] = [:]) -> [[String: Any]] {
         catalog.enumerated().compactMap { index, entry in
             guard ModelProviderLabel.pickerOption(for: entry) != nil, let id = entry["id"] as? String else { return nil }
             let tagged = ModelProviderLabel.tag(entry)
+            let reasoning = reasoningLevels(for: entry, nativeModels: nativeModels)
+            let native = nativeModels[id]
+            let defaultLevel = (native?["default_reasoning_level"] as? String).flatMap { level in
+                reasoning.contains { $0["effort"] == level } ? level : nil
+            } ?? (reasoning.contains { $0["effort"] == "medium" } ? "medium" : reasoning.first?["effort"] ?? "medium")
             return [
                 "slug": id, "display_name": tagged["display_name"] ?? id,
                 "description": tagged["description"] ?? "VibeRouter", "visibility": "list",
-                "supported_in_api": true, "priority": index, "supported_reasoning_levels": [],
-                "default_reasoning_level": "medium", "shell_type": "shell_command",
+                "supported_in_api": true, "priority": index, "supported_reasoning_levels": reasoning,
+                "default_reasoning_level": defaultLevel, "shell_type": "shell_command",
                 "base_instructions": "You are a helpful coding assistant.",
                 "truncation_policy": ["mode": "tokens", "limit": 10_000],
                 "support_verbosity": false, "default_verbosity": "medium", "apply_patch_tool_type": "freeform",
                 "input_modalities": ["text"], "effective_context_window_percent": 95,
-                "context_window": entry["context_length"] ?? entry["context_window"] ?? 128_000,
+                "context_window": entry["context_length"] ?? entry["context_window"] ?? native?["context_window"] ?? 128_000,
                 "experimental_supported_tools": [],
             ]
         }
+    }
+
+    /// Effort levels the proxy can forward. Codex-only levels such as `ultra` have no proxy equivalent.
+    static let forwardableEfforts = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+    /// Codex models keep the levels Codex itself publishes; Kiro models get the levels its route forwards.
+    static func reasoningLevels(for entry: [String: Any], nativeModels: [String: [String: Any]]) -> [[String: String]] {
+        guard let id = entry["id"] as? String else { return [] }
+        if id.hasPrefix(KiroDirectProvider.modelPrefix) {
+            let upstream = String(id.dropFirst(KiroDirectProvider.modelPrefix.count))
+            guard KiroDirectProvider.acceptsEffort(upstream) else { return [] }
+            return ["low", "medium", "high", "xhigh", "max"]
+                .filter { KiroDirectProvider.clampedEffort($0, model: upstream) == $0 }
+                .map { ["effort": $0, "description": effortDescriptions[$0] ?? $0] }
+        }
+        let providers = (entry["providers"] as? [String] ?? []).map { $0.lowercased() }
+        guard providers.contains("codex") || providers.contains("openai"),
+              let levels = nativeModels[id]?["supported_reasoning_levels"] as? [[String: Any]] else { return [] }
+        return levels.compactMap { level in
+            guard let effort = level["effort"] as? String, forwardableEfforts.contains(effort) else { return nil }
+            return ["effort": effort, "description": level["description"] as? String ?? effortDescriptions[effort] ?? effort]
+        }
+    }
+
+    private static let effortDescriptions = [
+        "low": "Fast responses with lighter reasoning",
+        "medium": "Balances speed and reasoning depth for everyday tasks",
+        "high": "Greater reasoning depth for complex problems",
+        "xhigh": "Extra high reasoning depth for complex problems",
+        "max": "Maximum reasoning depth for the hardest problems",
+    ]
+
+    /// Codex's own model cache, keyed by slug. It carries each model's real reasoning levels and window.
+    static func nativeCodexModels(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String: [String: Any]] {
+        guard let data = try? Data(contentsOf: home.appendingPathComponent(".codex/models_cache.json")),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = root["models"] as? [[String: Any]] else { return [:] }
+        var bySlug: [String: [String: Any]] = [:]
+        for model in models { if let slug = model["slug"] as? String, bySlug[slug] == nil { bySlug[slug] = model } }
+        return bySlug
     }
 
     static func refreshedGeminiModels(root: [String: Any], catalog: [[String: Any]]) -> [String: Any] {
@@ -380,6 +457,77 @@ enum CLIHarnessAutoconfigure {
         configs["customAliases"] = aliases
         updated["modelConfigs"] = configs
         return updated
+    }
+
+    /// T3 Code lists a provider instance's models from its `customModels`, which
+    /// never refresh on their own. Every instance routed through this proxy gets
+    /// the live catalog, so new models appear and turned-off ones disappear.
+    static func refreshedT3Settings(root: [String: Any], catalog: [[String: Any]], proxyPort: Int,
+                                    nativeModels: [String: [String: Any]] = [:]) -> [String: Any]? {
+        guard var instances = root["providerInstances"] as? [String: Any] else { return nil }
+        var changed = false
+        for (id, value) in instances {
+            guard var instance = value as? [String: Any], isT3ProxyInstance(id: id, instance: instance, proxyPort: proxyPort) else { continue }
+            var config = instance["config"] as? [String: Any] ?? [:]
+            config["customModels"] = t3ModelEntries(catalog: catalog, driver: instance["driver"] as? String ?? "claudeAgent",
+                                                    nativeModels: nativeModels)
+            instance["config"] = config
+            instances[id] = instance
+            changed = true
+        }
+        guard changed else { return nil }
+        var updated = root
+        updated["providerInstances"] = instances
+        return updated
+    }
+
+    /// T3 shows a reasoning selector for a custom model only when the entry carries
+    /// `capabilities`. Models whose route forwards effort get one, keyed the way the
+    /// instance's driver expects (`effort` for Claude Code, `reasoningEffort` for Codex).
+    static func t3ModelEntries(catalog: [[String: Any]], driver: String = "claudeAgent",
+                               nativeModels: [String: [String: Any]] = [:]) -> [[String: Any]] {
+        catalog.compactMap { entry -> [String: Any]? in
+            guard ModelProviderLabel.pickerOption(for: entry) != nil, let id = entry["id"] as? String else { return nil }
+            let label = ModelProviderLabel.tag(entry)["display_name"] as? String ?? id
+            let name = label.hasPrefix("[VibeRouter] ") ? String(label.dropFirst("[VibeRouter] ".count)) : label
+            var model: [String: Any] = ["slug": id, "name": name]
+            if let capabilities = t3Capabilities(for: entry, driver: driver, nativeModels: nativeModels) {
+                model["capabilities"] = capabilities
+            }
+            return model
+        }
+        .sorted { (($0["name"] as! String).lowercased(), $0["slug"] as! String) < (($1["name"] as! String).lowercased(), $1["slug"] as! String) }
+    }
+
+    private static let effortLabels = ["minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High",
+                                       "xhigh": "Extra High", "max": "Max"]
+
+    static func t3Capabilities(for entry: [String: Any], driver: String,
+                               nativeModels: [String: [String: Any]]) -> [String: Any]? {
+        let levels = reasoningLevels(for: entry, nativeModels: nativeModels).compactMap { $0["effort"] }
+        guard !levels.isEmpty, let id = entry["id"] as? String else { return nil }
+        let preferred = nativeModels[id]?["default_reasoning_level"] as? String
+        let defaultLevel = levels.contains(preferred ?? "") ? preferred! : (levels.contains("medium") ? "medium" : levels[0])
+        let options: [[String: Any]] = levels.map { level in
+            var option: [String: Any] = ["id": level, "label": effortLabels[level] ?? level]
+            if level == defaultLevel { option["isDefault"] = true }
+            return option
+        }
+        return ["optionDescriptors": [[
+            "id": driver == "codex" ? "reasoningEffort" : "effort",
+            "label": "Reasoning", "type": "select", "options": options,
+        ]]]
+    }
+
+    private static func isT3ProxyInstance(id: String, instance: [String: Any], proxyPort: Int) -> Bool {
+        let environment = instance["environment"] as? [[String: Any]] ?? []
+        let routedHere = environment.contains { variable in
+            guard let name = variable["name"] as? String, name.hasSuffix("_BASE_URL") || name.hasSuffix("_API_BASE"),
+                  let value = variable["value"] as? String else { return false }
+            return isLocalProxyURL(value, port: proxyPort)
+        }
+        let launchArgs = (instance["config"] as? [String: Any])?["launchArgs"] as? String ?? ""
+        return routedHere || launchArgs.contains("settings.viberouter.json")
     }
 
     static func factoryModelEntries(catalog: [[String: Any]], baseURL: String, apiKey: String) -> [[String: Any]] {
@@ -552,7 +700,7 @@ enum CLIHarnessAutoconfigure {
         try? FileManager.default.removeItem(at: codexHome.appendingPathComponent(legacyProviderKey + ".env"))
         guard let catalog = requestProxyModels(port: proxyPort), !catalog.isEmpty else { throw AutoconfigureError.noModels }
         let modelCatalog = codexHome.appendingPathComponent("viberouter-models.json")
-        try writeJSON(["models": codexModelEntries(catalog: catalog)], to: modelCatalog)
+        try writeJSON(["models": codexModelEntries(catalog: catalog, nativeModels: nativeCodexModels())], to: modelCatalog)
         text = replaceOrAppendTOMLKey(in: text, key: "model_catalog_json",
                                      value: "\"\(modelCatalog.path)\"", section: "profiles.viberouter")
         text = replaceOrAppendTOMLKey(in: text, key: "model_provider", value: "\"viberouter\"", section: "profiles.viberouter")
@@ -872,7 +1020,7 @@ enum CLIHarnessAutoconfigure {
     }
 
     private static func writeJSON(_ json: [String: Any], to url: URL) throws {
-        let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
+        let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
