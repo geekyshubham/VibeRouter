@@ -17,8 +17,17 @@ enum OpenCodeConsoleSession {
         now: Date = Date(),
         databaseURL: URL? = nil
     ) -> String {
-        guard providerID == ProviderCatalog.openCodeGoProviderName else { return stored }
+        guard providerID == ProviderCatalog.openCodeGoProviderName, !isStandaloneAPIKey(stored) else { return stored }
         return accessToken(in: databaseURL ?? defaultDatabaseURL(), now: now) ?? stored
+    }
+
+    /// A key the user added by hand (`oc_sk_…`, `sk-…`) belongs to its own account and
+    /// never expires, so it is used as is. Only the expiring key saved with the desktop
+    /// login is swapped for that login's token. Swapping every key made all OpenCode Go
+    /// accounts collapse into the desktop login.
+    static func isStandaloneAPIKey(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("oc_sk_") || trimmed.hasPrefix("sk-")
     }
 
     static func accessToken(in databaseURL: URL, now: Date = Date()) -> String? {

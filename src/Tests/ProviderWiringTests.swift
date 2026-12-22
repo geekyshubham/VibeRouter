@@ -57,6 +57,9 @@ final class ProviderWiringTests: XCTestCase {
             OpenCodeConsoleSession.bearer(stored: "sk-other", providerID: "other", databaseURL: missing),
             "sk-other"
         )
+        XCTAssertTrue(OpenCodeConsoleSession.isStandaloneAPIKey("oc_sk_abc"))
+        XCTAssertTrue(OpenCodeConsoleSession.isStandaloneAPIKey("sk-abc"))
+        XCTAssertFalse(OpenCodeConsoleSession.isStandaloneAPIKey("st_abc"))
         XCTAssertEqual(
             NativeUsageFetcher.openCodeGoHTTPError(
                 statusCode: 401,
