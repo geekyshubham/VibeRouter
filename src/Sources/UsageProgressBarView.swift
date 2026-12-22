@@ -1,79 +1,58 @@
 import SwiftUI
 
+/// One limit: how much is used and left, when it resets, and when it runs out at this pace.
 struct UsageQuotaRow: View {
+    let window: RateWindow
     let title: String
-    let usedPercent: Double
-    let resetText: String?
-    let tint: Color
-    /// When set, overrides percent-only headline (e.g. "10,000 credits left").
-    var metricText: String? = nil
-    /// When true, show used% primary (CodexBar-style); otherwise remaining.
-    var showUsedPrimary: Bool = true
+    var now: Date = Date()
+    /// Numbers that could not be renewed keep their values but lose their color.
+    var isStale = false
+    var runsOutAt: Date? = nil
 
-    private var clampedUsed: Double {
-        min(100, max(0, usedPercent))
-    }
+    private var used: Double { window.used(at: now) }
 
-    private var remaining: Double {
-        max(0, 100 - clampedUsed)
+    /// Only news when it comes before the reset.
+    private var runsOut: String? {
+        guard let runsOutAt, runsOutAt > now, used < 100, window.resetsAt.map({ runsOutAt < $0 }) ?? true else { return nil }
+        return "Runs out about \(DateText.moment(runsOutAt, now: now)) at this pace"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
-                    .font(.system(size: 12))
+                    .font(DS.Font.row)
                     .foregroundStyle(Palette.textSecondary)
-                Spacer(minLength: 8)
-                Text(metricText ?? percentLabel)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+                Spacer(minLength: DS.Space.md)
+                Text(window.amountText(now: now))
+                    .font(DS.Font.rowStrong.monospacedDigit())
                     .foregroundStyle(Palette.text)
                     .multilineTextAlignment(.trailing)
             }
-
-            // Fill represents *used* (grows as you burn quota) — CodexBar convention.
             UsageProgressBarView(
-                percent: clampedUsed,
-                tint: MenuBarDesign.usageTint(remainingPercent: remaining),
-                fillRepresentsUsed: true
+                percent: used,
+                tint: isStale ? Palette.barNeutral : MenuBarDesign.usageTint(remainingPercent: 100 - used)
             )
-
-            if let resetText, !resetText.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text(resetText)
-                        .font(DS.Font.meta)
-                }
-                .foregroundStyle(Palette.textMuted)
+            if let reset = window.resetText(now: now) {
+                Text(reset)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(Palette.textSecondary)
+            }
+            if let runsOut {
+                Text(runsOut)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(MenuBarDesign.warning)
             }
         }
-    }
-
-    private var percentLabel: String {
-        let usedText: String
-        if clampedUsed > 0, clampedUsed < 1 {
-            usedText = "<1% used"
-        } else {
-            usedText = "\(Int(clampedUsed.rounded()))% used"
-        }
-        let leftText: String
-        if remaining > 0, remaining < 1 {
-            leftText = "<1% left"
-        } else {
-            leftText = "\(Int(remaining.rounded()))% left"
-        }
-        if showUsedPrimary {
-            return "\(usedText) · \(leftText)"
-        }
-        return "\(leftText) · \(usedText)"
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([title, window.amountText(now: now), window.resetText(now: now), runsOut].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
 struct UsageProgressBarView: View {
     let percent: Double
     let tint: Color
-    var fillRepresentsUsed: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -93,10 +72,6 @@ struct UsageProgressBarView: View {
             }
         }
         .frame(height: 6)
-        .accessibilityLabel(
-            fillRepresentsUsed
-                ? "Usage \(Int(clamped)) percent used"
-                : "Usage \(Int(clamped)) percent remaining"
-        )
+        .accessibilityHidden(true)
     }
 }
