@@ -703,15 +703,15 @@ func (s *Server) registerManagementRoutes() {
 func (s *Server) managementAvailabilityMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if s == nil || s.cfg == nil {
-			c.AbortWithStatus(http.StatusNotFound)
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The console is turned off. Set a management key to use it."})
 			return
 		}
 		if s.cfg.Home.Enabled {
-			c.AbortWithStatus(http.StatusNotFound)
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The console is turned off. Set a management key to use it."})
 			return
 		}
 		if !s.managementRoutesEnabled.Load() {
-			c.AbortWithStatus(http.StatusNotFound)
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The console is turned off. Set a management key to use it."})
 			return
 		}
 		c.Next()
@@ -747,7 +747,14 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 		return
 	}
 
-	c.File(filePath)
+	page, err := os.ReadFile(filePath)
+	if err != nil {
+		log.WithError(err).Error("failed to read management control panel asset")
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
+	setConsolePageHeaders(c, page)
+	c.Data(http.StatusOK, "text/html; charset=utf-8", page)
 }
 
 func (s *Server) enableKeepAlive(timeout time.Duration, onTimeout func()) {

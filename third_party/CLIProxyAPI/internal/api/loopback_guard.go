@@ -23,11 +23,11 @@ func loopbackGuard() gin.HandlerFunc {
 			return
 		}
 		if host, ok := hostnameOnly(c.Request.Host); ok && !hostIsLoopback(host) {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "requests must be addressed to localhost"})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "VibeRouter only answers requests addressed to localhost."})
 			return
 		}
 		if origin := strings.TrimSpace(c.Request.Header.Get("Origin")); origin != "" && !localOriginAllowed(origin) {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "requests from web pages are not accepted"})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "VibeRouter does not accept requests from web pages."})
 			return
 		}
 		c.Next()

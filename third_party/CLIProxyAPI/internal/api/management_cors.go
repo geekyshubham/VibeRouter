@@ -140,7 +140,7 @@ func applyManagementCORS(c *gin.Context) bool {
 	if !allowed {
 		// No CORS headers on the way out, and the request never reaches the handler —
 		// which is what stops a no-preflight cross-origin write.
-		c.AbortWithStatus(http.StatusForbidden)
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Web pages may not use the console."})
 		return false
 	}
 
