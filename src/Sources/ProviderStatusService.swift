@@ -369,7 +369,7 @@ enum ProviderStatusService {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return nil }
             let body = String(data: data.prefix(240), encoding: .utf8) ?? ""
             if (200...299).contains(http.statusCode) {
@@ -474,7 +474,7 @@ enum ProviderStatusService {
         request.setValue(acceptJSON ? "application/json" : "*/*", forHTTPHeaderField: "Accept")
         request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return nil }
             let body = String(data: data.prefix(400), encoding: .utf8) ?? ""
             return (http.statusCode, body)
@@ -573,7 +573,7 @@ enum ProviderStatusService {
             forHTTPHeaderField: "User-Agent"
         )
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 return nil
             }

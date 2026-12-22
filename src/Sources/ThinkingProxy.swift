@@ -469,7 +469,7 @@ class ThinkingProxy {
                 var request = URLRequest(url: url)
                 request.timeoutInterval = 15
                 request.setValue("Bearer viberouter", forHTTPHeaderField: "Authorization")
-                if let (data, _) = try? await URLSession.shared.data(for: request),
+                if let (data, _) = try? await AppHTTP.session.data(for: request),
                    let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let list = root["data"] as? [[String: Any]]
                 {

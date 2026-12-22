@@ -216,7 +216,7 @@ enum ProviderModelDiscovery {
     }
 
     static func liveFetch(_ request: URLRequest) async -> (status: Int, data: Data)? {
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await AppHTTP.session.data(for: request),
               let http = response as? HTTPURLResponse else { return nil }
         return (http.statusCode, data)
     }

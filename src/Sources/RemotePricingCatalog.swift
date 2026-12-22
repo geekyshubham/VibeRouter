@@ -70,7 +70,7 @@ enum RemotePricingCatalog {
         request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
             let parsed = parse(data)
             guard !parsed.isEmpty else { return } // never clobber a good cache with garbage

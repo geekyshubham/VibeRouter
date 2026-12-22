@@ -93,7 +93,7 @@ enum RateLimitResetService {
         ])
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure(message: "Invalid reset response")
             }
@@ -160,7 +160,7 @@ enum RateLimitResetService {
         applyGrokHeaders(to: &request, accessToken: accessToken)
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure("Invalid response")
             }
@@ -224,7 +224,7 @@ enum RateLimitResetService {
         applyGrokHeaders(to: &request, accessToken: accessToken)
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure(message: "Invalid reset response")
             }
@@ -729,7 +729,7 @@ enum RateLimitResetService {
         request.timeoutInterval = 12
         applyClaudeResetHeaders(to: &request, accessToken: accessToken, jsonBody: false)
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -790,7 +790,7 @@ enum RateLimitResetService {
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure(message: "Invalid reset response")
             }
@@ -872,7 +872,7 @@ enum RateLimitResetService {
         request.timeoutInterval = 12
         applyClaudeResetHeaders(to: &request, accessToken: accessToken, jsonBody: false)
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]

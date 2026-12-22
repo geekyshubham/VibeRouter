@@ -40,7 +40,7 @@ enum OAuthCallbackPaste {
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = "GET"
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await AppHTTP.session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             return status < 400 ? nil : "The sign-in on this Mac rejected that address (HTTP \(status)). Get a new link and try again."
         } catch {

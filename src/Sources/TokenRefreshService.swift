@@ -1080,7 +1080,7 @@ enum TokenRefreshService {
         request.setValue("claude-code/2.1.271", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (responseData, response) = try await URLSession.shared.data(for: request)
+            let (responseData, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .failed }
             guard (200...299).contains(http.statusCode) else {
                 NSLog("[TokenRefresh] Anthropic OAuth renewal failed (HTTP %d)", http.statusCode)
@@ -1297,7 +1297,7 @@ enum TokenRefreshService {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             let bodyText = String(data: data, encoding: .utf8) ?? ""
             if bodyText.lowercased().contains("refresh_token_reused") {
                 NSLog("[TokenRefresh] OpenAI refresh_token_reused — stopping sibling attempts")
@@ -1328,7 +1328,7 @@ enum TokenRefreshService {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   json["error"] == nil
@@ -1350,7 +1350,7 @@ enum TokenRefreshService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (responseData, response) = try await URLSession.shared.data(for: request)
+            let (responseData, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: responseData) as? [String: Any]
             else { return nil }

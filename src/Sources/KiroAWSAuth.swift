@@ -117,7 +117,7 @@ enum KiroAWSAuth {
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/x-amz-json-1.0", forHTTPHeaderField: "Content-Type")
         request.setValue("AmazonCodeWhispererService.ListAvailableProfiles", forHTTPHeaderField: "x-amz-target")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await AppHTTP.session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return nil }
@@ -326,7 +326,7 @@ enum KiroAWSAuth {
         request.httpBody = data
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         do {
-            let (responseData, response) = try await URLSession.shared.data(for: request)
+            let (responseData, response) = try await AppHTTP.session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let json = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
             return (json, status)

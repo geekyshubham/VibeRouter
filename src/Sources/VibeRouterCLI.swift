@@ -919,7 +919,7 @@ enum VibeRouterCLI {
         request.timeoutInterval = 15
         request.setValue("Bearer viberouter-cli", forHTTPHeaderField: "Authorization")
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await AppHTTP.session.data(for: request)
             return (response as? HTTPURLResponse).map { (200..<500).contains($0.statusCode) } ?? false
         } catch { return false }
     }
@@ -938,7 +938,7 @@ enum VibeRouterCLI {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw Failure("api_error", "Management API returned an invalid response.") }
             let value: Any = data.isEmpty ? [:] : ((try? JSONSerialization.jsonObject(with: data)) ?? ["text": String(data: data, encoding: .utf8) ?? ""])
             guard (200..<300).contains(http.statusCode) else {

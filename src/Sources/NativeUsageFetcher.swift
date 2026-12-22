@@ -501,7 +501,7 @@ enum NativeUsageFetcher {
         }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -687,7 +687,7 @@ enum NativeUsageFetcher {
         request.setValue("Codex Desktop", forHTTPHeaderField: "originator")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -804,7 +804,7 @@ enum NativeUsageFetcher {
         }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .failed }
             if http.statusCode == 401 || http.statusCode == 403 {
                 return .unauthorized
@@ -1014,7 +1014,7 @@ enum NativeUsageFetcher {
             request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
 
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await AppHTTP.session.data(for: request)
                 guard let http = response as? HTTPURLResponse else { continue }
                 if http.statusCode == 401 || http.statusCode == 403 {
                     return .empty(
@@ -1260,7 +1260,7 @@ enum NativeUsageFetcher {
         request.setValue("claude-code/2.1.271", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .init(snapshot: .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid response"))
             }
@@ -1341,7 +1341,7 @@ enum NativeUsageFetcher {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         request.setValue("claude-code/2.1.271", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await AppHTTP.session.data(for: request),
               let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -1434,7 +1434,7 @@ enum NativeUsageFetcher {
         request.setValue("cursor-agent/2026.07.07", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid response")
             }
@@ -1495,7 +1495,7 @@ enum NativeUsageFetcher {
             request.timeoutInterval = 15
             request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
+            guard let (data, response) = try? await AppHTTP.session.data(for: request),
                   let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode)
             else { continue }
@@ -1580,7 +1580,7 @@ enum NativeUsageFetcher {
         request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid response")
             }
@@ -2018,7 +2018,7 @@ enum NativeUsageFetcher {
             request.httpBody = body
 
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await AppHTTP.session.data(for: request)
                 guard let http = response as? HTTPURLResponse else {
                     last = CloudCodeHTTPResult(status: nil, json: nil, error: "Invalid response")
                     continue
@@ -2261,7 +2261,7 @@ enum NativeUsageFetcher {
         request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .empty(authAccountID: authAccountID, providerID: providerID, accountEmail: label, error: "No response from OpenCode Zen")
             }
@@ -2485,7 +2485,7 @@ enum NativeUsageFetcher {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode
             guard let status, (200...299).contains(status) else {
                 return CloudCodeHTTPResult(status: status, json: nil, error: nil)
@@ -2769,7 +2769,7 @@ enum NativeUsageFetcher {
         guard let request = kiroLimitsRequest(payload: payload) else { return .unavailable }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .unavailable }
             if http.statusCode == 401 || http.statusCode == 403 { return .unauthorized }
             guard (200...299).contains(http.statusCode),
@@ -3108,7 +3108,7 @@ enum NativeUsageFetcher {
         request.setValue("CodexBar", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure("Invalid response")
             }

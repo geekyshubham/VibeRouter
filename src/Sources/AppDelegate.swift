@@ -53,6 +53,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LocalAPIKey.prepare()
+        AppHTTP.removeOldCache()
         // LSUIElement has no Dock icon, so clicking VibeRouter.app starts a second copy
         // that fights for the status item and port 8317 — looks like a crash.
         if Self.exitIfAlreadyRunning() { return }

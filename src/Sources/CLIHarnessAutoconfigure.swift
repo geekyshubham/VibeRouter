@@ -985,7 +985,7 @@ enum CLIHarnessAutoconfigure {
         request.setValue("Bearer \(dummyAPIKey)", forHTTPHeaderField: "Authorization")
         let sem = DispatchSemaphore(value: 0)
         var models: [[String: Any]]?
-        URLSession.shared.dataTask(with: request) { data, _, _ in
+        AppHTTP.session.dataTask(with: request) { data, _, _ in
             defer { sem.signal() }
             guard let data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

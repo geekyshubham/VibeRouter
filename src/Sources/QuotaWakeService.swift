@@ -302,7 +302,7 @@ enum QuotaWakeService {
         request.timeoutInterval = 8
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let list = json["data"] as? [[String: Any]]
@@ -368,7 +368,7 @@ enum QuotaWakeService {
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure(message: "Invalid proxy response")
             }
@@ -431,7 +431,7 @@ enum QuotaWakeService {
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failed(detail: "Invalid Codex response")
             }
@@ -492,7 +492,7 @@ enum QuotaWakeService {
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return false }
             return (200...299).contains(http.statusCode) || http.statusCode == 429
         } catch {
@@ -543,7 +543,7 @@ enum QuotaWakeService {
             request.setValue("gl-node/22.21.1", forHTTPHeaderField: "X-Goog-Api-Client")
             request.httpBody = bodyData
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await AppHTTP.session.data(for: request)
                 guard let http = response as? HTTPURLResponse else {
                     lastDetail = "Invalid Cloud Code response"
                     continue
