@@ -7,8 +7,10 @@ if VibeRouterCLI.shouldRun(arguments: CommandLine.arguments) {
     }
     dispatchMain()
 } else {
-    let app = NSApplication.shared
-    let delegate = AppDelegate()
-    app.delegate = delegate
-    _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+    MainActor.assumeIsolated {
+        let delegate = AppDelegate()
+        NSApplication.shared.delegate = delegate
+        // The app holds its delegate weakly.
+        withExtendedLifetime(delegate) { _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv) }
+    }
 }
