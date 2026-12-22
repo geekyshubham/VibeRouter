@@ -3,8 +3,6 @@ package auth
 import (
 	"context"
 	"fmt"
-	"net"
-	"net/http"
 	"strings"
 	"time"
 
@@ -72,7 +70,7 @@ func (a XAIAuthenticator) Login(ctx context.Context, cfg *config.Config, opts *L
 		return nil, err
 	}
 
-	srv, port, callbackCh, errServer := startXAICallbackServer(callbackPort)
+	srv, port, callbackCh, errServer := startCallbackServer(callbackPort, xaiauth.RedirectPath, state)
 	if errServer != nil {
 		return nil, fmt.Errorf("xai: failed to start callback server: %w", errServer)
 	}
@@ -236,47 +234,4 @@ func parseXAIManualCallbackToken(input string, state string) (callbackResult, bo
 		return callbackResult{}, false, fmt.Errorf("xai: paste only the callback token")
 	}
 	return callbackResult{Code: token, State: state}, true, nil
-}
-
-func startXAICallbackServer(port int) (*http.Server, int, <-chan callbackResult, error) {
-	if port <= 0 {
-		port = xaiauth.CallbackPort
-	}
-	addr := fmt.Sprintf("%s:%d", xaiauth.RedirectHost, port)
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	port = listener.Addr().(*net.TCPAddr).Port
-	resultCh := make(chan callbackResult, 1)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc(xaiauth.RedirectPath, func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		result := callbackResult{
-			Code:  strings.TrimSpace(q.Get("code")),
-			Error: strings.TrimSpace(q.Get("error")),
-			State: strings.TrimSpace(q.Get("state")),
-		}
-		resultCh <- result
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if result.Code != "" && result.Error == "" {
-			_, _ = w.Write([]byte("<h1>Login successful</h1><p>You can close this window.</p>"))
-			return
-		}
-		_, _ = w.Write([]byte("<h1>Login failed</h1><p>Please check the CLI output.</p>"))
-	})
-
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      5 * time.Second,
-	}
-	go func() {
-		if errServe := srv.Serve(listener); errServe != nil && !strings.Contains(errServe.Error(), "Server closed") {
-			log.Warnf("xai callback server error: %v", errServe)
-		}
-	}()
-
-	return srv, port, resultCh, nil
 }

@@ -156,7 +156,6 @@ const LoginSuccessHtml = `<!DOCTYPE html>
         <h1>Authentication Successful!</h1>
         <p class="subtitle">You have successfully authenticated with Codex. You can now close this window and return to your terminal to continue.</p>
 
-        {{SETUP_NOTICE}}
 
         <div class="actions">
             <button class="button button-primary" onclick="window.close()">
@@ -203,12 +202,3 @@ const LoginSuccessHtml = `<!DOCTYPE html>
     </script>
 </body>
 </html>`
-
-// SetupNoticeHTML is the HTML template for the section that provides instructions
-// for additional setup. This is displayed on the success page when further actions
-// are required from the user.
-const SetupNoticeHtml = `
-        <div class="setup-notice">
-            <h3>Additional Setup Required</h3>
-            <p>To complete your setup, please visit the <a href="{{PLATFORM_URL}}" target="_blank">Codex</a> to configure your account.</p>
-        </div>`

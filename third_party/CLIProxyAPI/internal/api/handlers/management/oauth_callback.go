@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	log "github.com/sirupsen/logrus"
 )
 
 type oauthCallbackRequest struct {
@@ -17,32 +18,29 @@ type oauthCallbackRequest struct {
 	Error       string `json:"error"`
 }
 
+// PostOAuthCallback finishes a sign-in with the address the browser ended on, for a browser
+// that runs on another computer.
 func (h *Handler) PostOAuthCallback(c *gin.Context) {
-	if h == nil || h.cfg == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "error": "handler not initialized"})
-		return
-	}
+	refuse := func(status int, message string) { c.JSON(status, gin.H{"error": message}) }
 
 	var req oauthCallbackRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "invalid body"})
+		refuse(http.StatusBadRequest, invalidBodyMessage)
 		return
 	}
-
-	canonicalProvider, err := NormalizeOAuthProvider(req.Provider)
+	provider, err := NormalizeOAuthProvider(req.Provider)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "unsupported provider"})
+		refuse(http.StatusBadRequest, "This provider does not use browser sign-in.")
 		return
 	}
 
 	state := strings.TrimSpace(req.State)
 	code := strings.TrimSpace(req.Code)
 	errMsg := strings.TrimSpace(req.Error)
-
 	if rawRedirect := strings.TrimSpace(req.RedirectURL); rawRedirect != "" {
 		u, errParse := url.Parse(rawRedirect)
 		if errParse != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "invalid redirect_url"})
+			refuse(http.StatusBadRequest, "Paste the full address of the page the browser ended on.")
 			return
 		}
 		q := u.Query()
@@ -54,52 +52,37 @@ func (h *Handler) PostOAuthCallback(c *gin.Context) {
 		}
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(q.Get("error"))
-			if errMsg == "" {
-				errMsg = strings.TrimSpace(q.Get("error_description"))
-			}
 		}
 	}
-
-	if state == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "state is required"})
-		return
-	}
-	if err := ValidateOAuthState(state); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "invalid state"})
-		return
-	}
-	if code == "" && errMsg == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "code or error is required"})
+	if ValidateOAuthState(state) != nil || (code == "" && errMsg == "") {
+		refuse(http.StatusBadRequest, "Paste the full address of the page the browser ended on.")
 		return
 	}
 
-	sessionProvider, sessionStatus, ok := GetOAuthSession(state)
-	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{"status": "error", "error": "unknown or expired state"})
+	session, ok := oauthSessions.Get(state)
+	switch {
+	case !ok:
+		refuse(http.StatusNotFound, signInOtherBrowserMessage)
 		return
-	}
-	if sessionStatus != "" {
-		c.JSON(http.StatusConflict, gin.H{"status": "error", "error": sessionStatus})
+	case session.Status != "":
+		refuse(http.StatusConflict, session.Status)
 		return
-	}
-	if !strings.EqualFold(sessionProvider, canonicalProvider) {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "provider does not match state"})
+	case session.Done:
+		refuse(http.StatusConflict, signInNotWaitingMessage)
+		return
+	case session.Provider != provider:
+		refuse(http.StatusBadRequest, signInOtherBrowserMessage)
 		return
 	}
 
-	if _, errWrite := WriteOAuthCallbackFileForPendingSession(h.cfg.AuthDir, canonicalProvider, state, code, errMsg); errWrite != nil {
-		if errors.Is(errWrite, errOAuthSessionNotPending) {
-			_, status, okSession := GetOAuthSession(state)
-			if okSession && status != "" {
-				c.JSON(http.StatusConflict, gin.H{"status": "error", "error": status})
-				return
-			}
-			c.JSON(http.StatusConflict, gin.H{"status": "error", "error": "oauth flow is not pending"})
+	if _, err = WriteOAuthCallbackFileForPendingSession(h.cfg.AuthDir, provider, state, code, errMsg); err != nil {
+		if errors.Is(err, errOAuthSessionNotPending) {
+			refuse(http.StatusConflict, signInNotWaitingMessage)
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "error": "failed to persist oauth callback"})
+		log.WithError(err).Error("failed to store the OAuth callback")
+		refuse(http.StatusInternalServerError, signInSaveFailedMessage)
 		return
 	}
-
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }

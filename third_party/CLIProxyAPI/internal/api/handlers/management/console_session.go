@@ -110,9 +110,11 @@ func (h *Handler) PostLoginTicket(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not create a sign-in ticket. Try again."})
 		return
 	}
-	h.mu.Lock()
-	h.ticketKey = providedKey(c)
-	h.mu.Unlock()
+	if key := providedKey(c); key != h.envSecret && key != h.localPassword {
+		h.mu.Lock()
+		h.ticketKey = key
+		h.mu.Unlock()
+	}
 	// The caller has just proved it holds the key, so stale tickets and sessions it tried
 	// earlier must not keep the new ticket from working.
 	ip := requestRemoteIP(c)

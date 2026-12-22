@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,9 +25,19 @@ var (
 
 type oauthSession struct {
 	Provider  string
-	Status    string
+	Status    string // what went wrong, in words for the user
+	Done      bool   // the account was saved
 	CreatedAt time.Time
 	ExpiresAt time.Time
+	stop      context.CancelFunc
+}
+
+func (s oauthSession) pending() bool { return !s.Done && s.Status == "" }
+
+func (s oauthSession) end() {
+	if s.stop != nil {
+		s.stop()
+	}
 }
 
 type oauthSessionStore struct {
@@ -48,12 +59,15 @@ func newOAuthSessionStore(ttl time.Duration) *oauthSessionStore {
 func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
 	for state, session := range s.sessions {
 		if !session.ExpiresAt.IsZero() && now.After(session.ExpiresAt) {
+			session.end()
 			delete(s.sessions, state)
 		}
 	}
 }
 
-func (s *oauthSessionStore) Register(state, provider string) {
+func (s *oauthSessionStore) Register(state, provider string) { s.register(state, provider, nil) }
+
+func (s *oauthSessionStore) register(state, provider string, stop context.CancelFunc) {
 	state = strings.TrimSpace(state)
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if state == "" || provider == "" {
@@ -70,7 +84,22 @@ func (s *oauthSessionStore) Register(state, provider string) {
 		Status:    "",
 		CreatedAt: now,
 		ExpiresAt: now.Add(s.ttl),
+		stop:      stop,
 	}
+}
+
+// cancel ends a waiting sign-in and forgets it.
+func (s *oauthSessionStore) cancel(state string) bool {
+	state = strings.TrimSpace(state)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[state]
+	if !ok || !session.pending() {
+		return false
+	}
+	session.end()
+	delete(s.sessions, state)
+	return true
 }
 
 func (s *oauthSessionStore) SetError(state, message string) {
@@ -80,7 +109,7 @@ func (s *oauthSessionStore) SetError(state, message string) {
 		return
 	}
 	if message == "" {
-		message = "Authentication failed"
+		message = signInRefusedMessage
 	}
 	now := time.Now()
 
@@ -89,14 +118,17 @@ func (s *oauthSessionStore) SetError(state, message string) {
 
 	s.purgeExpiredLocked(now)
 	session, ok := s.sessions[state]
-	if !ok {
+	if !ok || session.Done {
 		return
 	}
+	session.end()
 	session.Status = message
 	session.ExpiresAt = now.Add(s.ttl)
 	s.sessions[state] = session
 }
 
+// Complete records that the account was saved. The session is kept for a while so that the
+// page asking for its status gets that answer.
 func (s *oauthSessionStore) Complete(state string) {
 	state = strings.TrimSpace(state)
 	if state == "" {
@@ -108,7 +140,15 @@ func (s *oauthSessionStore) Complete(state string) {
 	defer s.mu.Unlock()
 
 	s.purgeExpiredLocked(now)
-	delete(s.sessions, state)
+	session, ok := s.sessions[state]
+	if !ok {
+		return
+	}
+	session.end()
+	session.Done = true
+	session.Status = ""
+	session.ExpiresAt = now.Add(s.ttl)
+	s.sessions[state] = session
 }
 
 func (s *oauthSessionStore) CompleteProvider(provider string) int {
@@ -124,7 +164,8 @@ func (s *oauthSessionStore) CompleteProvider(provider string) int {
 	s.purgeExpiredLocked(now)
 	removed := 0
 	for state, session := range s.sessions {
-		if strings.EqualFold(session.Provider, provider) {
+		if !session.Done && strings.EqualFold(session.Provider, provider) {
+			session.end()
 			delete(s.sessions, state)
 			removed++
 		}
@@ -157,7 +198,7 @@ func (s *oauthSessionStore) IsPending(state, provider string) bool {
 	if !ok {
 		return false
 	}
-	if session.Status != "" {
+	if !session.pending() {
 		return false
 	}
 	if provider == "" {
@@ -188,21 +229,6 @@ func GetOAuthSession(state string) (provider string, status string, ok bool) {
 
 func IsOAuthSessionPending(state, provider string) bool {
 	return oauthSessions.IsPending(state, provider)
-}
-
-func oauthSessionErrorWithCause(message string, cause error) string {
-	message = strings.TrimSpace(message)
-	if message == "" {
-		message = "Authentication failed"
-	}
-	if cause == nil {
-		return message
-	}
-	detail := strings.TrimSpace(cause.Error())
-	if detail == "" {
-		return message
-	}
-	return message + ": " + detail
 }
 
 func ValidateOAuthState(state string) error {

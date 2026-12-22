@@ -172,3 +172,31 @@ func TestFailedSaveKeepsTheOldKeys(t *testing.T) {
 		t.Fatalf("put: %d %+v", rec.Code, h.cfg.ClaudeKey)
 	}
 }
+
+func TestAMaskedKeyIsNotSentToAnotherAddress(t *testing.T) {
+	h := newKeyHandler(t, &config.Config{
+		ClaudeKey: []config.ClaudeKey{{APIKey: keyOne, BaseURL: "https://a.example.com", Headers: map[string]string{"X-Token": keyTwo}}},
+		OpenAICompatibility: []config.OpenAICompatibility{{
+			Name: "acme", BaseURL: "https://a.example.com", APIKeyEntries: []config.OpenAICompatibilityAPIKey{{APIKey: keyOne}},
+		}},
+	})
+	move := `{"index":0,"value":{"base-url":"https://b.example.com"}}`
+	masked := maskSecret(keyOne)
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"patch":        call(t, h.PatchClaudeKey, http.MethodPatch, "", move),
+		"put":          call(t, h.PutClaudeKeys, http.MethodPut, "", `[{"api-key":"`+masked+`","base-url":"https://b.example.com"}]`),
+		"compat patch": call(t, h.PatchOpenAICompat, http.MethodPatch, "", move),
+		"compat put":   call(t, h.PutOpenAICompat, http.MethodPut, "", `[{"name":"acme","base-url":"https://b.example.com","api-key-entries":[{"api-key":"`+masked+`"}]}]`),
+		"bridge":       call(t, h.PatchClaudeKey, http.MethodPatch, "", `{"index":0,"value":{"api-key":"viberouter-kiro"}}`),
+	} {
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", name, rec.Code)
+		}
+	}
+	if rec := call(t, h.PatchClaudeKey, http.MethodPatch, "", `{"match":"`+masked+`","value":{"prefix":"team"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	if got := h.cfg.ClaudeKey[0]; got.APIKey != keyOne || got.Headers["X-Token"] != keyTwo || got.Prefix != "team" {
+		t.Fatalf("patch changed the secrets: %+v", got)
+	}
+}

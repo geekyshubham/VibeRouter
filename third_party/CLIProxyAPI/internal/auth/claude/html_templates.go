@@ -160,7 +160,6 @@ const LoginSuccessHtml = `<!DOCTYPE html>
         <h1>Authentication Successful!</h1>
         <p class="subtitle">You have successfully authenticated with Claude. You can now close this window and return to your terminal to continue.</p>
 
-        {{SETUP_NOTICE}}
 
         <div class="actions">
             <button class="button button-primary" onclick="window.close()">
@@ -207,12 +206,3 @@ const LoginSuccessHtml = `<!DOCTYPE html>
     </script>
 </body>
 </html>`
-
-// SetupNoticeHtml is the HTML template for the setup notice section.
-// This template is embedded within the success page to inform users about
-// additional setup steps required to complete their Claude account configuration.
-const SetupNoticeHtml = `
-        <div class="setup-notice">
-            <h3>Additional Setup Required</h3>
-            <p>To complete your setup, please visit the <a href="{{PLATFORM_URL}}" target="_blank">Claude</a> to configure your account.</p>
-        </div>`

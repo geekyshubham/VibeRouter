@@ -47,7 +47,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Authentication successful</title><script>setTimeout(function(){window.close();},5000);</script></head><body><h1>Authentication successful!</h1><p>You can close this window.</p><p>This window will close automatically in 5 seconds.</p></body></html>`
+const (
+	oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Sign-in received</title><script>setTimeout(function(){window.close();},5000);</script></head><body><h1>Sign-in received</h1><p>You can close this window and go back to VibeRouter.</p></body></html>`
+	oauthCallbackFailedHTML  = `<html><head><meta charset="utf-8"><title>Sign-in not completed</title></head><body><h1>Sign-in not completed</h1><p>Go back to VibeRouter and start it again.</p></body></html>`
+	oauthCallbackExpiredHTML = `<html><head><meta charset="utf-8"><title>Sign-in link out of date</title></head><body><h1>This sign-in link is out of date</h1><p>Go back to VibeRouter and start the sign-in again.</p></body></html>`
+)
 
 type serverOptionConfig struct {
 	extraMiddleware      []gin.HandlerFunc
@@ -435,77 +439,31 @@ func (s *Server) setupRoutes() {
 	// OAuth callback endpoints (reuse main server port)
 	// These endpoints receive provider redirects and persist
 	// the short-lived code/state for the waiting goroutine.
-	s.engine.GET("/anthropic/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "anthropic", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
-
-	s.engine.GET("/codex/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "codex", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
-
-	s.engine.GET("/google/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "gemini", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
-
-	s.engine.GET("/antigravity/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "antigravity", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
-
-	s.engine.GET("/xai/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "xai", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
+	for path, provider := range map[string]string{
+		"/anthropic/callback":   "anthropic",
+		"/codex/callback":       "codex",
+		"/google/callback":      "gemini",
+		"/antigravity/callback": "antigravity",
+		"/xai/callback":         "xai",
+	} {
+		s.engine.GET(path, func(c *gin.Context) { s.handleOAuthCallback(c, provider) })
+	}
 
 	// Management routes are registered lazily by registerManagementRoutes when a secret is configured.
+}
+
+// handleOAuthCallback hands the browser's answer to the sign-in that waits for it. A callback
+// that belongs to no waiting sign-in changes nothing.
+func (s *Server) handleOAuthCallback(c *gin.Context, provider string) {
+	status, page := http.StatusOK, oauthCallbackSuccessHTML
+	errStr := c.Query("error")
+	if _, err := managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, provider, c.Query("state"), c.Query("code"), errStr); err != nil {
+		log.WithError(err).Warnf("ignored a %s sign-in callback", provider)
+		status, page = http.StatusBadRequest, oauthCallbackExpiredHTML
+	} else if errStr != "" {
+		page = oauthCallbackFailedHTML
+	}
+	c.Data(status, "text/html; charset=utf-8", []byte(page))
 }
 
 // AttachWebsocketRoute registers a websocket upgrade handler on the primary Gin engine.
@@ -724,7 +682,6 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PUT("/routing/model-failover", s.mgmt.PutModelFailover)
 		mgmt.PATCH("/routing/model-failover", s.mgmt.PutModelFailover)
 
-		mgmt.GET("/auth-files/download", s.mgmt.DownloadAuthFile)
 		mgmt.POST("/auth-files", s.mgmt.UploadAuthFile)
 		mgmt.DELETE("/auth-files", s.mgmt.DeleteAuthFile)
 		mgmt.PATCH("/auth-files/status", s.mgmt.PatchAuthFileStatus)
@@ -739,6 +696,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/xai-auth-url", s.mgmt.RequestXAIToken)
 		mgmt.POST("/oauth-callback", s.mgmt.PostOAuthCallback)
 		mgmt.GET("/get-auth-status", s.mgmt.GetAuthStatus)
+		mgmt.DELETE("/oauth-session", s.mgmt.DeleteOAuthSession)
 	}
 }
 

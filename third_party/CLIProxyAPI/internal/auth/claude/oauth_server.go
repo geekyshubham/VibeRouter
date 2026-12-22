@@ -5,10 +5,12 @@ package claude
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +26,8 @@ type OAuthServer struct {
 	server *http.Server
 	// port is the port number on which the server listens
 	port int
+	// state is what the callback must carry to belong to this sign-in
+	state string
 	// resultChan is a channel for sending OAuth results
 	resultChan chan *OAuthResult
 	// errorChan is a channel for sending OAuth errors
@@ -52,12 +56,14 @@ type OAuthResult struct {
 //
 // Parameters:
 //   - port: The port number on which the server should listen
+//   - state: The state sent to the provider; callbacks with another state are ignored
 //
 // Returns:
 //   - *OAuthServer: A new OAuthServer instance
-func NewOAuthServer(port int) *OAuthServer {
+func NewOAuthServer(port int, state string) *OAuthServer {
 	return &OAuthServer{
 		port:       port,
+		state:      state,
 		resultChan: make(chan *OAuthResult, 1),
 		errorChan:  make(chan error, 1),
 	}
@@ -77,33 +83,31 @@ func (s *OAuthServer) Start() error {
 		return fmt.Errorf("server is already running")
 	}
 
-	// Check if port is available
-	if !s.isPortAvailable() {
-		return fmt.Errorf("port %d is already in use", s.port)
+	// Loopback only: nothing on the network has a reason to answer a sign-in.
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.port)))
+	if err != nil {
+		return fmt.Errorf("port %d is already in use: %w", s.port, err)
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", s.handleCallback)
 	mux.HandleFunc("/success", s.handleSuccess)
 
-	s.server = &http.Server{
-		Addr:         fmt.Sprintf(":%d", s.port),
+	server := &http.Server{
 		Handler:      mux,
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
 
+	s.server = server
 	s.running = true
 
 	// Start server in goroutine
 	go func() {
-		if err := s.server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			s.errorChan <- fmt.Errorf("server failed to start: %w", err)
+		if errServe := server.Serve(listener); errServe != nil && !errors.Is(errServe, http.ErrServerClosed) {
+			s.errorChan <- fmt.Errorf("server failed: %w", errServe)
 		}
 	}()
-
-	// Give server a moment to start
-	time.Sleep(100 * time.Millisecond)
 
 	return nil
 }
@@ -180,6 +184,14 @@ func (s *OAuthServer) handleCallback(w http.ResponseWriter, r *http.Request) {
 	state := query.Get("state")
 	errorParam := query.Get("error")
 
+	// Any page or program can open this address. Only this sign-in's own state counts, and
+	// everything else leaves the sign-in waiting.
+	if subtle.ConstantTimeCompare([]byte(state), []byte(s.state)) != 1 {
+		log.Warn("Ignored an OAuth callback that does not belong to this sign-in")
+		http.Error(w, "This sign-in link is out of date. Start the sign-in again.", http.StatusBadRequest)
+		return
+	}
+
 	// Validate required parameters
 	if errorParam != "" {
 		log.Errorf("OAuth error received: %s", errorParam)
@@ -187,7 +199,7 @@ func (s *OAuthServer) handleCallback(w http.ResponseWriter, r *http.Request) {
 			Error: errorParam,
 		}
 		s.sendResult(result)
-		http.Error(w, fmt.Sprintf("OAuth error: %s", errorParam), http.StatusBadRequest)
+		http.Error(w, "The sign-in was not completed. Start it again.", http.StatusBadRequest)
 		return
 	}
 
@@ -198,16 +210,6 @@ func (s *OAuthServer) handleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		s.sendResult(result)
 		http.Error(w, "No authorization code received", http.StatusBadRequest)
-		return
-	}
-
-	if state == "" {
-		log.Error("No state parameter received")
-		result := &OAuthResult{
-			Error: "no_state",
-		}
-		s.sendResult(result)
-		http.Error(w, "No state parameter received", http.StatusBadRequest)
 		return
 	}
 
@@ -234,48 +236,12 @@ func (s *OAuthServer) handleSuccess(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 
-	// Parse query parameters for customization
-	query := r.URL.Query()
-	setupRequired := query.Get("setup_required") == "true"
-	platformURL := query.Get("platform_url")
-	if platformURL == "" {
-		platformURL = "https://console.anthropic.com/"
-	}
-
-	// Generate success page HTML with dynamic content
-	successHTML := s.generateSuccessHTML(setupRequired, platformURL)
+	successHTML := strings.ReplaceAll(LoginSuccessHtml, "{{PLATFORM_URL}}", "https://console.anthropic.com/")
 
 	_, err := w.Write([]byte(successHTML))
 	if err != nil {
 		log.Errorf("Failed to write success page: %v", err)
 	}
-}
-
-// generateSuccessHTML creates the HTML content for the success page.
-// It customizes the page based on whether additional setup is required
-// and includes a link to the platform.
-//
-// Parameters:
-//   - setupRequired: Whether additional setup is required after authentication
-//   - platformURL: The URL to the platform for additional setup
-//
-// Returns:
-//   - string: The HTML content for the success page
-func (s *OAuthServer) generateSuccessHTML(setupRequired bool, platformURL string) string {
-	html := LoginSuccessHtml
-
-	// Replace platform URL placeholder
-	html = strings.Replace(html, "{{PLATFORM_URL}}", platformURL, -1)
-
-	// Add setup notice if required
-	if setupRequired {
-		setupNotice := strings.Replace(SetupNoticeHtml, "{{PLATFORM_URL}}", platformURL, -1)
-		html = strings.Replace(html, "{{SETUP_NOTICE}}", setupNotice, 1)
-	} else {
-		html = strings.Replace(html, "{{SETUP_NOTICE}}", "", 1)
-	}
-
-	return html
 }
 
 // sendResult sends the OAuth result to the waiting channel.
@@ -290,23 +256,6 @@ func (s *OAuthServer) sendResult(result *OAuthResult) {
 	default:
 		log.Warn("OAuth result channel is full, result dropped")
 	}
-}
-
-// isPortAvailable checks if the specified port is available.
-// It attempts to listen on the port to determine availability.
-//
-// Returns:
-//   - bool: True if the port is available, false otherwise
-func (s *OAuthServer) isPortAvailable() bool {
-	addr := fmt.Sprintf(":%d", s.port)
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return false
-	}
-	defer func() {
-		_ = listener.Close()
-	}()
-	return true
 }
 
 // IsRunning returns whether the server is currently running.

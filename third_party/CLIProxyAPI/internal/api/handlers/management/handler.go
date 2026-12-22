@@ -42,7 +42,7 @@ type Handler struct {
 	failedAttempts      map[string]*attemptInfo // keyed by client IP, see also ticketFailures
 	loginTickets        expiringSecrets
 	consoleSessions     expiringSecrets
-	ticketKey           string // key that last created a ticket, see endStaleSessions
+	ticketKey           string // configured key that last created a ticket, see endStaleSessionsLocked
 	authManager         *coreauth.Manager
 	tokenStore          coreauth.Store
 	localPassword       string
@@ -119,7 +119,7 @@ func (h *Handler) SetConfig(cfg *config.Config) {
 // endStaleSessionsLocked signs every console out once the key that let it in no longer works.
 // The stored hash alone cannot tell: the same key gets a new hash each time it is saved.
 func (h *Handler) endStaleSessionsLocked() {
-	if h.ticketKey == "" || h.cfg == nil || h.ticketKey == h.envSecret || h.ticketKey == h.localPassword {
+	if h.ticketKey == "" || h.cfg == nil {
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(h.cfg.RemoteManagement.SecretKey), []byte(h.ticketKey)) == nil {

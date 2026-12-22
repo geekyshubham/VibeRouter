@@ -3,6 +3,7 @@ package management
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -75,29 +76,31 @@ func (l providerKeyList[T]) split(entries []T) (own, bridge []T) {
 	return own, bridge
 }
 
-// complete checks a submitted entry and restores secrets that were sent back masked.
+// complete checks a submitted entry and restores secrets that were sent back masked. A secret
+// is only restored for the address it was saved with, so it cannot be sent somewhere else by
+// someone who has seen just the masked form.
 func (l providerKeyList[T]) complete(entry *T, saved []T) error {
 	l.normalize(entry)
 	key, baseURL, headers := l.fields(entry)
-	if *key == "" {
+	switch *key {
+	case "":
 		return errors.New("Enter an API key.")
+	case kiroBridgeAPIKey:
+		return errors.New("VibeRouter uses that key itself. Enter your own API key.")
 	}
-	var sameAddress, all []string
+	var keys []string
 	savedHeaders := map[string][]string{}
 	for i := range saved {
 		savedKey, savedURL, savedHeader := l.fields(&saved[i])
-		all = append(all, *savedKey)
-		if *savedURL == *baseURL {
-			sameAddress = append(sameAddress, *savedKey)
+		if *savedURL != *baseURL {
+			continue
 		}
+		keys = append(keys, *savedKey)
 		for name, value := range savedHeader {
 			savedHeaders[name] = append(savedHeaders[name], value)
 		}
 	}
-	full, err := unmask(*key, sameAddress)
-	if err != nil {
-		full, err = unmask(*key, all)
-	}
+	full, err := unmask(*key, keys)
 	if err != nil {
 		return err
 	}
@@ -161,10 +164,6 @@ func (l providerKeyList[T]) post(h *Handler, c *gin.Context) {
 		return
 	}
 	key, baseURL, _ := l.fields(&entry)
-	if *key == kiroBridgeAPIKey {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "VibeRouter uses that key itself. Enter your own API key."})
-		return
-	}
 	for i := range own {
 		if savedKey, savedURL, _ := l.fields(&own[i]); *savedKey == *key && *savedURL == *baseURL {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "This key is already saved."})
@@ -205,12 +204,19 @@ func (l providerKeyList[T]) patch(h *Handler, c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": keyNotFoundMessage})
 		return
 	}
-	changed, err := overlay(own[target], body.Value)
+	// Start from the masked entry: complete then restores the secrets unless the address changed.
+	changed, err := overlay(own[target], map[string]json.RawMessage{})
+	if err == nil {
+		key, _, headers := l.fields(&changed)
+		*key = maskSecret(*key)
+		maskHeadersInPlace(headers)
+		changed, err = overlay(changed, body.Value)
+	}
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
-	if err = l.complete(&changed, own); err != nil {
+	if err = l.complete(&changed, own[target:target+1]); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -365,17 +371,17 @@ func isSecretHeader(name string) bool {
 }
 
 func maskHeaders(headers map[string]string) map[string]string {
-	if headers == nil {
-		return nil
-	}
-	out := make(map[string]string, len(headers))
+	out := maps.Clone(headers)
+	maskHeadersInPlace(out)
+	return out
+}
+
+func maskHeadersInPlace(headers map[string]string) {
 	for name, value := range headers {
 		if isSecretHeader(name) {
-			value = maskSecret(value)
+			headers[name] = maskSecret(value)
 		}
-		out[name] = value
 	}
-	return out
 }
 
 func unmaskHeaders(headers map[string]string, saved map[string][]string) error {

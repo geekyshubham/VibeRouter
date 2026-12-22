@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	managementHandlers "github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
 )
 
 func managementCall(t *testing.T, s *Server, method, path, bearer, body string) (int, map[string]any) {
@@ -83,5 +85,22 @@ func TestStaleSessionsAndTicketsDoNotLockTheKey(t *testing.T) {
 	ticket, _ := body["ticket"].(string)
 	if code, _ = managementCall(t, s, http.MethodPost, "/session", "", `{"ticket":"`+ticket+`"}`); code != http.StatusOK {
 		t.Fatalf("a new ticket was refused: %d", code)
+	}
+}
+
+func TestOAuthCallbackOutsideASignInIsRefused(t *testing.T) {
+	s := newTestServer(t)
+	for _, path := range []string{"/anthropic/callback", "/codex/callback", "/google/callback", "/antigravity/callback", "/xai/callback"} {
+		rec := httptest.NewRecorder()
+		s.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+"?state=nobody&code=x", nil))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "out of date") {
+			t.Errorf("%s: %d", path, rec.Code)
+		}
+	}
+	managementHandlers.RegisterOAuthSession("waiting-state", "xai")
+	rec := httptest.NewRecorder()
+	s.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/xai/callback?state=waiting-state&code=x", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("waiting sign-in: %d", rec.Code)
 	}
 }

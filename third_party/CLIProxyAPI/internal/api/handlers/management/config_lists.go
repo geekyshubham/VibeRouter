@@ -139,7 +139,8 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 	h.saveOpenAICompat(c, entries)
 }
 
-// completeOpenAICompat checks a submitted provider and restores secrets that were sent back masked.
+// completeOpenAICompat checks a submitted provider and restores secrets that were sent back
+// masked, as providerKeyList.complete does.
 func completeOpenAICompat(entry *config.OpenAICompatibility, saved []config.OpenAICompatibility) error {
 	normalizeOpenAICompatibilityEntry(entry)
 	if entry.BaseURL == "" {
@@ -148,7 +149,7 @@ func completeOpenAICompat(entry *config.OpenAICompatibility, saved []config.Open
 	var keys []string
 	headers := map[string][]string{}
 	for _, other := range saved {
-		if other.Name != entry.Name && other.BaseURL != entry.BaseURL {
+		if other.BaseURL != entry.BaseURL {
 			continue
 		}
 		for _, key := range other.APIKeyEntries {
@@ -202,12 +203,18 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		c.JSON(404, gin.H{"error": providerNotFoundMessage})
 		return
 	}
-	changed, err := overlay(entries[target], body.Value)
+	masked := entries[target]
+	masked.Headers = maskHeaders(masked.Headers)
+	masked.APIKeyEntries = slices.Clone(masked.APIKeyEntries)
+	for i := range masked.APIKeyEntries {
+		masked.APIKeyEntries[i].APIKey = maskSecret(masked.APIKeyEntries[i].APIKey)
+	}
+	changed, err := overlay(masked, body.Value)
 	if err != nil {
 		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
-	if err = completeOpenAICompat(&changed, entries); err != nil {
+	if err = completeOpenAICompat(&changed, entries[target:target+1]); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
