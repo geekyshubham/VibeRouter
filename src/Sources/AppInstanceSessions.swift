@@ -68,15 +68,11 @@ enum InstanceSessions {
     static func claudeSession(home: ClaudeHome, waitingUpTo wait: TimeInterval = 0.5, fresh: Bool = false) -> ClaudeSession {
         let keychain = NativeKeychain.read(service: home.keychainService, waitingUpTo: wait, fresh: fresh)
         guard keychain.status == errSecSuccess || keychain.status == errSecItemNotFound else { return .unreadable }
-        guard var payload = NativeUsageFetcher.claudeAppPayload(
+        guard let payload = NativeUsageFetcher.claudeAppPayload(
             keychain: keychain.status == errSecSuccess ? keychain.data : nil,
             file: try? Data(contentsOf: home.credentialsURL)
         ) else { return .signedOut }
-        if (payload["email"] as? String)?.isEmpty != false,
-           let email = NativeUsageFetcher.claudeCodeAccount(home: home.configDir)?["email"] {
-            payload["email"] = email
-        }
-        return .signedIn(payload)
+        return .signedIn(ClaudeAccountIdentity.named(payload, by: NativeUsageFetcher.claudeCodeAccount(home: home.configDir)))
     }
 
     /// The instance whose Claude Code is signed into `account`, if any.
@@ -89,14 +85,14 @@ enum InstanceSessions {
         for home in homes ?? claudeHomes() {
             switch session(home) {
             case .signedIn(let payload):
-                if AccountCredentialIdentity.sameAccount(account, payload) {
+                if ClaudeAccountIdentity.isSameLogin(file: account, native: payload) {
                     return ClaudeOwnership(home: home, session: payload)
                 }
             case .unreadable:
                 // Only an unreadable Keychain falls back to the account file: a
                 // home with no login must not keep an account parked forever.
                 if let owner = NativeUsageFetcher.claudeCodeAccount(home: home.configDir),
-                   AccountCredentialIdentity.sameAccount(account, owner) {
+                   AccountCredentialIdentity.mayBeSameAccount(account, owner) {
                     return ClaudeOwnership(home: home, session: nil)
                 }
             case .signedOut:
@@ -116,18 +112,19 @@ enum InstanceSessions {
               TokenRefreshService.refreshToken(from: session) != nil else { return 0 }
         var wrote = 0
         for file in files where file.pathExtension == "json" {
-            guard var payload = NativeUsageFetcher.readAuthPayload(at: file),
-                  (payload["type"] as? String)?.lowercased() == "claude",
-                  AccountCredentialIdentity.sameAccount(payload, session) else { continue }
-            payload = TokenRefreshService.flattenedAuth(payload)
+            guard let original = NativeUsageFetcher.readAuthPayload(at: file),
+                  (original["type"] as? String)?.lowercased() == "claude",
+                  ClaudeAccountIdentity.isSameLogin(file: original, native: session) else { continue }
+            var payload = TokenRefreshService.flattenedAuth(original)
             // Never trade a newer VibeRouter copy for an older instance login.
             if NativeUsageFetcher.shouldAdoptClaudeCLITokens(local: session, file: payload) {
                 payload = TokenRefreshService.copyTokenFields(from: session, onto: payload)
+                ClaudeAccountIdentity.adoptDetails(from: session, onto: &payload)
             } else if payload["access_token"] as? String != session["access_token"] as? String {
                 continue
             }
             TokenRefreshService.parkRefreshToken(TokenRefreshService.refreshToken(from: session), in: &payload)
-            if NativeUsageFetcher.writeAuthPayload(payload, to: file) { wrote += 1 }
+            if AccountFile.replace(original, with: payload, at: file) { wrote += 1 }
         }
         return wrote
     }
