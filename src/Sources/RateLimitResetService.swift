@@ -97,23 +97,23 @@ enum RateLimitResetService {
         do {
             let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                return .failure(message: "Invalid reset response")
+                return .failure(message: "The answer to the reset could not be read. Refresh to see whether it was applied.")
             }
             if http.statusCode == 401 || http.statusCode == 403 {
                 return .failure(
-                    message: "ChatGPT session expired while applying the reset — re-authenticate and retry (the reset is still banked)."
+                    message: "ChatGPT refused this login. Sign in again in Settings, then retry. The reset is still saved."
                 )
             }
             guard (200...299).contains(http.statusCode) else {
-                let snippet = String(data: data.prefix(200), encoding: .utf8)?
-                    .replacingOccurrences(of: "\n", with: " ") ?? ""
-                return .failure(message: "Could not apply ChatGPT reset (HTTP \(http.statusCode)). \(snippet)")
+                NSLog("[Reset] ChatGPT answered HTTP %d", http.statusCode)
+                return .failure(message: "ChatGPT did not apply the reset. Try again later.")
             }
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             let code = json?["code"] as? String
             let windowsReset = json?["windows_reset"] as? Int ?? 0
             if let code, code.lowercased() != "reset", code.lowercased() != "ok" {
-                return .failure(message: "ChatGPT did not apply the reset (\(code)). Try again shortly.")
+                NSLog("[Reset] ChatGPT answered %@", code)
+                return .failure(message: "ChatGPT did not apply the reset. Try again later.")
             }
             var line = "Applied ChatGPT rate-limit reset"
             if windowsReset > 0 { line += " · \(windowsReset) limit window\(windowsReset == 1 ? "" : "s") cleared" }
@@ -167,7 +167,7 @@ enum RateLimitResetService {
                 return .failure("Invalid response")
             }
             guard (200...299).contains(http.statusCode) else {
-                return .failure("Grok resets returned HTTP \(http.statusCode)")
+                return .failure("Could not read the saved Grok resets. Try again later.")
             }
             if let grpcError = grokGRPCFailure(data) {
                 return .failure(grpcError)
@@ -228,10 +228,10 @@ enum RateLimitResetService {
         do {
             let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                return .failure(message: "Invalid reset response")
+                return .failure(message: "The answer to the reset could not be read. Refresh to see whether it was applied.")
             }
             if http.statusCode == 401 || http.statusCode == 403 {
-                return .failure(message: "Grok rejected the reset request — run `grok login` and retry (the reset is still banked).")
+                return .failure(message: "Grok refused this login. Run grok login in Terminal, then retry. The reset is still saved.")
             }
             guard (200...299).contains(http.statusCode),
                   grokGRPCFailure(data) == nil
@@ -366,9 +366,10 @@ enum RateLimitResetService {
 
     private static func friendlyGrokResetError(_ raw: String) -> String {
         if isGrokAuthFailure(raw) {
-            return "Grok rejected the reset request — run `grok login` (the reset is still banked)."
+            return "Grok refused this login. Run grok login in Terminal, then retry. The reset is still saved."
         }
-        return "Could not apply Grok reset: \(raw)"
+        NSLog("[Reset] Grok answered: %@", raw)
+        return "Grok did not apply the reset. Try again later."
     }
 
     private static func grokLooksLikeProtobuf(_ data: Data) -> Bool {
@@ -794,17 +795,16 @@ enum RateLimitResetService {
         do {
             let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                return .failure(message: "Invalid reset response")
+                return .failure(message: "The answer to the reset could not be read. Refresh to see whether it was applied.")
             }
             if http.statusCode == 401 || http.statusCode == 403 {
                 return .failure(
-                    message: "Claude session expired while applying the reset — re-authenticate and retry (the reset is still banked)."
+                    message: "Claude refused this login. Sign in again in Settings, then retry. The reset is still saved."
                 )
             }
             guard (200...299).contains(http.statusCode) else {
-                let snippet = String(data: data.prefix(200), encoding: .utf8)?
-                    .replacingOccurrences(of: "\n", with: " ") ?? ""
-                return .failure(message: "Could not apply Claude reset (HTTP \(http.statusCode)). \(snippet)")
+                NSLog("[Reset] Claude answered HTTP %d", http.statusCode)
+                return .failure(message: "Claude did not apply the reset. Try again later.")
             }
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             let result = (json["result"] as? String)?.lowercased() ?? ""

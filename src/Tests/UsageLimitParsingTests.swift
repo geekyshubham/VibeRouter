@@ -111,4 +111,9 @@ final class UsageLimitParsingTests: XCTestCase {
         XCTAssertEqual(snapshot([session, weekly, over]).mostUrgentWindow(at: now)?.label, "Weekly")
         XCTAssertNil(snapshot([]).mostUrgentWindow(at: now))
     }
+
+    func testABarelyUsedCursorPlanIsNotReadAsAFraction() {
+        let plan: [String: Any] = ["totalPercentUsed": 0.8, "breakdown": ["included": 2000, "bonus": 0, "total": 2000]]
+        XCTAssertEqual(CursorQuotaParser.usedPercent(from: plan, percentKeys: ["totalPercentUsed"]), 0.8)
+    }
 }

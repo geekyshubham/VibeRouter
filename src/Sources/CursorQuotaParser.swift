@@ -139,12 +139,8 @@ enum CursorQuotaParser {
             .flatMap { number($0, keys: ["total"]) }
         if let breakdownTotal, breakdownTotal > 0 {
             for key in percentKeys {
-                if let pct = number(object, keys: [key]) {
-                    let scaled = pct <= 1 ? pct * 100 : pct
-                    if scaled >= 0, scaled <= 100 {
-                        return min(100, max(0, scaled))
-                    }
-                }
+                // Always a percentage here: 0.8 is under one percent, not 80%.
+                if let pct = number(object, keys: [key]), (0...100).contains(pct) { return pct }
             }
             // Cents are only trustworthy when the limit spans the whole allowance, not just the included bucket.
             if let used = number(object, keys: ["used", "totalSpend", "total_spend", "includedSpend"]),
