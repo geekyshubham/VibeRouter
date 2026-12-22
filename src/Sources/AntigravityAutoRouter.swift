@@ -1,20 +1,17 @@
 import Foundation
 
-/// Fill-first auto-failover for Antigravity multi-account pools.
+extension Notification.Name {
+    /// An account is nearly used up and another one has room. `userInfo`: `account: AuthAccount`
+    /// (the one to switch to) and `reason: String` (a sentence for the user).
+    static let accountSwitchSuggested = Notification.Name("VibeRouterAccountSwitchSuggested")
+}
+
+/// Watches the Antigravity accounts' limits.
 ///
-/// Proxy level (CLIProxyAPI, always on):
-/// - `routing.strategy: fill-first` in the bundled config uses the first healthy
-///   auth until it 429s, then moves to the next. `quota-exceeded` switches
-///   project/preview-model and falls back to credits as a last resort.
-///
-/// Native level (this router):
-/// - Tracks per-account quota snapshots from `UsageStore`.
-/// - An account is **exhausted** when its peak used% >= threshold (default 95%)
-///   or its snapshot carries a quota/rate-limit error.
-/// - `nextHealthy` returns the first non-exhausted, enabled, non-expired account
-///   in Settings order (fill-first). `ensureHealthyNativeSession` switches the
-///   Antigravity IDE pointer (`current_account.json` + state.vscdb) to that
-///   account so opening Antigravity keeps working after exhaustion.
+/// Requests through VibeRouter already move to the next account by themselves. This is about the
+/// Antigravity app: when the account it uses runs low, VibeRouter suggests another one, once per
+/// reset period. It switches by itself only when the user turned that on, and even then it asks the
+/// app to quit and never forces it.
 enum AntigravityAutoRouter {
     /// Peak used% across summary + detail windows for one snapshot, ignoring the Argon-only pool.
     static func peakUsed(_ snapshot: ProviderUsageSnapshot?) -> Double? {
@@ -40,7 +37,7 @@ enum AntigravityAutoRouter {
             || msg.contains("resource_exhausted")
     }
 
-    /// Fill-first order: Settings order, skipping disabled/expired/exhausted.
+    /// Settings order, skipping disabled/expired/exhausted.
     /// Returns the account the proxy *and* the native IDE should use next.
     static func nextHealthy(
         accounts: [AuthAccount],
@@ -67,7 +64,7 @@ enum AntigravityAutoRouter {
         }
     }
 
-    /// One-line health summary, e.g. "3/5 healthy · next: a@gmail.com".
+    /// One-line health summary, e.g. "3/5 ready · next: a@gmail.com".
     static func healthLine(
         accounts: [AuthAccount],
         usageForAccount: (AuthAccount) -> ProviderUsageSnapshot?,
@@ -79,12 +76,12 @@ enum AntigravityAutoRouter {
             !isExhausted(snapshot: usageForAccount($0), threshold: threshold)
         }
         if healthy.count == active.count {
-            return "\(healthy.count)/\(active.count) healthy · fill-first"
+            return "\(healthy.count)/\(active.count) ready"
         }
         if let next = healthy.first {
-            return "\(healthy.count)/\(active.count) healthy · next: \(next.baseDisplayName)"
+            return "\(healthy.count)/\(active.count) ready · next: \(next.baseDisplayName)"
         }
-        return "All \(active.count) accounts exhausted — add or refresh quota"
+        return "All \(active.count) accounts are used up. Add another account or wait for a reset."
     }
 
     // MARK: - Manual choice
@@ -125,10 +122,30 @@ enum AntigravityAutoRouter {
         return true
     }
 
-    /// If the native IDE is pinned to an exhausted account, switch it to the next
-    /// healthy one. No-op when auto-switch is off, when everything is healthy,
-    /// when nothing healthy remains, or when the user picked the current account
-    /// themselves. Returns the account switched to, if any.
+    // MARK: - Suggesting
+
+    /// Off unless the user turned it on. Read here because an unset value must never mean yes.
+    static var switchesAutomatically: Bool { UserDefaults.standard.bool(forKey: "ultra.antigravityAutoSwitchEnabled") }
+
+    private static let suggestedKey = "antigravity.suggestedUntil"
+
+    /// True once per account until its limits reset, so a dismissed suggestion does not come back.
+    static func shouldSuggest(leaving current: AuthAccount, snapshot: ProviderUsageSnapshot?, threshold: Double,
+                              now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        var until = (defaults.dictionary(forKey: suggestedKey) as? [String: Double] ?? [:])
+            .filter { $0.value > now.timeIntervalSince1970 }
+        guard until[current.id] == nil else { return false }
+        let windows = ((snapshot?.windows ?? []) + (snapshot?.subAccounts.flatMap(\.windows) ?? [])).filter { !$0.isArgonPool }
+        // The last window that is used up decides when this account has room again.
+        let reset = windows.filter { $0.usedPercent >= threshold }.compactMap(\.resetsAt).filter { $0 > now }.max()
+        until[current.id] = (reset ?? now.addingTimeInterval(24 * 3600)).timeIntervalSince1970
+        defaults.set(until, forKey: suggestedKey)
+        return true
+    }
+
+    /// When the app's current account is used up, suggest the next one with room, or switch to it
+    /// if the user turned that on. Does nothing when the user picked the current account themselves.
+    /// Returns the account switched to, if any.
     @MainActor
     static func ensureHealthyNativeSession(
         accounts: [AuthAccount],
@@ -136,9 +153,7 @@ enum AntigravityAutoRouter {
         nativeSession: NativeSessionManager?,
         threshold: Double = AppSettings.shared.antigravityExhaustionThreshold
     ) async -> AuthAccount? {
-        guard AppSettings.shared.antigravityAutoSwitchEnabled else { return nil }
-        guard let nativeSession else { return nil }
-        guard accounts.count > 1 else { return nil }
+        guard let nativeSession, accounts.count > 1 else { return nil }
 
         var current = accounts.first(where: { nativeSession.isCurrent($0) })
         if let chosen = manualChoiceAccountID, chosen != current?.id {
@@ -147,32 +162,29 @@ enum AntigravityAutoRouter {
             nativeSession.redetectCurrent(.antigravity, among: accounts)
             current = accounts.first(where: { nativeSession.isCurrent($0) })
         }
-        if let current,
-           keepsManualChoice(current: current, snapshot: usageForAccount(current), threshold: threshold)
-        {
-            return nil
-        }
-        // Current is healthy (or unknown with no usage yet) → nothing to do.
-        if let current, !isExhausted(snapshot: usageForAccount(current), threshold: threshold) {
-            return nil
-        }
-        guard let next = nextHealthy(accounts: accounts, usageForAccount: usageForAccount, threshold: threshold)
-        else { return nil }
-        // Already on the best account.
-        if current?.id == next.id { return nil }
+        // Signed out, or signed in to an account VibeRouter does not have: not ours to change.
+        guard let current else { return nil }
+        let snapshot = usageForAccount(current)
+        if keepsManualChoice(current: current, snapshot: snapshot, threshold: threshold) { return nil }
+        guard isExhausted(snapshot: snapshot, threshold: threshold),
+              let next = nextHealthy(accounts: accounts, usageForAccount: usageForAccount, threshold: threshold),
+              next.id != current.id,
+              // Also limits automatic mode: an app that would not close is not asked again and again.
+              shouldSuggest(leaving: current, snapshot: snapshot, threshold: threshold) else { return nil }
 
-        let outcome = await nativeSession.switchTo(
-            next,
-            restartApp: AppSettings.shared.restartAppOnSwitch,
-            automatic: true
-        )
-        switch outcome {
-        case .switched(let message):
-            NSLog("[AntigravityFailover] Auto-switched native session: %@", message)
-            return next
-        case .failure(let message):
-            NSLog("[AntigravityFailover] Auto-switch failed: %@", message)
-            return nil
+        if switchesAutomatically {
+            switch await nativeSession.switchTo(next, restartApp: AppSettings.shared.restartAppOnSwitch, automatic: true) {
+            case .switched(let message):
+                NSLog("[AntigravityFailover] Auto-switched native session: %@", message)
+                return next
+            case .failure(let message):
+                NSLog("[AntigravityFailover] Auto-switch failed: %@", message)
+            }
         }
+        NotificationCenter.default.post(name: .accountSwitchSuggested, object: nil, userInfo: [
+            "account": next,
+            "reason": "\(current.baseDisplayName) has almost no Antigravity usage left. \(next.baseDisplayName) still has room.",
+        ])
+        return nil
     }
 }

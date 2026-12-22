@@ -97,7 +97,7 @@ final class ClaudeDesktopSessionTests: XCTestCase {
         XCTAssertTrue(NativeSessionManager.switchClaudeDesktop(to: accountA, appRunning: true, label: "A", session: session)
             .contains("was open"))
         XCTAssertTrue(NativeSessionManager.switchClaudeDesktop(to: nil, appRunning: false, label: "A", session: session)
-            .contains("Could not identify"))
+            .contains("could not be looked up"))
     }
 
     // MARK: - Helpers
