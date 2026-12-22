@@ -406,7 +406,8 @@ struct ProviderCostSnapshot: Equatable, Identifiable {
     /// Session ("today") volume in `volumeUnit` (tokens or millicredits for credits).
     let sessionTokens: Int
     let sessionCostUSD: Double?
-    /// Rolling analytics window volume in `volumeUnit` (not necessarily a billing period).
+    /// Volume over the user's analytics window in `volumeUnit`. The window is
+    /// `AnalyticsOverview.historyDays` long, not always 30 days, whatever the name says.
     let last30DaysTokens: Int
     let last30DaysCostUSD: Double?
     /// Top models by volume (analytics window).
@@ -416,6 +417,8 @@ struct ProviderCostSnapshot: Equatable, Identifiable {
     let updatedAt: Date?
     /// Low end of `estimatedTokens30d` when the estimate is a range (Kiro CLI: first turns from 0%).
     let estimatedTokensLowerBound30d: Int?
+    /// What is missing from these figures and what to do about it, for display beside them.
+    var notice: String? = nil
 
     init(
         id: String,
@@ -477,6 +480,15 @@ struct AnalyticsOverview: Equatable {
     /// Cost of estimate-only usage, kept out of `totalCostUSD30d`.
     var estimatedCostUSD30d: Double = 0
     var estimatedCostUSDSession: Double = 0
+    /// Days the `…30d` figures really cover, today included.
+    var historyDays: Int = 30
+
+    /// "Last 7 days", for labels that used to say "30 days" whatever the setting was.
+    var periodLabel: String { Self.periodLabel(days: historyDays) }
+
+    static func periodLabel(days: Int) -> String {
+        days <= 1 ? "Today" : "Last \(days) days"
+    }
 }
 
 enum ChatGPTPlanFormatter {
@@ -620,7 +632,11 @@ enum ChatGPTPlanFormatter {
 }
 
 enum AnalyticsEngine {
-    static func overview(from costs: [ProviderCostSnapshot], now: Date = Date()) -> AnalyticsOverview {
+    static func overview(
+        from costs: [ProviderCostSnapshot],
+        historyDays: Int = AppSettings.shared.analyticsHistoryDays,
+        now: Date = Date()
+    ) -> AnalyticsOverview {
         // Exact tokens and estimates are totalled apart; Kiro credits never join either.
         let exact = costs.filter { $0.volumeUnit == .tokens }
         let totalTokens30d = exact.reduce(0) { $0 + $1.last30DaysTokens }
@@ -693,7 +709,8 @@ enum AnalyticsEngine {
             estimatedTokensSession: estimatedTokensSession,
             topEstimatedModels: Array(topEstimated),
             estimatedCostUSD30d: costs.reduce(0.0) { $0 + $1.estimatedCostUSD30d },
-            estimatedCostUSDSession: costs.reduce(0.0) { $0 + $1.estimatedCostUSDSession }
+            estimatedCostUSDSession: costs.reduce(0.0) { $0 + $1.estimatedCostUSDSession },
+            historyDays: historyDays
         )
     }
 }

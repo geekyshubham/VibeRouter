@@ -106,12 +106,6 @@ enum NativeUsageFetcher {
         }
     }
 
-    static func fetchCost(for serviceType: ServiceType) async -> ProviderCostSnapshot? {
-        await Task.detached(priority: .utility) {
-            LocalTokenCostScanner.snapshot(for: serviceType)
-        }.value
-    }
-
     /// Prefer refresh-aware messaging: short-lived access tokens are not a full logout.
     private static func sessionInvalidMessage(
         payload: [String: Any],

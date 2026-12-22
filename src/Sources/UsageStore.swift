@@ -53,13 +53,12 @@ final class UsageStore: ObservableObject {
     ) {
         self.fetchUsage = fetchUsage
         self.scanCosts = scanCosts
-        // Cached per-file costs and day buckets depend on the price table and the timezone.
+        // Days are cut in the local timezone.
         observers.append(NotificationCenter.default.addObserver(
             forName: .NSSystemTimeZoneDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            LocalTokenCostScanner.invalidateFileCache()
             self?.invalidateCostScanThrottle()
         })
         // Timers do not run while the Mac sleeps, so limits from before it would be shown as current.
@@ -343,12 +342,13 @@ final class UsageStore: ObservableObject {
         guard costScanTask == nil else { return }
         let last = lastCostScanAt
         costScanTask = Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
             let due = last.map { Date().timeIntervalSince($0) >= Self.costScanMinInterval } ?? true
             // A turn written since the last scan shows on the next refresh, not minutes later.
             if due || LocalTokenCostScanner.hasActivity(since: last ?? .distantPast) {
-                await self?.scanLocalCosts()
+                await self.scanLocalCosts()
             }
-            await MainActor.run { self?.costScanTask = nil }
+            await MainActor.run { self.costScanTask = nil }
         }
     }
 
@@ -372,7 +372,7 @@ final class UsageStore: ObservableObject {
         await MainActor.run {
             // A provider the user no longer has logs for must not keep its old totals.
             self.costByProvider = Dictionary(result.costs.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
-            self.analytics = AnalyticsEngine.overview(from: result.costs)
+            self.analytics = AnalyticsEngine.overview(from: result.costs, historyDays: historyDays)
             self.lastCostScanAt = startedAt
             self.refreshDailySummary()
         }

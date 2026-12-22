@@ -411,7 +411,7 @@ enum LocalKiroCredits {
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".kiro/sessions/cli")
         var complete = true
         let sessions = readSessions(root: root, cutoffStart: cutoffStart, complete: &complete)
-        let entries = proxyEntries ?? defaultProxyEntries(since: cutoffStart)
+        let entries = proxyEntries ?? KiroProxyUsageLedger.read(since: cutoffStart)
         var collection = aggregate(sessions: sessions, proxyEntries: entries, cutoffDay: localDayEpoch(cutoffStart))
         collection.isComplete = complete
         return collection
@@ -715,13 +715,6 @@ enum LocalKiroCredits {
         fileCache = fileCache.filter { live.contains($0.key) }
         cacheLock.unlock()
         return sessions
-    }
-
-    private static func defaultProxyEntries(since: Date) -> [KiroProxyUsageLedger.Entry] {
-        mergeProxyEntries(
-            ledger: KiroProxyUsageLedger.read(since: since),
-            claudeLog: LocalTokenCostScanner.kiroProxyEntriesFromClaudeLogs(since: since)
-        )
     }
 
     private static func sumCredits(_ raw: [[String: Any]]?) -> Double {
@@ -1146,27 +1139,39 @@ private extension LocalGrokUsage.Bucket {
     }
 }
 
-// MARK: - OpenCode (SQLite session table)
+// MARK: - OpenCode (SQLite message tables)
 
+/// OpenCode writes each reply to `session_message`; older builds wrote `message`, and the upgrade
+/// copied the old rows across under the same ids. Both are read and each id counts once.
 enum LocalOpenCodeUsage {
+    static let changedFormatNotice = "OpenCode changed its data format, so its usage is not counted. Update VibeRouter."
+
     static func costSnapshot(now: Date = Date(), historyDays: Int = 30, dbURL: URL? = nil) -> ProviderCostSnapshot? {
         guard let db = openOpenCodeDB(dbURL) else { return nil }
         defer { sqlite3_close(db) }
 
         let cutoffStart = analyticsCutoffStart(now: now, historyDays: historyDays)
-        let todayStart = Calendar.current.startOfDay(for: now)
         let scale = detectTimestampScale(db: db)
         let cutoffTs = Int64(cutoffStart.timeIntervalSince1970) * scale
-        let todayStartTs = Int64(todayStart.timeIntervalSince1970) * scale
+        let replies = readReplies(db: db, cutoffTs: cutoffTs)
 
-        // Prefer per-turn `message` rows for BOTH history and today — cumulative `session`
-        // rows dump multi-day lifetime totals into the window whenever a session is touched.
-        if let fromMessages = aggregateFromMessages(db: db, cutoffTs: cutoffTs, todayStartTs: todayStartTs, now: now) {
-            return fromMessages
+        if !replies.rows.isEmpty {
+            return ProviderCostSnapshot.make(providerID: "opencode", days: days(of: replies.rows, scale: scale), now: now)
         }
-
-        // Older OpenCode DBs without a usable message table: fall back to session totals.
-        return aggregateFromSessions(db: db, cutoffTs: cutoffTs, todayStartTs: todayStartTs, now: now)
+        // Builds before `message` existed kept only totals per session.
+        if replies.tables == 0,
+           let fromSessions = aggregateFromSessions(db: db, cutoffTs: cutoffTs, now: now)
+        {
+            return fromSessions
+        }
+        // Sessions ran in this window but nothing in them could be read.
+        guard !replies.hasOnlyFailures, newest(db, "SELECT MAX(time_updated) FROM session") >= cutoffTs else { return nil }
+        NSLog("[UsageScan] opencode: sessions in the window but no readable replies (tables=%d)", replies.tables)
+        var empty = ProviderCostSnapshot.make(
+            providerID: "opencode", sessionTokens: 0, sessionCostUSD: nil, last30DaysTokens: 0, last30DaysCostUSD: nil, updatedAt: now
+        )
+        empty.notice = changedFormatNotice
+        return empty
     }
 
     /// Open read-only connection. Prefer plain path open — more reliable than URI mode
@@ -1193,22 +1198,115 @@ enum LocalOpenCodeUsage {
         return nil
     }
 
+    /// First column of a one-row query; 0 when the table does not exist.
+    private static func newest(_ db: OpaquePointer, _ sql: String) -> Int64 {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
     private static func detectTimestampScale(db: OpaquePointer) -> Int64 {
-        var maxUpdated: Int64 = 0
-        var maxStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT MAX(time_updated) FROM session;", -1, &maxStmt, nil) == SQLITE_OK {
-            if sqlite3_step(maxStmt) == SQLITE_ROW { maxUpdated = sqlite3_column_int64(maxStmt, 0) }
-        }
-        sqlite3_finalize(maxStmt)
-        // Message table may be newer than session on some builds.
-        var msgMax: Int64 = 0
-        var msgStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT MAX(time_created) FROM message;", -1, &msgStmt, nil) == SQLITE_OK {
-            if sqlite3_step(msgStmt) == SQLITE_ROW { msgMax = sqlite3_column_int64(msgStmt, 0) }
-        }
-        sqlite3_finalize(msgStmt)
-        let probe = max(maxUpdated, msgMax)
+        // Message tables may be newer than session on some builds.
+        let probe = [
+            "SELECT MAX(time_updated) FROM session", "SELECT MAX(time_created) FROM message",
+            "SELECT MAX(time_created) FROM session_message",
+        ].map { newest(db, $0) }.max() ?? 0
         return timeUpdatedIsMilliseconds(probe) ? 1000 : 1
+    }
+
+    private struct Reply {
+        let created: Int64
+        let usage: MessageTokens
+        /// Nil when the row names no model, which downgrades that day's fidelity rather than
+        /// inventing a label that looks authoritative.
+        let model: String?
+    }
+
+    private struct Replies {
+        var rows: [Reply] = []
+        /// How many of the two known tables exist.
+        var tables = 0
+        var isComplete = true
+        /// Replies were found, but all of them failed before using any tokens.
+        var hasOnlyFailures = false
+    }
+
+    private static func readReplies(db: OpaquePointer, cutoffTs: Int64) -> Replies {
+        var result = Replies()
+        var seen = Set<String>()
+        var failures = 0, unreadable = 0
+        for (table, filter) in [("session_message", "AND type = 'assistant'"), ("message", "")] {
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            // The oldest `message` tables have no `id`; rowid then only tells rows of that table apart.
+            let columns = ["id", "'\(table):' || rowid"]
+            guard columns.contains(where: { id in
+                sqlite3_finalize(stmt)
+                stmt = nil
+                return sqlite3_prepare_v2(
+                    db, "SELECT \(id), time_created, data FROM \(table) WHERE time_created >= ? \(filter)", -1, &stmt, nil
+                ) == SQLITE_OK
+            }) else { continue }
+            result.tables += 1
+            sqlite3_bind_int64(stmt, 1, cutoffTs)
+
+            var rc = sqlite3_step(stmt)
+            while rc == SQLITE_ROW {
+                autoreleasepool {
+                    guard let id = sqlite3_column_text(stmt, 0), let text = sqlite3_column_text(stmt, 2),
+                          let json = try? JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any],
+                          table == "session_message" || (json["role"] as? String) == "assistant",
+                          seen.insert(String(cString: id)).inserted
+                    else { return }
+                    let usage = MessageTokens(message: json)
+                    guard usage.total > 0 || usage.storedCost > 0 else {
+                        if json["error"] != nil { failures += 1 } else { unreadable += 1 }
+                        return
+                    }
+                    result.rows.append(Reply(created: sqlite3_column_int64(stmt, 1), usage: usage, model: messageModelID(json)))
+                }
+                rc = sqlite3_step(stmt)
+            }
+            if rc != SQLITE_DONE { result.isComplete = false }
+        }
+        result.hasOnlyFailures = failures > 0 && unreadable == 0
+        return result
+    }
+
+    private static func days(of rows: [Reply], scale: Int64) -> [UsageDayKey: DailyProviderUsage] {
+        var perDay: [Int: [String: TokenBucket]] = [:]
+        var daysMissingModel = Set<Int>()
+        for row in rows {
+            let day = dayKey(forEpoch: row.created, scale: scale)
+            if row.model == nil { daysMissingModel.insert(day) }
+            let model = row.model ?? "opencode"
+            perDay[day, default: [:]][row.usage.rowModel(model), default: TokenBucket()].add(row.usage, cost: row.usage.costUSD(model: model))
+        }
+        var result: [UsageDayKey: DailyProviderUsage] = [:]
+        for (day, models) in perDay {
+            let rows = models.map { name, b in
+                DailyModelUsage(
+                    model: name,
+                    inputTokens: b.input,
+                    outputTokens: b.output,
+                    cacheReadTokens: b.cache,
+                    cacheWriteTokens: b.cacheWrite,
+                    totalVolume: b.total,
+                    estimatedCostUSD: b.cost,
+                    requestCount: b.requests,
+                    volumeUnit: .tokens
+                )
+            }
+            .sorted { $0.totalVolume > $1.totalVolume }
+            result[UsageDayKey(epoch: day)] = DailyProviderUsage(
+                providerID: "opencode",
+                models: rows,
+                volumeUnit: .tokens,
+                fidelity: daysMissingModel.contains(day) ? .dayTotalsOnly : .exact
+            )
+        }
+        return result
     }
 
     private struct TokenBucket {
@@ -1231,7 +1329,7 @@ enum LocalOpenCodeUsage {
         }
     }
 
-    /// Token fields of one assistant `message.data` blob; `output` already includes reasoning.
+    /// Token fields of one assistant reply's `data` blob; `output` already includes reasoning.
     struct MessageTokens: Equatable {
         let input: Int
         let output: Int
@@ -1262,7 +1360,7 @@ enum LocalOpenCodeUsage {
             cacheWrite = max(0, jsonInt(cache["write"]) ?? 0)
             storedCost = jsonDouble(json["cost"]) ?? 0
             hasStoredCost = jsonDouble(json["cost"]) != nil
-            providerID = (json["providerID"] as? String) ?? (json["providerId"] as? String)
+            providerID = LocalOpenCodeUsage.modelFields(json).providerID
         }
 
         /// A stored $0 from OpenCode Zen is a free model and stays free.
@@ -1274,12 +1372,12 @@ enum LocalOpenCodeUsage {
         /// OpenCode's own per-message cost (already model-aware); list price only when it stored none.
         func costUSD(model: String) -> Double {
             if storedCost > 0 || isFreeZenModel { return max(0, storedCost) }
-            return TokenPricingCatalog.estimateUSD(
+            return TokenPricingCatalog.requestCostUSD(
                 model: model,
-                inputTokens: input,
-                outputTokens: output,
-                cacheReadTokens: cacheRead,
-                cacheWriteTokens: cacheWrite
+                uncachedInput: input,
+                cacheRead: cacheRead,
+                cacheWrite5m: cacheWrite,
+                output: output
             )
         }
 
@@ -1290,91 +1388,9 @@ enum LocalOpenCodeUsage {
 
     static let listPriceSuffix = " (list-price est.)"
 
-    private static func assistantMessage(_ stmt: OpaquePointer, column: Int32) -> [String: Any]? {
-        guard let c = sqlite3_column_text(stmt, column),
-              let data = String(cString: c).data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (json["role"] as? String) == "assistant"
-        else { return nil }
-        return json
-    }
-
-    private static func aggregateFromMessages(
-        db: OpaquePointer,
-        cutoffTs: Int64,
-        todayStartTs: Int64,
-        now: Date
-    ) -> ProviderCostSnapshot? {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(
-            db,
-            "SELECT time_created, data FROM message WHERE time_created >= ?;",
-            -1,
-            &stmt,
-            nil
-        ) == SQLITE_OK, let stmt else {
-            return nil
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, cutoffTs)
-
-        var models: [String: TokenBucket] = [:]
-        var historyTokens = 0
-        var historyCost = 0.0
-        var sessionTokens = 0
-        var sessionCost = 0.0
-        var rows = 0
-
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let created = sqlite3_column_int64(stmt, 0)
-            guard let json = assistantMessage(stmt, column: 1) else { continue }
-            let usage = MessageTokens(message: json)
-            guard usage.total > 0 || usage.storedCost > 0 else { continue }
-
-            let model = messageModelID(json) ?? "opencode"
-            let cost = usage.costUSD(model: model)
-            models[usage.rowModel(model), default: TokenBucket()].add(usage, cost: cost)
-
-            historyTokens += usage.total
-            historyCost += cost
-            if created >= todayStartTs {
-                sessionTokens += usage.total
-                sessionCost += cost
-            }
-            rows += 1
-        }
-
-        guard rows > 0, historyTokens > 0 || historyCost > 0 else { return nil }
-
-        let modelRows = models.map { name, b in
-            ModelTokenUsage(
-                model: name,
-                inputTokens: b.input,
-                outputTokens: b.output,
-                cacheReadTokens: b.cache,
-                cacheWriteTokens: b.cacheWrite,
-                totalTokens: b.total,
-                estimatedCostUSD: b.cost,
-                requestCount: b.requests
-            )
-        }
-        .sorted { $0.totalTokens > $1.totalTokens }
-
-        return ProviderCostSnapshot.make(
-            providerID: "opencode",
-            sessionTokens: sessionTokens,
-            sessionCostUSD: sessionCost,
-            last30DaysTokens: historyTokens,
-            last30DaysCostUSD: historyCost,
-            models: modelRows,
-            updatedAt: now
-        )
-    }
-
     private static func aggregateFromSessions(
         db: OpaquePointer,
         cutoffTs: Int64,
-        todayStartTs: Int64,
         now: Date
     ) -> ProviderCostSnapshot? {
         let sqlCandidates = [
@@ -1425,7 +1441,6 @@ enum LocalOpenCodeUsage {
             historyCost += cost
         }
 
-        let (sessionTokens, sessionCost) = openCodeTodayTotals(db: db, todayStartTs: todayStartTs)
         guard historyTokens > 0 || historyCost > 0 else { return nil }
 
         let modelRows = models.map { name, b in
@@ -1444,8 +1459,9 @@ enum LocalOpenCodeUsage {
 
         return ProviderCostSnapshot.make(
             providerID: "opencode",
-            sessionTokens: sessionTokens,
-            sessionCostUSD: sessionCost,
+            // Session totals cannot be split by day, so nothing is claimed for today.
+            sessionTokens: 0,
+            sessionCostUSD: 0,
             last30DaysTokens: historyTokens,
             last30DaysCostUSD: historyCost,
             models: modelRows,
@@ -1455,15 +1471,14 @@ enum LocalOpenCodeUsage {
 
     /// Per-day usage for the date-indexed views.
     ///
-    /// Read from the per-turn `message` table, never the cumulative `session` row: a
-    /// session resumed across several days carries one lifetime total with a single
-    /// `time_updated`, so bucketing that row would dump the whole history onto one day
-    /// (the same trap `openCodeTodayTotals` exists to avoid for "today").
+    /// Read per reply, never from the cumulative `session` row: a session resumed across
+    /// several days carries one lifetime total with a single `time_updated`, so bucketing
+    /// that row would dump the whole history onto one day.
     ///
     /// Fidelity is decided per day by what the data actually supports: `.exact` when every
     /// contributing message named its model, `.dayTotalsOnly` when any did not, since the
     /// per-model split is then incomplete even though the day total is right. Older DBs
-    /// with no `message` table return nothing rather than a mis-attributed guess.
+    /// with no message table return nothing rather than a mis-attributed guess.
     static func dailyUsage(
         now: Date = Date(),
         historyDays: Int = 30
@@ -1487,91 +1502,41 @@ enum LocalOpenCodeUsage {
         let sources = lastWrite.map { [usageSourcePath(resolvedURL): $0.timeIntervalSince1970] } ?? [:]
         let oldestMessage = oldestMessageDate(db: db, scale: scale)
 
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(
-            db,
-            "SELECT time_created, data FROM message WHERE time_created >= ?;",
-            -1,
-            &stmt,
-            nil
-        ) == SQLITE_OK, let stmt else {
-            // No `message` table (older OpenCode): no trustworthy per-day signal exists.
-            return incomplete()
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, cutoffTs)
-
-        var perDay: [Int: [String: TokenBucket]] = [:]
-        var daysMissingModel = Set<Int>()
-
-        var rc = sqlite3_step(stmt)
-        while rc == SQLITE_ROW {
-            defer { rc = sqlite3_step(stmt) }
-            let created = sqlite3_column_int64(stmt, 0)
-            guard let json = assistantMessage(stmt, column: 1) else { continue }
-            let usage = MessageTokens(message: json)
-            guard usage.total > 0 || usage.storedCost > 0 else { continue }
-
-            let day = dayKey(forEpoch: created, scale: scale)
-            let named = messageModelID(json)
-            if named == nil { daysMissingModel.insert(day) }
-            let model = named ?? "opencode"
-            perDay[day, default: [:]][usage.rowModel(model), default: TokenBucket()].add(usage, cost: usage.costUSD(model: model))
-        }
-
-        var result: [UsageDayKey: DailyProviderUsage] = [:]
-        for (day, models) in perDay {
-            let rows = models.map { name, b in
-                DailyModelUsage(
-                    model: name,
-                    inputTokens: b.input,
-                    outputTokens: b.output,
-                    cacheReadTokens: b.cache,
-                    cacheWriteTokens: b.cacheWrite,
-                    totalVolume: b.total,
-                    estimatedCostUSD: b.cost,
-                    requestCount: b.requests,
-                    volumeUnit: .tokens
-                )
-            }
-            .sorted { $0.totalVolume > $1.totalVolume }
-            guard !rows.isEmpty else { continue }
-            result[UsageDayKey(epoch: day)] = DailyProviderUsage(
-                providerID: "opencode",
-                models: rows,
-                volumeUnit: .tokens,
-                fidelity: daysMissingModel.contains(day) ? .dayTotalsOnly : .exact
-            )
-        }
+        let replies = readReplies(db: db, cutoffTs: cutoffTs)
+        // Without a reply there is no trustworthy per-day signal, whatever the reason.
+        guard replies.tables > 0 else { return incomplete() }
         return LocalDailyUsageScan(
-            providerID: "opencode", days: result, cutoffStart: cutoffStart, now: now, isComplete: rc == SQLITE_DONE,
-            sources: sources, oldestSource: oldestMessage
+            providerID: "opencode",
+            days: days(of: replies.rows, scale: scale),
+            cutoffStart: cutoffStart,
+            now: now,
+            isComplete: replies.isComplete,
+            sources: sources,
+            oldestSource: oldestMessage
         )
     }
 
     /// The DB holds all history, so its oldest surviving message bounds what a rescan can prove.
     private static func oldestMessageDate(db: OpaquePointer, scale: Int64) -> Date? {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT MIN(time_created) FROM message;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            sqlite3_finalize(stmt)
-            return nil
-        }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW, sqlite3_column_type(stmt, 0) != SQLITE_NULL else { return nil }
-        return Date(timeIntervalSince1970: TimeInterval(sqlite3_column_int64(stmt, 0)) / TimeInterval(max(1, scale)))
+        let oldest = ["message", "session_message"].map { newest(db, "SELECT MIN(time_created) FROM \($0)") }.filter { $0 > 0 }.min()
+        return oldest.map { Date(timeIntervalSince1970: TimeInterval($0) / TimeInterval(max(1, scale))) }
     }
 
-    /// Model id from a `message.data` blob, normalised for pricing. Nil when the row does
-    /// not name one, which is what downgrades that day's fidelity rather than inventing a
-    /// model label that looks authoritative.
+    /// `model: {id, providerID}` in `session_message`, flat `modelID` and `providerID` in `message`.
+    private static func modelFields(_ json: [String: Any]) -> (id: String?, providerID: String?) {
+        let model = json["model"] as? [String: Any] ?? [:]
+        return (
+            model["id"] as? String ?? json["modelID"] as? String ?? json["modelId"] as? String ?? json["model"] as? String,
+            model["providerID"] as? String ?? json["providerID"] as? String ?? json["providerId"] as? String
+        )
+    }
+
+    /// Model id normalised for pricing, with OpenCode's provider in front.
     private static func messageModelID(_ json: [String: Any]) -> String? {
-        let raw = (json["modelID"] as? String)
-            ?? (json["modelId"] as? String)
-            ?? (json["model"] as? String)
-        guard let raw, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-        let provider = (json["providerID"] as? String) ?? (json["providerId"] as? String) ?? ""
-        let normalized = TokenPricingCatalog.normalizeModelID(raw) ?? raw
-        return provider.isEmpty ? normalized : "\(provider)/\(normalized)"
+        let (id, provider) = modelFields(json)
+        guard let id, !id.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        let normalized = TokenPricingCatalog.normalizeModelID(id) ?? id
+        return (provider ?? "").isEmpty ? normalized : "\(provider ?? "")/\(normalized)"
     }
 
     /// Local start-of-day epoch for an OpenCode timestamp in `scale` units per second.
@@ -1604,27 +1569,6 @@ enum LocalOpenCodeUsage {
     /// (seconds wouldn't reach that until ~year 5138), below are seconds. `internal` for tests.
     static func timeUpdatedIsMilliseconds(_ maxValue: Int64) -> Bool {
         maxValue > 100_000_000_000
-    }
-
-    /// Today's assistant-message tokens/cost from the per-turn `message` table. Returns (0, 0)
-    /// when the table is absent (older OpenCode) rather than mis-attributing a session total.
-    private static func openCodeTodayTotals(db: OpaquePointer, todayStartTs: Int64) -> (tokens: Int, cost: Double) {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT data FROM message WHERE time_created >= ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return (0, 0)
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, todayStartTs)
-
-        var tokens = 0
-        var cost = 0.0
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let json = assistantMessage(stmt, column: 0) else { continue }
-            let usage = MessageTokens(message: json)
-            tokens += usage.total
-            cost += usage.storedCost
-        }
-        return (tokens, cost)
     }
 }
 
