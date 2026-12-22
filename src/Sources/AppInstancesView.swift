@@ -1,404 +1,271 @@
 import SwiftUI
 
+/// Second copies of an app, each signed in with its own account.
 struct AppInstancesView: View {
     @ObservedObject var authManager: AuthManager
-    var usageStore: UsageStore? = nil
+    @ObservedObject var usageStore: UsageStore
 
-    @State private var instances: [ManagedAppInstance] = []
+    @State private var copies: [ManagedAppInstance] = []
     @State private var runningIDs: Set<String> = []
-    @State private var creatingProvider: ServiceType = .cursor
-    @State private var creatingName = ""
-    @State private var creatingAccountID: String? = nil
-    @State private var creatingSurface: ManagedAppInstance.Surface = .app
-    @State private var statusMessage: String?
-    @State private var statusIsError = false
-    @State private var launchingID: String?
-    @State private var deleteTargetID: String?
+    @State private var newApp: ServiceType = .codex
+    @State private var newName = ""
+    @State private var newAccountID: String?
+    @State private var newSurface: ManagedAppInstance.Surface = .app
+    @State private var notice: InlineNotice?
+    @State private var startingID: String?
+    @State private var toDelete: ManagedAppInstance?
     @State private var renamingID: String?
     @State private var renameText = ""
 
-    private var runningCount: Int { runningIDs.count }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            howToCard
-            newInstanceCard
-
-            HStack(spacing: 8) {
-                Text("Instances")
-                    .font(.headline)
-                if instances.isEmpty {
-                    Text("none yet")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("\(instances.count) total\(runningCount > 0 ? " · \(runningCount) running" : "")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Button("Refresh") { reload() }
-                    .controlSize(.small)
-                    .help("Re-read saved instances and running state")
-            }
-            .padding(.horizontal, 4)
-
-            if instances.isEmpty {
-                emptyCard
-            } else {
-                ForEach(instances) { instance in
-                    instanceCard(instance)
-                }
-            }
-
-            if let statusMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(statusIsError ? MenuBarDesign.danger : MenuBarDesign.success)
-                    Text(statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(statusIsError ? MenuBarDesign.danger : .primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 0)
-                }
-                .padding(10)
-                .background((statusIsError ? MenuBarDesign.danger : MenuBarDesign.success).opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-        }
-        .padding(4)
-        .onAppear(perform: reload)
-    }
-
-    // MARK: - How to use
-
-    private var howToCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "square.stack.3d.up.fill")
-                    .foregroundStyle(MenuBarDesign.accent)
-                Text("How instances work")
-                    .font(.subheadline.weight(.semibold))
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("1 · Pick an app, where it runs (app window or CLI in Terminal) and a name, optionally bind one VibeRouter account, then Create.")
-                Text("2 · Start launches a separate copy with its own folder — login, chats and settings stay apart from the main app and every other copy.")
-                Text("3 · Each account can be signed in to one copy at a time. VibeRouter keeps the copy's login and its own account file in step, so neither expires.")
-                Text("4 · Stop quits that copy. Reveal opens its folder. Duplicate makes an unbound copy for another account.")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            Text("Tip: bind each Antigravity copy to a different account to run your 10-account fill-first pool side by side. Re-bind to the next healthy account when one hits its limit.")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-    }
-
-    // MARK: - New instance
-
-    private var newInstanceCard: some View {
-        let tint = MenuBarDesign.providerTint(for: creatingProvider)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("New instance")
-                .font(.subheadline.weight(.semibold))
-            HStack(spacing: 8) {
-                Circle().fill(tint).frame(width: 8, height: 8)
-                Picker("App", selection: $creatingProvider) {
-                    ForEach(AppInstanceManager.launchableProviders, id: \.rawValue) { type in
-                        Text(type.displayName).tag(type)
-                    }
-                }
-                .pickerStyle(.menu)
-                .frame(maxWidth: 190)
-                .onChange(of: creatingProvider) { provider in
-                    creatingAccountID = nil
-                    creatingSurface = AppInstanceManager.surfaces(for: provider)[0]
-                }
-            }
-            if AppInstanceManager.surfaces(for: creatingProvider).count > 1 {
-                Picker("Runs as", selection: $creatingSurface) {
-                    ForEach(AppInstanceManager.surfaces(for: creatingProvider), id: \.self) { surface in
-                        Text(AppInstanceManager.surfaceLabel(surface, type: creatingProvider)).tag(surface)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
-            TextField("Name (e.g. Antigravity A1)", text: $creatingName)
-                .textFieldStyle(.roundedBorder)
-            if creatingAcceptsAccount {
-                Picker("Bound account (optional)", selection: $creatingAccountID) {
-                    Text("None — manual sign-in").tag(Optional<String>.none)
-                    ForEach(accounts(for: creatingProvider), id: \.id) { account in
-                        Text(boundLabel(account)).tag(Optional(account.id))
-                    }
-                }
-                .pickerStyle(.menu)
-                .help("Sign this VibeRouter account in to the isolated copy on Start")
-            } else {
-                Text("The Claude desktop app signs in with claude.ai in its own window. To run a VibeRouter Claude account, choose Claude Code in Terminal.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: DS.Space.xl) {
+            VStack(alignment: .leading, spacing: DS.Space.xs) {
+                Text("Use two accounts at the same time")
+                    .font(DS.Font.heading)
+                    .foregroundStyle(Palette.text)
+                    .accessibilityAddTraits(.isHeader)
+                Text("A copy of an app has its own sign-in, chats and settings. The app you normally use is not changed. An account can be signed in to one copy at a time.")
+                    .font(DS.Font.row)
+                    .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Spacer(minLength: 0)
-                Button("Create instance") {
-                    let name = creatingName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let label = name.isEmpty ? "\(creatingProvider.displayName) \(instances.count + 1)" : name
-                    var instance = ManagedAppInstance.make(name: label, provider: creatingProvider)
-                    instance.surface = creatingSurface.rawValue
-                    instance.boundAccountFile = creatingAcceptsAccount ? creatingAccountID : nil
-                    AppInstanceManager.upsert(instance)
-                    creatingName = ""
-                    creatingAccountID = nil
-                    statusIsError = false
-                    statusMessage = "Created \(label) — press Start to launch it."
-                    reload()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .tint(tint)
-                .disabled(!AppInstanceManager.launchableProviders.contains(creatingProvider))
-            }
+            ForEach(copies) { card($0) }
+            newCopy
+            if let notice { InlineNoticeView(notice: notice) { self.notice = nil } }
         }
-        .padding(12)
-        .cardSurface(tint: tint)
-    }
-
-    private var creatingAcceptsAccount: Bool {
-        var probe = ManagedAppInstance.make(name: "", provider: creatingProvider)
-        probe.surface = creatingSurface.rawValue
-        return AppInstanceManager.acceptsBoundAccount(probe)
-    }
-
-    // MARK: - Instance cards
-
-    private var emptyCard: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "plus.square.dashed")
-                .foregroundStyle(.secondary)
-            Text("No instances yet — create one above to run isolated copies side by side.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
+        .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+        .alert("Delete \(toDelete?.name ?? "this copy")?", isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } })) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { if let copy = toDelete { delete(copy, withFolder: false) } }
+            Button("Delete and move its folder to the Trash", role: .destructive) { if let copy = toDelete { delete(copy, withFolder: true) } }
+        } message: {
+            Text("Its chats and settings stay in its folder unless you also move that to the Trash.")
         }
-        .padding(12)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func instanceCard(_ instance: ManagedAppInstance) -> some View {
-        let tint = instance.serviceType.map(MenuBarDesign.providerTint) ?? .secondary
-        let running = runningIDs.contains(instance.id)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(running ? MenuBarDesign.success : Color.secondary.opacity(0.5))
-                    .frame(width: 8, height: 8)
-                    .help(running ? "Running" : "Stopped")
-                if renamingID == instance.id {
-                    TextField("Name", text: $renameText)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 220)
-                    Button("Save") {
-                        var updated = instance
-                        let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { updated.name = trimmed }
-                        AppInstanceManager.upsert(updated)
-                        renamingID = nil
-                        reload()
-                    }
-                    .controlSize(.small)
-                    Button("Cancel", role: .cancel) { renamingID = nil }
-                        .controlSize(.small)
-                } else {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(instance.name)
-                            .font(.body.weight(.semibold))
-                            .lineLimit(1)
-                        Text("\(instance.serviceType.map { AppInstanceManager.surfaceLabel(AppInstanceManager.surface(of: instance), type: $0) } ?? instance.provider) · \(running ? "running" : "stopped")")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Button {
-                        renamingID = instance.id
-                        renameText = instance.name
-                    } label: {
-                        Image(systemName: "pencil")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Rename instance")
+    // MARK: - New copy
+
+    private var newCopy: some View {
+        VStack(alignment: .leading, spacing: DS.Space.lg) {
+            Text("New copy")
+                .font(DS.Font.title)
+                .foregroundStyle(Palette.text)
+                .accessibilityAddTraits(.isHeader)
+            choice("App") {
+                Picker("App", selection: $newApp) {
+                    ForEach(AppInstanceManager.launchableProviders, id: \.self) { Text($0.displayName).tag($0) }
                 }
             }
-
-            if AppInstanceManager.acceptsBoundAccount(instance) {
-                HStack(spacing: 6) {
-                    Text("Account")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Picker("", selection: boundAccountBinding(instance)) {
-                        Text("None").tag(Optional<String>.none)
-                        ForEach(accounts(for: instance), id: \.id) { account in
-                            Text(boundLabel(account)).tag(Optional(account.id))
+            .onChange(of: newApp) {
+                newAccountID = nil
+                newSurface = AppInstanceManager.surfaces(for: $0)[0]
+            }
+            if AppInstanceManager.surfaces(for: newApp).count > 1 {
+                choice("Opens as") {
+                    Picker("Opens as", selection: $newSurface) {
+                        ForEach(AppInstanceManager.surfaces(for: newApp), id: \.self) {
+                            Text(AppInstanceManager.surfaceLabel($0, type: newApp)).tag($0)
                         }
                     }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    if let badge = boundQuotaBadge(instance) {
-                        Text(badge)
-                            .font(.caption2.monospacedDigit().weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .help("Peak quota usage on the bound account")
-                    }
-                    Spacer(minLength: 0)
                 }
-                .help(running ? "Takes effect on the next Start" : "Signed in to this copy on Start")
+            }
+            if AppInstanceManager.acceptsBoundAccount(draft) {
+                accountPicker(newApp, selection: $newAccountID)
             } else {
-                Text("Signs in with claude.ai inside its own window")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                Text("The Claude app signs in inside its own window. To use an account from VibeRouter, choose Claude Code in Terminal.")
+                    .font(DS.Font.label)
+                    .foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Text(instance.userDataDir)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(instance.userDataDir)
-
-            HStack(spacing: 6) {
-                if launchingID == instance.id {
-                    ProgressView().controlSize(.small)
-                    Text("Starting…").font(.caption2).foregroundStyle(.secondary)
-                } else if running {
-                    Button("Stop") { apply(AppInstanceManager.stop(instance)); reload() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                } else if let type = instance.serviceType, !AppInstanceManager.isAppInstalled(for: instance) {
-                    Text(AppInstanceManager.surface(of: instance) == .terminal
-                         ? "\(AppInstanceManager.cliName(for: type)) command not found — install it to Start"
-                         : "\(type.displayName) app not found — install it in /Applications to Start")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Button("Start") { Task { await launch(instance) } }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .tint(tint)
-                }
-                Button("Reveal") { AppInstanceManager.revealInFinder(instance) }
-                    .buttonStyle(.plain)
-                    .controlSize(.small)
-                    .foregroundStyle(.secondary)
-                    .help("Open this instance's data folder in Finder")
-                Button("Duplicate") {
-                    let copy = AppInstanceManager.duplicate(instance)
-                    statusIsError = false
-                    statusMessage = "Duplicated as \(copy.name) — bind another account to run two copies side by side."
-                    reload()
-                }
-                .buttonStyle(.plain)
-                .controlSize(.small)
-                .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                if deleteTargetID == instance.id {
-                    Button("Confirm", role: .destructive) {
-                        AppInstanceManager.delete(instance)
-                        deleteTargetID = nil
-                        reload()
-                    }
-                    .controlSize(.small)
-                    Button("Keep", role: .cancel) { deleteTargetID = nil }
-                        .controlSize(.small)
-                } else {
-                    Button("Delete", role: .destructive) { deleteTargetID = instance.id }
-                        .buttonStyle(.plain)
-                        .controlSize(.small)
-                }
+            HStack(spacing: DS.Space.md) {
+                TextField("Name", text: $newName, prompt: Text("Name, for example \(newApp.displayName) work"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .onSubmit(create)
+                Button("Create", action: create).buttonStyle(ProminentActionButtonStyle())
             }
         }
-        .padding(12)
-        .cardSurface(tint: tint)
+        .font(DS.Font.body)
+        .padding(DS.Space.xl)
+        .cardSurface(tint: Palette.accent)
     }
 
-    // MARK: - Helpers
-
-    private func boundAccountBinding(_ instance: ManagedAppInstance) -> Binding<String?> {
-        Binding(
-            get: { instance.boundAccountFile },
-            set: { newValue in
-                var updated = instance
-                updated.boundAccountFile = newValue
-                AppInstanceManager.upsert(updated)
-                reload()
-            }
-        )
+    private var draft: ManagedAppInstance {
+        var copy = ManagedAppInstance.make(name: "", provider: newApp)
+        copy.surface = newSurface.rawValue
+        return copy
     }
 
-    private func accounts(for provider: ServiceType) -> [AuthAccount] {
-        authManager.accounts(for: provider)
-            .sorted { $0.baseDisplayName.localizedCaseInsensitiveCompare($1.baseDisplayName) == .orderedAscending }
-    }
-
-    private func accounts(for instance: ManagedAppInstance) -> [AuthAccount] {
-        guard let type = instance.serviceType else { return [] }
-        return accounts(for: type)
-    }
-
-    private func boundAccount(for instance: ManagedAppInstance) -> AuthAccount? {
-        guard let file = instance.boundAccountFile, !file.isEmpty else { return nil }
-        return accounts(for: instance).first { $0.id == file }
-    }
-
-    private func boundLabel(_ account: AuthAccount) -> String {
-        if let peak = peakUsed(account) {
-            return "\(account.baseDisplayName) · \(Int(peak.rounded()))%"
-        }
-        return account.baseDisplayName
-    }
-
-    private func peakUsed(_ account: AuthAccount) -> Double? {
-        usageStore?.snapshot(for: account)?.headlineUsedPercent()
-    }
-
-    private func boundQuotaBadge(_ instance: ManagedAppInstance) -> String? {
-        guard let account = boundAccount(for: instance),
-              let peak = peakUsed(account)
-        else { return nil }
-        return "\(Int(peak.rounded()))% used"
-    }
-
-    private func launch(_ instance: ManagedAppInstance) async {
-        launchingID = instance.id
-        let result = await AppInstanceManager.launch(instance)
-        launchingID = nil
-        apply(result)
+    private func create() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var copy = ManagedAppInstance.make(name: name.isEmpty ? "\(newApp.displayName) \(copies.count + 2)" : name, provider: newApp)
+        copy.surface = newSurface.rawValue
+        copy.boundAccountFile = AppInstanceManager.acceptsBoundAccount(copy) ? newAccountID : nil
+        AppInstanceManager.upsert(copy)
+        newName = ""
+        newAccountID = nil
+        notice = InlineNotice(text: "Created \(copy.name). Press Start to open it.")
         reload()
     }
 
-    private func apply(_ result: AppInstanceLaunchResult) {
+    // MARK: - Existing copies
+
+    private func card(_ copy: ManagedAppInstance) -> some View {
+        let running = runningIDs.contains(copy.id)
+        return VStack(alignment: .leading, spacing: DS.Space.md) {
+            HStack(spacing: DS.Space.md) {
+                if let type = copy.serviceType { ProviderIcon(type: type, size: 20) }
+                if renamingID == copy.id {
+                    TextField("Name", text: $renameText)
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .onSubmit { rename(copy) }
+                    Button("Save") { rename(copy) }
+                    Button("Cancel") { renamingID = nil }
+                } else {
+                    SettingLabel(copy.name, describe(copy, running: running))
+                    Spacer(minLength: DS.Space.md)
+                    control(copy, running: running)
+                    menu(copy)
+                }
+            }
+            if AppInstanceManager.acceptsBoundAccount(copy), let type = copy.serviceType {
+                accountPicker(type, selection: Binding(
+                    get: { copy.boundAccountFile },
+                    set: {
+                        var updated = copy
+                        updated.boundAccountFile = $0
+                        AppInstanceManager.upsert(updated)
+                        if running { notice = InlineNotice(text: "\(copy.name) uses the new account the next time it starts.") }
+                        reload()
+                    }
+                ))
+            }
+        }
+        .font(DS.Font.body)
+        .padding(DS.Space.xl)
+        .cardSurface(tint: Palette.accent)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(copy.name)
+    }
+
+    private func describe(_ copy: ManagedAppInstance, running: Bool) -> String {
+        guard let type = copy.serviceType else { return running ? "Running" : "Not running" }
+        let surface = AppInstanceManager.surface(of: copy)
+        let label = AppInstanceManager.surfaceLabel(surface, type: type)
+        if running { return "\(label), running" }
+        guard AppInstanceManager.isAppInstalled(for: copy) else {
+            return surface == .terminal ? "Install the \(AppInstanceManager.cliName(for: type)) command to start this copy"
+                : "Install the \(type.displayName) app to start this copy"
+        }
+        return "\(label), not running"
+    }
+
+    @ViewBuilder
+    private func control(_ copy: ManagedAppInstance, running: Bool) -> some View {
+        if startingID == copy.id {
+            ProgressView().controlSize(.small).accessibilityLabel("Starting")
+        } else if running {
+            Button("Stop") {
+                show(AppInstanceManager.stop(copy))
+                reload()
+            }
+            .buttonStyle(SoftActionButtonStyle())
+            .accessibilityLabel("Stop \(copy.name)")
+        } else {
+            Button("Start") { Task { await start(copy) } }
+                .buttonStyle(ProminentActionButtonStyle())
+                .disabled(copy.serviceType == nil || !AppInstanceManager.isAppInstalled(for: copy))
+                .accessibilityLabel("Start \(copy.name)")
+        }
+    }
+
+    private func menu(_ copy: ManagedAppInstance) -> some View {
+        Menu {
+            Button("Rename…") {
+                renameText = copy.name
+                renamingID = copy.id
+            }
+            Button("Duplicate") {
+                let new = AppInstanceManager.duplicate(copy)
+                notice = InlineNotice(text: "Created \(new.name). Choose an account for it.")
+                reload()
+            }
+            Button("Show folder in Finder") { AppInstanceManager.revealInFinder(copy) }
+            Divider()
+            Button("Delete…", role: .destructive) { toDelete = copy }.disabled(runningIDs.contains(copy.id))
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Actions for \(copy.name)")
+    }
+
+    private func accountPicker(_ type: ServiceType, selection: Binding<String?>) -> some View {
+        choice("Account") {
+            Picker("Account", selection: selection) {
+                Text("Sign in yourself").tag(String?.none)
+                ForEach(authManager.accounts(for: type)) { account in
+                    let used = usageStore.snapshot(for: account)?.headlineUsedPercent()
+                    Text(AccountName.text(for: account) + (used.map { ", \(Int($0.rounded()))% used" } ?? "")).tag(String?.some(account.id))
+                }
+            }
+        }
+    }
+
+    /// A menu with its name in front, in one column.
+    private func choice<Content: View>(_ name: String, @ViewBuilder picker: () -> Content) -> some View {
+        HStack(spacing: DS.Space.md) {
+            Text(name).frame(width: 64 * DS.Font.scale, alignment: .leading).accessibilityHidden(true)
+            picker().labelsHidden()
+        }
+    }
+
+    // MARK: - Actions
+
+    private func rename(_ copy: ManagedAppInstance) {
+        let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingID = nil
+        guard !name.isEmpty else { return }
+        var updated = copy
+        updated.name = name
+        AppInstanceManager.upsert(updated)
+        reload()
+    }
+
+    private func delete(_ copy: ManagedAppInstance, withFolder: Bool) {
+        AppInstanceManager.delete(copy)
+        notice = InlineNotice(text: "Deleted \(copy.name).")
+        let folder = URL(fileURLWithPath: copy.userDataDir)
+        if withFolder, FileManager.default.fileExists(atPath: folder.path) {
+            do { try FileManager.default.trashItem(at: folder, resultingItemURL: nil) } catch {
+                notice = InlineNotice(text: "Deleted \(copy.name), but its folder could not be moved to the Trash.",
+                                      isError: true, details: "\(folder.path)\n\(error.localizedDescription)")
+            }
+        }
+        reload()
+    }
+
+    private func start(_ copy: ManagedAppInstance) async {
+        startingID = copy.id
+        let result = await AppInstanceManager.launch(copy)
+        startingID = nil
+        show(result)
+        reload()
+    }
+
+    private func show(_ result: AppInstanceLaunchResult) {
         switch result {
-        case .launched(let message):
-            statusIsError = false
-            statusMessage = message
-        case .failure(let message):
-            statusIsError = true
-            statusMessage = message
+        case .launched(let message): notice = InlineNotice(text: message)
+        case .failure(let message): notice = InlineNotice(text: message, isError: true)
         }
     }
 
     private func reload() {
-        instances = AppInstanceManager.load()
-        runningIDs = Set(instances.filter(AppInstanceManager.isRunning).map(\.id))
-        if let target = deleteTargetID, !instances.contains(where: { $0.id == target }) {
-            deleteTargetID = nil
-        }
+        copies = AppInstanceManager.load()
+        runningIDs = Set(copies.filter(AppInstanceManager.isRunning).map(\.id))
     }
 }
