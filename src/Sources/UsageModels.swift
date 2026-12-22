@@ -12,7 +12,8 @@ struct RateWindow: Codable, Equatable {
     let usedPercent: Double
     let windowMinutes: Int?
     let resetsAt: Date?
-    let resetDescription: String?
+    /// Text for a row without a reset date, such as a spend line.
+    let note: String?
     /// Human-readable title such as "Claude Opus", "5-hour", or "Premium".
     let label: String?
     /// Absolute remaining amount when the provider exposes credits/units.
@@ -37,7 +38,7 @@ struct RateWindow: Codable, Equatable {
         self.usedPercent = usedPercent
         self.windowMinutes = windowMinutes
         self.resetsAt = resetsAt
-        self.resetDescription = resetDescription
+        self.note = resetDescription
         self.label = label
         self.remainingValue = remainingValue
         self.totalValue = totalValue
@@ -45,9 +46,35 @@ struct RateWindow: Codable, Equatable {
         self.displayStyle = displayStyle
     }
 
+    /// A row the provider sent without a percentage we understand. It must never reach a view as
+    /// 0% or 100%, so `ProviderUsageSnapshot` drops it and names it in `lastError`.
+    static func unreadable(label: String) -> RateWindow {
+        RateWindow(usedPercent: .nan, label: label)
+    }
+
+    var isUnreadable: Bool { usedPercent.isNaN }
+
     var remainingPercent: Double {
         max(0, 100 - usedPercent)
     }
+
+    /// The reset date has passed since the last check, so `usedPercent` describes the old period.
+    func hasReset(at now: Date = Date()) -> Bool {
+        resetsAt.map { $0 <= now } ?? false
+    }
+
+    func usedPercent(at now: Date) -> Double {
+        hasReset(at: now) ? 0 : usedPercent
+    }
+
+    /// Worked out when it is drawn: a countdown stored with the check kept saying "in 2h" for as
+    /// long as the provider could not be reached.
+    func resetText(at now: Date = Date()) -> String? {
+        guard let resetsAt else { return note }
+        return hasReset(at: now) ? "Reset since the last check" : ResetCountdownFormatter.resetLine(for: resetsAt, now: now)
+    }
+
+    var resetDescription: String? { resetText() }
 
     var windowLabel: String {
         if let minutes = windowMinutes, minutes > 0 {
@@ -93,6 +120,10 @@ struct RateWindow: Codable, Equatable {
     }
 
     static let usdUnit = "USD"
+    static let extraUsageLabel = "Extra usage"
+
+    /// Running out of these does not stop the account, so they never set its headline.
+    var isOptional: Bool { isArgonPool || label == Self.extraUsageLabel }
 
     private func formatAmount(_ value: Double) -> String {
         let whole = abs(value.rounded() - value) < 0.001
@@ -108,7 +139,7 @@ struct RateWindow: Codable, Equatable {
 }
 
 /// One ChatGPT workspace / subscription under a single OAuth login (e.g. Go vs Team).
-struct ProviderUsageSubAccount: Equatable, Identifiable {
+struct ProviderUsageSubAccount: Codable, Equatable, Identifiable {
     let id: String
     let title: String
     let subtitle: String?
@@ -134,7 +165,7 @@ struct ProviderUsagePayload: Codable, Equatable {
 
 /// Manual rate-limit reset bank shared across providers
 /// (ChatGPT/Codex "Full reset" credits, SuperGrok one-time usage resets, …).
-struct RateLimitResetBank: Equatable {
+struct RateLimitResetBank: Codable, Equatable {
     /// Still-usable resets (available and not expired).
     let availableCount: Int
     /// Soonest expiry among available resets, if any.
@@ -194,9 +225,16 @@ struct ProviderUsageSnapshot: Equatable, Identifiable {
     let planLabel: String?
     /// Manual rate-limit reset inventory (ChatGPT/Codex, SuperGrok, …).
     let rateLimitResets: RateLimitResetBank?
+    /// When the shown limits were read. Nil until the first successful check.
     let updatedAt: Date?
     let errorMessage: String?
     let isRefreshing: Bool
+    /// The last check failed and these are the limits from `updatedAt`.
+    let isStale: Bool
+
+    /// Why the last check failed, or which limits it could not read.
+    var lastError: String? { errorMessage }
+    var hasLimits: Bool { !windows.isEmpty || subAccounts.contains { !$0.windows.isEmpty } }
 
     var primary: RateWindow? { windows.first }
     var secondary: RateWindow? { windows.count > 1 ? windows[1] : nil }
@@ -210,20 +248,28 @@ struct ProviderUsageSnapshot: Equatable, Identifiable {
     /// Outside badge. One pool: worst window. Cloud Code: Google weekly, so a full
     /// Claude pool does not read as 100% while Gemini weekly is still open.
     func headlineUsedPercent(at now: Date = Date()) -> Double? {
-        func used(_ window: RateWindow) -> Double {
-            if let resetsAt = window.resetsAt, resetsAt <= now { return 0 }
-            return window.usedPercent
-        }
+        func used(_ window: RateWindow) -> Double { window.usedPercent(at: now) }
         let all = windows + subAccounts.flatMap(\.windows)
         guard !all.isEmpty else { return nil }
         if hasIndependentQuotaPools, let google = Self.googleWeeklyUsedPercent(in: all, used: used) {
             return google
         }
-        guard hasIndependentQuotaPools else { return all.map(used).max() }
+        guard hasIndependentQuotaPools else { return all.filter { $0.label != RateWindow.extraUsageLabel }.map(used).max() }
         let poolPeaks = subAccounts.isEmpty
             ? windows.map(used)
             : subAccounts.compactMap { $0.windows.map(used).max() }
         return poolPeaks.min() ?? all.map(used).max()
+    }
+
+    /// The limit this account hits first: the fullest one, and of equally full ones the one that
+    /// stays full longest. Nil when no limit is known.
+    func mostUrgentWindow(at now: Date = Date()) -> RateWindow? {
+        let all = (windows + subAccounts.flatMap(\.windows)).filter { !$0.isOptional }
+        return all.max { a, b in
+            let (usedA, usedB) = (a.usedPercent(at: now), b.usedPercent(at: now))
+            if usedA != usedB { return usedA < usedB }
+            return (a.resetsAt ?? .distantPast) < (b.resetsAt ?? .distantPast)
+        }
     }
 
     /// Gemini/Google weekly row. `nil` when the snapshot has no such window.
@@ -254,20 +300,51 @@ struct ProviderUsageSnapshot: Equatable, Identifiable {
         rateLimitResets: RateLimitResetBank? = nil,
         updatedAt: Date? = nil,
         errorMessage: String? = nil,
-        isRefreshing: Bool = false
+        isRefreshing: Bool = false,
+        isStale: Bool = false
     ) {
         self.id = id
         self.providerID = providerID
         self.source = source
-        self.windows = windows
-        self.subAccounts = subAccounts
+        var unreadable: [String] = []
+        func readable(_ all: [RateWindow]) -> [RateWindow] {
+            for window in all where window.isUnreadable && !unreadable.contains(window.displayTitle) {
+                unreadable.append(window.displayTitle)
+            }
+            return all.filter { !$0.isUnreadable }
+        }
+        self.windows = readable(windows)
+        self.subAccounts = subAccounts.map { sub in
+            guard sub.windows.contains(where: \.isUnreadable) else { return sub }
+            return ProviderUsageSubAccount(id: sub.id, title: sub.title, subtitle: sub.subtitle, planType: sub.planType,
+                                           windows: readable(sub.windows), errorMessage: sub.errorMessage)
+        }
         self.accountEmail = accountEmail
         self.planType = planType
         self.planLabel = planLabel
         self.rateLimitResets = rateLimitResets
         self.updatedAt = updatedAt
-        self.errorMessage = errorMessage
+        self.errorMessage = errorMessage ?? (unreadable.isEmpty ? nil
+            : "Could not read: \(unreadable.joined(separator: ", ")). If this stays, update VibeRouter.")
         self.isRefreshing = isRefreshing
+        self.isStale = isStale
+    }
+
+    /// The same limits in a different check state. The one place that copies a snapshot, so a new
+    /// field cannot get lost on the way to a view.
+    func with(
+        accountEmail: String?? = nil,
+        errorMessage: String?? = nil,
+        isRefreshing: Bool = false,
+        isStale: Bool? = nil
+    ) -> ProviderUsageSnapshot {
+        ProviderUsageSnapshot(
+            id: id, providerID: providerID, source: source, windows: windows, subAccounts: subAccounts,
+            accountEmail: accountEmail ?? self.accountEmail, planType: planType, planLabel: planLabel,
+            rateLimitResets: rateLimitResets, updatedAt: updatedAt,
+            errorMessage: errorMessage ?? self.errorMessage,
+            isRefreshing: isRefreshing, isStale: isStale ?? self.isStale
+        )
     }
 
     /// Back-compat constructor used by existing call sites during migration.

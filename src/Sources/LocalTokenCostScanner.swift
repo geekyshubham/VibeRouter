@@ -245,6 +245,13 @@ enum LocalTokenCostScanner {
         return results
     }
 
+    /// Everything the app shows about local usage, from one pass over the logs.
+    static func sweep(now: Date = Date(), historyDays: Int = 30) -> (costs: [ProviderCostSnapshot], daily: [ProviderDailyScan]) {
+        (allProviderSnapshots(now: now, historyDays: historyDays), allProviderDailyScans(now: now, historyDays: historyDays))
+    }
+
+    static func hasActivity(since: Date) -> Bool { true }
+
     /// Kiro-proxied requests that Claude Code logged with a `kiro/` model prefix, as ledger entries.
     static func kiroProxyEntriesFromClaudeLogs(since: Date) -> [KiroProxyUsageLedger.Entry] {
         kiroProxyEntries(inClaudeDirectories: roots(for: .claude).directories, since: since)

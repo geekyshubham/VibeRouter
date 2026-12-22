@@ -88,6 +88,10 @@ enum CursorQuotaParser {
             windows.append(window)
         }
 
+        // The plan is there but none of its figures are: say so instead of "no data for this plan".
+        if windows.isEmpty, let plan = plan ?? overall ?? pooled, !plan.isEmpty {
+            windows.append(.unreadable(label: "Total Usage"))
+        }
         return windows
     }
 

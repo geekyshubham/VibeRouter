@@ -35,16 +35,18 @@ enum RateLimitResetService {
         // Always refresh first so direct-auth calls use a live access token.
         _ = await TokenRefreshService.refreshAccountFile(account.filePath)
 
+        let result: ResetResult
         switch account.type {
-        case .codex:
-            return await redeemCodex(account: account)
-        case .grok:
-            return await redeemGrok(account: account)
-        case .claude:
-            return await redeemClaude(account: account)
-        default:
-            return .failure(message: "\(account.type.displayName) does not support rate-limit resets")
+        case .codex: result = await redeemCodex(account: account)
+        case .grok: result = await redeemGrok(account: account)
+        case .claude: result = await redeemClaude(account: account)
+        default: return .failure(message: "\(account.type.displayName) does not support rate-limit resets")
         }
+        if case .success = result {
+            await HourlyUsageDetails.shared.removeAll()
+            await UsagePoller.shared.expire(accountID: account.id)
+        }
+        return result
     }
 
     // MARK: - ChatGPT / Codex
@@ -160,7 +162,7 @@ enum RateLimitResetService {
         applyGrokHeaders(to: &request, accessToken: accessToken)
 
         do {
-            let (data, response) = try await AppHTTP.session.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure("Invalid response")
             }
@@ -274,7 +276,7 @@ enum RateLimitResetService {
         request.setValue("connect-es/2.1.1", forHTTPHeaderField: "x-user-agent")
         request.setValue("https://grok.com", forHTTPHeaderField: "Origin")
         request.setValue("https://grok.com/?_s=usage", forHTTPHeaderField: "Referer")
-        request.setValue("CodexBar", forHTTPHeaderField: "User-Agent")
+        request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
     }
 
     /// grpc-web frame: 1 flag byte (0 = data) + 4 big-endian length bytes + payload.
@@ -729,7 +731,7 @@ enum RateLimitResetService {
         request.timeoutInterval = 12
         applyClaudeResetHeaders(to: &request, accessToken: accessToken, jsonBody: false)
         do {
-            let (data, response) = try await AppHTTP.session.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
