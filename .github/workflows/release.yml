@@ -139,16 +139,18 @@ jobs:
           name: unsigned-${{ matrix.arch }}
           # Outside the checkout, so it cannot replace the scripts that run next to the certificate.
           path: ${{ runner.temp }}/unsigned
-      - name: Unpack the app and fetch Sparkle's signing tool
+      - name: Fetch Sparkle's signing tool
         run: |
-          ./scripts/unpack-built-app.sh "$RUNNER_TEMP/unsigned/unsigned.zip"
           # Package.resolved pins Sparkle, and Sparkle's manifest pins this tool. Nothing is compiled.
           swift package --package-path src resolve
-
-      - name: The checkout is unchanged
+      - name: Unpack the app
         run: |
-          changes="$(git status --porcelain --untracked-files=all)"
-          [ -z "$changes" ] || { echo "::error::Files changed before signing:"; echo "$changes"; exit 1; }
+          # Every file here, ignored ones and the signing tool included, must be the same afterwards.
+          # The folder itself is left out, because adding the app changes its date.
+          contents() { find . -mindepth 1 -maxdepth 1 ! -name VibeRouter.app -print0 | sort -z | xargs -0 tar -cf - | shasum -a 256; }
+          before="$(contents)"
+          python3 -I scripts/unpack-built-app.py "$RUNNER_TEMP/unsigned/unsigned.zip" .
+          [ "$(contents)" = "$before" ] || { echo "::error::Unpacking the app changed other files."; exit 1; }
 
       - name: Import the signing certificate
         env:
