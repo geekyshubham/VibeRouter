@@ -1,74 +1,27 @@
 import SwiftUI
 
-/// Canonical display names for usage provider IDs, shared by every usage surface so
-/// "kiro" never renders as "Kiro CLI" in one place and "Kiro" in another.
-enum UsageProviderNaming {
-    static func displayName(forProviderID providerID: String) -> String {
-        switch providerID.lowercased() {
-        case "codex": return "Codex"
-        case "claude": return "Claude"
-        case "gemini": return "Gemini"
-        case "antigravity": return "Antigravity"
-        case "copilot": return "Copilot"
-        case "kiro": return "Kiro CLI"
-        case "grok": return "Grok CLI"
-        case "opencode", "opencode-go": return "OpenCode"
-        case "zai", "z.ai": return "Z.AI"
-        case "kimi": return "Kimi"
-        case "qwen": return "Qwen"
-        case "cursor": return "Cursor"
-        case "codebuddy": return "CodeBuddy"
-        case "gitlab": return "GitLab"
-        case "kilo": return "Kilo"
-        default: return providerID.capitalized
-        }
-    }
-
-    /// Provider tint, resolved through `ServiceType` when the ID maps to one.
-    static func tint(forProviderID providerID: String) -> Color {
-        let id = providerID.lowercased()
-        if id == "opencode" || id == "opencode-go" {
-            return Color(red: 0.95, green: 0.55, blue: 0.20)
-        }
-        guard let type = ServiceType.allCases.first(where: { $0.usageProviderID == id }) else {
-            return MenuBarDesign.accent
-        }
-        return MenuBarDesign.providerTint(for: type)
-    }
-}
-
-/// "What did I use on this date" — a date picker plus that day's totals, the provider
-/// used most, and the per-model breakdown.
+/// "What did I use on this date": that day's totals and models, and a CSV of any range.
 ///
 /// Reads only the persisted day store via `UsageStore`, so switching dates is a
 /// dictionary lookup rather than a filesystem scan.
 struct UsageByDateView: View {
     @ObservedObject var usageStore: UsageStore
+    @ObservedObject private var settings = AppSettings.shared
     /// Compact trims the model list for the narrow menu bar panel.
     var compact: Bool = false
 
+    @State private var notice: InlineNotice?
+
     private var summary: DailyUsageSummary { usageStore.dailySummary }
 
-    /// Clamp selection to [earliest recorded day ... today]. Days before the store's
-    /// earliest entry hold no data by definition, so offering them invites confusion.
+    /// Days before the first recorded one hold no data by definition, so they are not offered.
     private var dateRange: ClosedRange<Date> {
         let today = Calendar.current.startOfDay(for: Date())
-        guard let earliest = usageStore.earliestDayWithUsage?.date(),
-              earliest < today
-        else {
-            // No history yet (or only today): a single-day range keeps the picker valid.
-            return today...today
-        }
+        guard let earliest = usageStore.earliestDayWithUsage?.date(), earliest < today else { return today...today }
         return earliest...today
     }
 
-    private var selectedDate: Date {
-        usageStore.selectedDay.date() ?? Calendar.current.startOfDay(for: Date())
-    }
-
-    private var isToday: Bool {
-        usageStore.selectedDay == UsageDayKey(date: Date())
-    }
+    private var today: UsageDayKey { UsageDayKey(date: Date()) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.lg) {
@@ -77,34 +30,24 @@ struct UsageByDateView: View {
                 emptyState
             } else {
                 totals
-                if let top = summary.topProvider {
-                    topProviderRow(top)
-                }
                 modelBreakdown
-                if summary.hasApproximateData {
-                    fidelityNote
-                }
+                caveats
             }
+            if let notice { InlineNoticeView(notice: notice) { self.notice = nil } }
         }
         .padding(DS.Space.lg)
-        .cardSurface(tint: MenuBarDesign.accent)
+        .cardSurface(tint: Palette.accent)
     }
-
-    // MARK: - Picker
 
     private var picker: some View {
         HStack(spacing: DS.Space.md) {
-            Image(systemName: "calendar")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text("Usage on")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-
+            Text("Used on")
+                .font(DS.Font.title)
+                .foregroundStyle(Palette.text)
             DatePicker(
-                "Usage on",
+                "Day",
                 selection: Binding(
-                    get: { selectedDate },
+                    get: { usageStore.selectedDay.date() ?? Calendar.current.startOfDay(for: Date()) },
                     set: { usageStore.selectDay(date: $0) }
                 ),
                 in: dateRange,
@@ -113,184 +56,121 @@ struct UsageByDateView: View {
             .labelsHidden()
             .datePickerStyle(.compact)
             .fixedSize()
-
-            Spacer(minLength: 0)
-
-            if !isToday {
-                Button("Today") {
-                    usageStore.selectDay(date: Date())
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(MenuBarDesign.accent)
-                .help("Jump back to today")
+            if usageStore.selectedDay != today {
+                Button("Today") { usageStore.selectDay(date: Date()) }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.labelStrong)
+                    .foregroundStyle(Palette.accent)
             }
+            Spacer(minLength: 0)
+            exportMenu
         }
     }
 
-    // MARK: - Totals
+    private var exportMenu: some View {
+        Menu("Export") {
+            Button("This day as CSV…") { notice = UsageCSV.save(from: usageStore.selectedDay, to: usageStore.selectedDay) }
+            if let earliest = usageStore.earliestDayWithUsage {
+                Button("Last 30 days as CSV…") {
+                    let start = Calendar.current.date(byAdding: .day, value: -29, to: Date()).map { UsageDayKey(date: $0) } ?? earliest
+                    notice = UsageCSV.save(from: max(start, earliest), to: today)
+                }
+                Button("Everything since \(DateText.day(earliest)) as CSV…") { notice = UsageCSV.save(from: earliest, to: today) }
+            }
+        }
+        .font(DS.Font.label)
+        .controlSize(.small)
+        .fixedSize()
+        .accessibilityLabel("Export usage by date")
+    }
 
     private var totals: some View {
-        HStack(spacing: DS.Space.lg) {
-            stat(
-                icon: "number",
-                label: "Tokens",
-                value: UsageNumberFormatter.tokens(summary.totalTokens, estimated: summary.totalEstimatedTokens),
-                tint: .primary
-            )
-            Divider().frame(height: 28)
-            stat(
-                icon: "dollarsign.circle",
-                label: "Est. API $",
-                value: UsageNumberFormatter.usd(summary.totalCostUSD),
-                tint: MenuBarDesign.accent
-            )
-            Divider().frame(height: 28)
-            stat(
-                icon: "arrow.triangle.2.circlepath",
-                label: "Requests",
-                value: UsageNumberFormatter.tokens(summary.totalRequests),
-                tint: .primary
-            )
+        HStack(alignment: .top, spacing: DS.Space.lg) {
+            stat("Tokens", UsageNumberFormatter.tokens(summary.totalTokens, estimated: summary.totalEstimatedTokens))
+            if settings.showCostEstimates {
+                stat("At API prices", UsageNumberFormatter.usd(summary.totalCostUSD))
+            }
+            stat("Requests", UsageNumberFormatter.tokens(summary.totalRequests))
         }
     }
 
-    private func stat(icon: String, label: String, value: String, tint: Color) -> some View {
+    private func stat(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text(label)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
+            Text(label)
+                .font(DS.Font.label)
+                .foregroundStyle(Palette.textSecondary)
             Text(value)
-                .font(.system(.body, design: .rounded).weight(.bold))
-                .foregroundStyle(tint)
-                .monospacedDigit()
+                .font(DS.Font.size(15, .medium).monospacedDigit())
+                .foregroundStyle(Palette.text)
                 .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
-
-    // MARK: - Top provider
-
-    private func topProviderRow(_ top: DailyProviderUsage) -> some View {
-        HStack(spacing: DS.Space.md) {
-            Circle()
-                .fill(UsageProviderNaming.tint(forProviderID: top.providerID))
-                .frame(width: 7, height: 7)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Most used")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Text(UsageProviderNaming.displayName(forProviderID: top.providerID))
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 0)
-
-            VStack(alignment: .trailing, spacing: 1) {
-                // Share is cost-based; nil when the day carries no cost signal, in which
-                // case volume alone is the honest headline.
-                if let share = summary.topProviderCostShare {
-                    Text("\(Int((share * 100).rounded()))% of spend")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(MenuBarDesign.accent)
-                        .monospacedDigit()
-                }
-                Text(UsageNumberFormatter.volume(top.totalVolume, unit: top.volumeUnit))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-        }
-    }
-
-    // MARK: - Models
 
     private var modelBreakdown: some View {
         let rows = summary.modelsByCost
-        let shown = compact ? Array(rows.prefix(5)) : Array(rows.prefix(12))
-
+        let shown = rows.prefix(compact ? 5 : 12)
         return VStack(alignment: .leading, spacing: DS.Space.sm) {
-            Text("Models used")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-
             ForEach(Array(shown.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: DS.Space.sm) {
                     Circle()
                         .fill(UsageProviderNaming.tint(forProviderID: row.providerID))
-                        .frame(width: 5, height: 5)
+                        .frame(width: 6, height: 6)
+                        .accessibilityLabel(UsageProviderNaming.displayName(forProviderID: row.providerID))
                     Text(row.usage.model)
-                        .font(.system(size: 11))
+                        .font(DS.Font.row)
+                        .foregroundStyle(Palette.text)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help("\(row.usage.model), \(UsageProviderNaming.displayName(forProviderID: row.providerID))")
                     Spacer(minLength: DS.Space.sm)
                     Text(UsageNumberFormatter.volume(row.usage.totalVolume, unit: row.usage.volumeUnit))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    if row.usage.estimatedCostUSD > 0 {
-                        Text(UsageNumberFormatter.usd(row.usage.estimatedCostUSD))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(MenuBarDesign.accent)
-                            .monospacedDigit()
+                        .font(DS.Font.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                    if settings.showCostEstimates {
+                        Text(row.usage.estimatedCostUSD > 0 ? UsageNumberFormatter.usd(row.usage.estimatedCostUSD) : "–")
+                            .font(DS.Font.meta)
+                            .foregroundStyle(Palette.text)
+                            .frame(minWidth: 52 * DS.Font.scale, alignment: .trailing)
                     }
                 }
+                .accessibilityElement(children: .combine)
             }
-
             if rows.count > shown.count {
-                Text("+\(rows.count - shown.count) more")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                Text("and \(rows.count - shown.count) more in the export")
+                    .font(DS.Font.label)
+                    .foregroundStyle(Palette.textSecondary)
             }
         }
     }
 
-    // MARK: - Caveats & empty state
-
-    /// Grok pins a whole session to its last-activity day and Copilot keeps no per-model
-    /// split, so those days are labelled rather than presented as exact.
-    private var fidelityNote: some View {
-        let notes = summary.providers
-            .filter { !$0.models.isEmpty && $0.fidelity.isApproximate }
-            .compactMap { provider -> String? in
-                guard let caveat = provider.fidelity.caveat else { return nil }
-                return "\(UsageProviderNaming.displayName(forProviderID: provider.providerID)): \(caveat)"
-            }
-
-        return VStack(alignment: .leading, spacing: 2) {
-            ForEach(notes, id: \.self) { note in
-                HStack(spacing: 4) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 8))
-                    Text(note)
-                        .font(.system(size: 9))
-                }
-                .foregroundStyle(.tertiary)
-            }
+    /// Some tools do not record usage per day, so those numbers say so.
+    @ViewBuilder
+    private var caveats: some View {
+        let notes = summary.providers.filter { !$0.models.isEmpty }.compactMap { provider in
+            provider.fidelity.caveat.map { "\(UsageProviderNaming.displayName(forProviderID: provider.providerID)): \($0)" }
+        }
+        ForEach(notes, id: \.self) {
+            Text($0)
+                .font(DS.Font.label)
+                .foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            Text("No usage recorded for this day")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            // Be explicit that history starts when tracking starts — an empty older date
-            // is expected, not a bug.
-            Text(
-                usageStore.earliestDayWithUsage == nil
-                    ? "History builds as VibeRouter scans your CLI sessions."
-                    : "Recorded history starts \(usageStore.earliestDayWithUsage?.value ?? "—")."
-            )
-            .font(.system(size: 9))
-            .foregroundStyle(.tertiary)
+            Text(usageStore.selectedDay == today ? "Nothing used yet today" : "Nothing used on this day")
+                .font(DS.Font.row)
+                .foregroundStyle(Palette.text)
+            Text(usageStore.earliestDayWithUsage.map { "Records start on \(DateText.day($0))." }
+                 ?? "Use Claude Code, Codex or another tool on this Mac, and its usage appears here.")
+                .font(DS.Font.label)
+                .foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
