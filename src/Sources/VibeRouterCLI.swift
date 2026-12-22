@@ -161,13 +161,13 @@ enum VibeRouterCLI {
             ]
         }
         let data: [String: Any] = [
-            "proxy": ["running": running, "url": "http://127.0.0.1:8317", "management_url": ManagementCredentials.managementHTMLURL.absoluteString],
+            "proxy": ["running": running, "url": proxyURL, "management_url": ManagementCredentials.managementHTMLURL.absoluteString],
             "accounts": ["total": accounts.count, "enabled": enabled.count, "providers": Set(accounts.map { $0.type.rawValue }).count],
             "active_native_sessions": current,
         ]
         var lines = [
             title("VibeRouter", options),
-            "Proxy       \(running ? green("● running", options) : red("○ stopped", options))  http://127.0.0.1:8317",
+            "Proxy       \(running ? green("● running", options) : red("○ stopped", options))  \(proxyURL)",
             "Accounts    \(enabled.count) enabled / \(accounts.count) total across \(Set(accounts.map { $0.type }).count) providers",
         ]
         if !current.isEmpty {
@@ -529,22 +529,22 @@ enum VibeRouterCLI {
         case "status":
             try rejectExtra(args)
             let running = await proxyIsReachable()
-            emit(["running": running, "url": "http://127.0.0.1:8317", "backend_url": ManagementCredentials.backendBaseURL], human: running ? "Proxy is running at http://127.0.0.1:8317" : "Proxy is stopped", options: options)
+            emit(["running": running, "url": proxyURL, "backend_url": ManagementCredentials.backendBaseURL], human: running ? "Proxy is running at \(proxyURL)" : "Proxy is stopped", options: options)
         case "start":
             try rejectExtra(args)
             if !menuBarAppIsRunning() { try await launchMenuBarApp() }
             DistributedNotificationCenter.default().postNotificationName(VibeRouterDistributedCommand.serverStart, object: nil, userInfo: nil, deliverImmediately: true)
             try await waitForProxy(wanted: true)
-            emit(["running": true, "url": "http://127.0.0.1:8317"], human: "Proxy started at http://127.0.0.1:8317", options: options)
+            emit(["running": true, "url": proxyURL], human: "Proxy started at \(proxyURL)", options: options)
         case "stop", "restart":
             try rejectExtra(args)
             guard menuBarAppIsRunning() else { throw Failure("app_not_running", "The VibeRouter menu-bar app is not running.") }
             let name = verb == "stop" ? VibeRouterDistributedCommand.serverStop : VibeRouterDistributedCommand.serverRestart
             DistributedNotificationCenter.default().postNotificationName(name, object: nil, userInfo: nil, deliverImmediately: true)
-            if verb == "stop" { try await waitForProxy(wanted: false) }
+            if verb == "stop" { try await waitForProxy(wanted: false, timeoutChecks: 60) }
             else {
                 try await waitForProxy(wanted: false, timeoutChecks: 50)
-                try await waitForProxy(wanted: true, timeoutChecks: 70)
+                try await waitForProxy(wanted: true)
             }
             emit(["running": verb == "restart"], human: "Proxy \(verb == "stop" ? "stopped" : "restarted")", options: options)
         case "logs":
@@ -558,7 +558,7 @@ enum VibeRouterCLI {
             } while follow
         case "open":
             try rejectExtra(args)
-            NSWorkspace.shared.open(ManagementCredentials.managementHTMLURL)
+            NSWorkspace.shared.open(await ConsoleOpener.signedInURL())
             emit(["opened": ManagementCredentials.managementHTMLURL.absoluteString], human: "Opened the management console", options: options)
         default:
             throw Failure("unknown_subcommand", "Unknown server command: \(verb)", hint: "Use status, start, stop, restart, logs, or open.", exitCode: 2)
@@ -778,7 +778,8 @@ enum VibeRouterCLI {
             try rejectExtra(args)
             try applySetting(key, rawValue: value)
             DistributedNotificationCenter.default().postNotificationName(VibeRouterDistributedCommand.settingsChanged, object: nil, userInfo: nil, deliverImmediately: true)
-            emit(["setting": key, "value": settingsValues()[key] ?? value], human: "Set \(key) to \(display(settingsValues()[key] ?? value))", options: options)
+            emit(["setting": key, "value": settingsValues()[key] ?? value], human: "Set \(key) to \(display(settingsValues()[key] ?? value))"
+                + (key == "client-port" ? "\nRun `viberouter server restart`, then connect your tools again in VibeRouter's settings." : ""), options: options)
         default:
             throw Failure("unknown_subcommand", "Unknown settings command: \(verb)", hint: "Use list, get, or set.", exitCode: 2)
         }
@@ -805,21 +806,18 @@ enum VibeRouterCLI {
 
     @MainActor
     private static func doctor(options: GlobalOptions) async throws {
-        let (_, accounts) = await loadAccounts()
-        let appRunning = menuBarAppIsRunning()
-        let proxyRunning = await proxyIsReachable()
-        let authDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cli-proxy-api")
-        let checks: [[String: Any]] = [
-            ["name": "menu_bar_app", "ok": appRunning, "detail": appRunning ? "running" : "not running"],
-            ["name": "proxy", "ok": proxyRunning, "detail": proxyRunning ? "127.0.0.1:8317 reachable" : "not reachable"],
-            ["name": "auth_directory", "ok": FileManager.default.fileExists(atPath: authDir.path), "detail": authDir.path],
-            ["name": "accounts", "ok": !accounts.isEmpty, "detail": "\(accounts.count) discovered"],
-        ]
-        let healthy = checks.allSatisfy { $0["ok"] as? Bool == true }
-        let human = checks.map { row in
-            "\((row["ok"] as! Bool) ? green("✓", options) : red("✗", options)) \(pad(row["name"] as! String, 20)) \(row["detail"] as! String)"
+        var context = HealthCheck.Context()
+        context.appIsRunning = menuBarAppIsRunning()
+        let checks = await HealthCheck.run(context)
+        let healthy = checks.allSatisfy(\.isOK)
+        let human = checks.map { check in
+            "\(check.isOK ? green("✓", options) : red("✗", options)) \(pad(check.name, 26)) \(check.detail)"
         }.joined(separator: "\n")
-        emit(["healthy": healthy, "checks": checks], human: human, options: options)
+        emit([
+            "healthy": healthy,
+            "system": HealthCheck.systemDescription,
+            "checks": checks.map { ["name": $0.name, "ok": $0.isOK, "detail": $0.detail] as [String: Any] },
+        ], human: HealthCheck.systemDescription + "\n\n" + human, options: options)
         // `healthy` is explicit in both output formats. Doctor remains inspectable in
         // pipelines even on a partially configured first run.
     }
@@ -838,7 +836,7 @@ enum VibeRouterCLI {
             "show-analytics-tab": s.showAnalyticsTab,
             "auto-update-pricing": s.autoUpdatePricing,
             "menu-bar-usage-badge": s.menuBarUsageBadge,
-            "require-management-password": s.requireManagementPassword,
+            "client-port": ProxyPorts.client,
             "restart-app-on-switch": s.restartAppOnSwitch,
             "confirm-before-switch": s.confirmBeforeSwitch,
             "auto-wake-enabled": s.autoWakeEnabled,
@@ -874,7 +872,11 @@ enum VibeRouterCLI {
         case "show-analytics-tab": s.showAnalyticsTab = try bool()
         case "auto-update-pricing": s.autoUpdatePricing = try bool()
         case "menu-bar-usage-badge": s.menuBarUsageBadge = try bool()
-        case "require-management-password": s.requireManagementPassword = try bool()
+        case "client-port":
+            guard let port = Int(rawValue), ProxyPorts.isValidClient(port) else {
+                throw Failure("invalid_value", "client-port expects a port from 1024 to 65535, except \(ProxyPorts.backend).", exitCode: 2)
+            }
+            UserDefaults.standard.set(port, forKey: ProxyPorts.clientKey)
         case "restart-app-on-switch": s.restartAppOnSwitch = try bool()
         case "confirm-before-switch": s.confirmBeforeSwitch = try bool()
         case "auto-wake-enabled": s.autoWakeEnabled = try bool()
@@ -912,15 +914,17 @@ enum VibeRouterCLI {
         }
     }
 
+    private static var proxyURL: String { "http://127.0.0.1:\(ProxyPorts.client)" }
+
     private static func proxyIsReachable() async -> Bool {
-        guard let url = URL(string: "http://127.0.0.1:8317/v1/models") else { return false }
+        guard let url = URL(string: "\(proxyURL)/v1/models") else { return false }
         var request = URLRequest(url: url)
         // The first catalog request can refresh Kiro CLI's model list (12s).
         request.timeoutInterval = 15
-        request.setValue("Bearer viberouter-cli", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(LocalAPIKey.current)", forHTTPHeaderField: "Authorization")
         do {
             let (_, response) = try await AppHTTP.session.data(for: request)
-            return (response as? HTTPURLResponse).map { (200..<500).contains($0.statusCode) } ?? false
+            return (response as? HTTPURLResponse)?.statusCode == 200
         } catch { return false }
     }
 
@@ -943,7 +947,7 @@ enum VibeRouterCLI {
             let value: Any = data.isEmpty ? [:] : ((try? JSONSerialization.jsonObject(with: data)) ?? ["text": String(data: data, encoding: .utf8) ?? ""])
             guard (200..<300).contains(http.statusCode) else {
                 let detail = (value as? [String: Any])?["error"] as? String
-                throw Failure("api_error", detail ?? "Management API returned HTTP \(http.statusCode).", hint: http.statusCode == 401 ? "Check the management key and password setting." : nil)
+                throw Failure("api_error", detail ?? "Management API returned HTTP \(http.statusCode).", hint: http.statusCode == 401 ? "Restart VibeRouter, then try again." : nil)
             }
             return value
         } catch let failure as Failure { throw failure }
@@ -1065,7 +1069,8 @@ enum VibeRouterCLI {
         )
     }
 
-    private static func waitForProxy(wanted: Bool, timeoutChecks: Int = 40) async throws {
+    /// Waits a little longer than the app gives its server to start.
+    private static func waitForProxy(wanted: Bool, timeoutChecks: Int = 220) async throws {
         if await proxyIsReachable() == wanted { return }
         for _ in 0..<timeoutChecks {
             try await Task.sleep(nanoseconds: 150_000_000)
