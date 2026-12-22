@@ -137,11 +137,18 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-${{ matrix.arch }}
+          # Outside the checkout, so it cannot replace the scripts that run next to the certificate.
+          path: ${{ runner.temp }}/unsigned
       - name: Unpack the app and fetch Sparkle's signing tool
         run: |
-          ditto -x -k unsigned.zip .
+          ./scripts/unpack-built-app.sh "$RUNNER_TEMP/unsigned/unsigned.zip"
           # Package.resolved pins Sparkle, and Sparkle's manifest pins this tool. Nothing is compiled.
           swift package --package-path src resolve
+
+      - name: The checkout is unchanged
+        run: |
+          changes="$(git status --porcelain --untracked-files=all)"
+          [ -z "$changes" ] || { echo "::error::Files changed before signing:"; echo "$changes"; exit 1; }
 
       - name: Import the signing certificate
         env:
