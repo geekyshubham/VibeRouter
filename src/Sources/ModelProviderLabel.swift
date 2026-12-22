@@ -58,6 +58,12 @@ enum ModelProviderLabel {
         return entry
     }
 
+    /// The label for places that already say VibeRouter themselves.
+    static func shortName(for entry: [String: Any]) -> String {
+        let label = tag(entry)["display_name"] as? String ?? entry["id"] as? String ?? ""
+        return label.hasPrefix("[VibeRouter] ") ? String(label.dropFirst("[VibeRouter] ".count)) : label
+    }
+
     static func pickerOption(for entry: [String: Any]) -> [String: Any]? {
         guard let id = entry["id"] as? String, !id.isEmpty else { return nil }
         guard entry["type"] as? String != "openai-image",
