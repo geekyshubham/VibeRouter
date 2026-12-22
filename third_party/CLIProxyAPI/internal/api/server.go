@@ -362,6 +362,7 @@ func (s *Server) homeHeartbeatMiddleware() gin.HandlerFunc {
 // It defines the endpoints and associates them with their respective handlers.
 func (s *Server) setupRoutes() {
 	healthzHandler := func(c *gin.Context) {
+		c.Header(managementHandlers.InstanceHeader, managementHandlers.InstanceID)
 		if c.Request.Method == http.MethodHead {
 			c.Status(http.StatusOK)
 			return
@@ -554,17 +555,19 @@ func (s *Server) registerManagementRoutes() {
 
 	log.Info("management routes registered after secret key configuration")
 
-	// Auth-mode discovery sits deliberately OUTSIDE s.mgmt.Middleware(): the console
-	// must learn whether a key is required before it can ask for one, and probing an
-	// authenticated route with an empty key would count as a failed attempt and
-	// self-ban the caller after five page loads. See handlers/management/auth_mode.go.
-	probe := s.engine.Group("/v0/management")
-	probe.Use(s.managementAvailabilityMiddleware())
-	probe.GET("/auth-mode", s.mgmt.GetAuthMode)
+	// A page that is signing in has no key or session to show yet, so these two sit outside
+	// s.mgmt.Middleware(). PostSession checks its ticket itself.
+	signIn := s.engine.Group("/v0/management")
+	signIn.Use(s.managementAvailabilityMiddleware())
+	signIn.GET("/auth-mode", s.mgmt.GetAuthMode)
+	signIn.POST("/session", s.mgmt.PostSession)
 
 	mgmt := s.engine.Group("/v0/management")
 	mgmt.Use(s.managementAvailabilityMiddleware(), s.mgmt.Middleware())
 	{
+		mgmt.POST("/login-ticket", s.mgmt.PostLoginTicket)
+		mgmt.GET("/client-info", s.mgmt.GetClientInfo)
+
 		mgmt.GET("/config", s.mgmt.GetConfig)
 		mgmt.GET("/config.yaml", s.mgmt.GetConfigYAML)
 		mgmt.PUT("/config.yaml", s.mgmt.PutConfigYAML)

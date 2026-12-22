@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	managementHandlers "github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
 	log "github.com/sirupsen/logrus"
 )
@@ -87,7 +88,7 @@ func (s *Server) handleRedisConnection(conn net.Conn, reader *bufio.Reader) {
 		if cmd != "AUTH" && !authed {
 			if s.mgmt != nil {
 				_, statusCode, errMsg := s.mgmt.AuthenticateManagementKey(clientIP, localClient, "")
-				if statusCode == http.StatusForbidden && strings.HasPrefix(errMsg, "IP banned due to too many failed attempts") {
+				if statusCode == http.StatusForbidden && managementHandlers.IsLockedMessage(errMsg) {
 					_ = writeRedisError(writer, "ERR "+errMsg)
 				} else {
 					_ = writeRedisError(writer, "NOAUTH Authentication required.")
@@ -107,7 +108,7 @@ func (s *Server) handleRedisConnection(conn net.Conn, reader *bufio.Reader) {
 			if !ok {
 				if s.mgmt != nil {
 					_, statusCode, errMsg := s.mgmt.AuthenticateManagementKey(clientIP, localClient, "")
-					if statusCode == http.StatusForbidden && strings.HasPrefix(errMsg, "IP banned due to too many failed attempts") {
+					if statusCode == http.StatusForbidden && managementHandlers.IsLockedMessage(errMsg) {
 						_ = writeRedisError(writer, "ERR "+errMsg)
 						if !flush() {
 							return

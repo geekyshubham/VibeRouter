@@ -11,9 +11,7 @@ import (
 // The engine is built with gin.New() and never calls SetTrustedProxies, so gin runs its
 // defaults: every peer is a trusted proxy and ClientIP() returns the value of the
 // caller's own X-Forwarded-For / X-Real-IP header. Deriving "is this caller local" from
-// that header lets any remote caller claim to be 127.0.0.1 — which, with auth disabled,
-// would hand an unauthenticated attacker the management API and therefore plaintext
-// provider API keys and linked OAuth accounts.
+// that header lets any remote caller claim to be 127.0.0.1.
 //
 // The TCP peer address cannot be forged the same way (a spoofed source address does not
 // complete a TCP handshake), so loopback checks use RemoteAddr exclusively.
