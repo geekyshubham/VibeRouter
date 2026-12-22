@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -220,7 +221,31 @@ func TestChangingTheAmpAddressForgetsItsKeys(t *testing.T) {
 		t.Fatal("saving the same address lost the key")
 	}
 	call(t, h.PutAmpUpstreamURL, http.MethodPut, "", `{"value":"https://b.example.com"}`)
-	if amp := h.cfg.AmpCode; amp.UpstreamAPIKey != "" || len(amp.UpstreamAPIKeys) != 0 {
-		t.Fatalf("the keys would be sent to the new address: %+v", amp)
+	saved, err := config.LoadConfig(h.configFilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, amp := range map[string]config.AmpCode{"memory": h.cfg.AmpCode, "file": saved.AmpCode} {
+		if amp.UpstreamURL != "https://b.example.com" || amp.UpstreamAPIKey != "" || len(amp.UpstreamAPIKeys) != 0 {
+			t.Fatalf("%s: the keys would be sent to the new address: %+v", name, amp)
+		}
+	}
+}
+
+func TestRemovedSecretsLeaveTheConfigFile(t *testing.T) {
+	h := newKeyHandler(t, &config.Config{ClaudeKey: []config.ClaudeKey{
+		{APIKey: keyOne, BaseURL: "https://a.example.com", Headers: map[string]string{"X-Token": keyTwo, "X-Team": "blue"}},
+	}})
+	saved, _ := json.Marshal(h.claudeKeysWithAuthIndex())
+	call(t, h.PutClaudeKeys, http.MethodPut, "", string(saved))
+	if rec := call(t, h.PatchClaudeKey, http.MethodPatch, "", `{"index":0,"value":{"api-key":"`+keyOne+`","base-url":"https://b.example.com","headers":{"X-Team":"blue"}}}`); rec.Code != http.StatusOK {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	if data, _ := os.ReadFile(h.configFilePath); strings.Contains(string(data), keyTwo) {
+		t.Fatalf("the removed header is still in the file:\n%s", data)
+	}
+	call(t, h.DeleteClaudeKey, http.MethodDelete, "?index=0", "")
+	if data, _ := os.ReadFile(h.configFilePath); strings.Contains(string(data), keyOne) {
+		t.Fatalf("the removed key is still in the file:\n%s", data)
 	}
 }

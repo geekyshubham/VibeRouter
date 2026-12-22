@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/privatefile"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
@@ -1153,26 +1154,26 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	for _, key := range []string{"model-priority", "disabled-models", "model-failover"} {
 		syncNodeToGenerated(original.Content[0], generated.Content[0], key, "routing")
 	}
+	// Likewise, keys removed from Amp must not stay on disk and be loaded again.
+	syncNodeToGenerated(original.Content[0], generated.Content[0], "upstream-api-keys", "ampcode")
 
 	// Write back.
-	f, err := os.Create(configFile)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
+	return writeConfigNode(configFile, &original)
+}
+
+// writeConfigNode replaces the config file in one step, so a crash or a full disk leaves the
+// old settings in place. The file holds keys, so only this user can read it.
+func writeConfigNode(configFile string, node *yaml.Node) error {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err = enc.Encode(&original); err != nil {
-		_ = enc.Close()
+	if err := enc.Encode(node); err != nil {
 		return err
 	}
-	if err = enc.Close(); err != nil {
+	if err := enc.Close(); err != nil {
 		return err
 	}
-	data = NormalizeCommentIndentation(buf.Bytes())
-	_, err = f.Write(data)
-	return err
+	return privatefile.Write(configFile, NormalizeCommentIndentation(buf.Bytes()))
 }
 
 // SaveConfigPreserveCommentsUpdateNestedScalar updates a nested scalar key path like ["a","b"]
@@ -1207,24 +1208,7 @@ func SaveConfigPreserveCommentsUpdateNestedScalar(configFile string, path []stri
 			node = next
 		}
 	}
-	f, err := os.Create(configFile)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err = enc.Encode(&root); err != nil {
-		_ = enc.Close()
-		return err
-	}
-	if err = enc.Close(); err != nil {
-		return err
-	}
-	data = NormalizeCommentIndentation(buf.Bytes())
-	_, err = f.Write(data)
-	return err
+	return writeConfigNode(configFile, &root)
 }
 
 // NormalizeCommentIndentation removes indentation from standalone YAML comment lines to keep them left aligned.
@@ -1816,7 +1800,7 @@ func pruneMissingMapKeys(dstMap, srcMap *yaml.Node) {
 	if dstMap == nil || srcMap == nil || dstMap.Kind != yaml.MappingNode || srcMap.Kind != yaml.MappingNode {
 		return
 	}
-	keep := make(map[string]struct{}, len(srcMap.Content)/2)
+	keep := make(map[string]*yaml.Node, len(srcMap.Content)/2)
 	for i := 0; i+1 < len(srcMap.Content); i += 2 {
 		keyNode := srcMap.Content[i]
 		if keyNode == nil {
@@ -1826,7 +1810,7 @@ func pruneMissingMapKeys(dstMap, srcMap *yaml.Node) {
 		if key == "" {
 			continue
 		}
-		keep[key] = struct{}{}
+		keep[key] = srcMap.Content[i+1]
 	}
 	for i := 0; i+1 < len(dstMap.Content); {
 		keyNode := dstMap.Content[i]
@@ -1835,10 +1819,12 @@ func pruneMissingMapKeys(dstMap, srcMap *yaml.Node) {
 			continue
 		}
 		key := strings.TrimSpace(keyNode.Value)
-		if _, ok := keep[key]; !ok {
+		value, ok := keep[key]
+		if !ok {
 			dstMap.Content = append(dstMap.Content[:i], dstMap.Content[i+2:]...)
 			continue
 		}
+		pruneMissingMapKeys(dstMap.Content[i+1], value) // such as one removed header
 		i += 2
 	}
 }

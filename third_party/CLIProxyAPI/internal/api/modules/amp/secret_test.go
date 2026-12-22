@@ -3,6 +3,8 @@ package amp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -15,7 +17,7 @@ import (
 )
 
 func TestMultiSourceSecret_PrecedenceOrder(t *testing.T) {
-	ctx := context.Background()
+	ctx := withAmpUpstream(context.Background())
 
 	cases := []struct {
 		name      string
@@ -60,7 +62,7 @@ func TestMultiSourceSecret_PrecedenceOrder(t *testing.T) {
 }
 
 func TestMultiSourceSecret_CacheBehavior(t *testing.T) {
-	ctx := context.Background()
+	ctx := withAmpUpstream(context.Background())
 	tmpDir := t.TempDir()
 	p := filepath.Join(tmpDir, "secrets.json")
 
@@ -108,7 +110,7 @@ func TestMultiSourceSecret_CacheBehavior(t *testing.T) {
 }
 
 func TestMultiSourceSecret_FileHandling(t *testing.T) {
-	ctx := context.Background()
+	ctx := withAmpUpstream(context.Background())
 
 	t.Run("missing_file_no_error", func(t *testing.T) {
 		s := NewMultiSourceSecretWithPath("", "/nonexistent/path/secrets.json", 100*time.Millisecond)
@@ -175,7 +177,7 @@ func TestMultiSourceSecret_Concurrency(t *testing.T) {
 	}
 
 	s := NewMultiSourceSecretWithPath("", p, 5*time.Second)
-	ctx := context.Background()
+	ctx := withAmpUpstream(context.Background())
 
 	// Spawn many goroutines calling Get concurrently
 	const goroutines = 50
@@ -211,7 +213,7 @@ func TestMultiSourceSecret_Concurrency(t *testing.T) {
 }
 
 func TestStaticSecretSource(t *testing.T) {
-	ctx := context.Background()
+	ctx := withAmpUpstream(context.Background())
 
 	t.Run("returns_provided_key", func(t *testing.T) {
 		s := NewStaticSecretSource("test-key-123")
@@ -253,7 +255,7 @@ func TestMultiSourceSecret_CacheEmptyResult(t *testing.T) {
 	p := filepath.Join(tmpDir, "nonexistent.json")
 
 	s := NewMultiSourceSecretWithPath("", p, 100*time.Millisecond)
-	ctx := context.Background()
+	ctx := withAmpUpstream(context.Background())
 
 	// First call - file doesn't exist, should cache empty result
 	got1, err := s.Get(ctx)
@@ -293,7 +295,7 @@ func TestMappedSecretSource_UsesMappingFromContext(t *testing.T) {
 		},
 	})
 
-	ctx := context.WithValue(context.Background(), clientAPIKeyContextKey{}, "k1")
+	ctx := context.WithValue(withAmpUpstream(context.Background()), clientAPIKeyContextKey{}, "k1")
 	got, err := s.Get(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -302,7 +304,7 @@ func TestMappedSecretSource_UsesMappingFromContext(t *testing.T) {
 		t.Fatalf("want u1, got %q", got)
 	}
 
-	ctx = context.WithValue(context.Background(), clientAPIKeyContextKey{}, "k2")
+	ctx = context.WithValue(withAmpUpstream(context.Background()), clientAPIKeyContextKey{}, "k2")
 	got, err = s.Get(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -326,7 +328,7 @@ func TestMappedSecretSource_DuplicateClientKey_FirstWins(t *testing.T) {
 		},
 	})
 
-	ctx := context.WithValue(context.Background(), clientAPIKeyContextKey{}, "k1")
+	ctx := context.WithValue(withAmpUpstream(context.Background()), clientAPIKeyContextKey{}, "k1")
 	got, err := s.Get(ctx)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -362,5 +364,25 @@ func TestMappedSecretSource_DuplicateClientKey_LogsWarning(t *testing.T) {
 	}
 	if !foundWarning {
 		t.Fatal("expected warning log for duplicate client key, but none was found")
+	}
+}
+
+func TestSharedAmpKeysGoOnlyToAmp(t *testing.T) {
+	t.Setenv("AMP_API_KEY", "env-key")
+	for address, want := range map[string]string{
+		"https://ampcode.com":               "env-key",
+		"http://ampcode.com":                "",
+		"https://ampcode.com.example.com":   "",
+		"https://user@upstream.example.com": "",
+	} {
+		proxy, err := createReverseProxy(address, NewMappedSecretSource(NewMultiSourceSecretWithPath("", "", time.Minute)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/user", nil)
+		proxy.Director(req)
+		if got := req.Header.Get("X-Api-Key"); got != want {
+			t.Errorf("%s got key %q, want %q", address, got, want)
+		}
 	}
 }
