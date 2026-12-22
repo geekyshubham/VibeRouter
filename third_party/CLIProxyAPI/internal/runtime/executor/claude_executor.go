@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/klauspost/compress/zstd"
 	claudeauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/claude"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -153,16 +154,18 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	body := sdktranslator.TranslateRequest(from, to, baseModel, req.Payload, stream)
 	body, _ = sjson.SetBytes(body, "model", baseModel)
 	passthrough := from == to && preserveClaudeProtocol(ctx, req.Payload)
+	var cloak *config.CloakConfig
 	if !passthrough {
+		cloak = requestedClaudeCloak(ctx, e.cfg, auth)
 
 		body, err = thinking.ApplyThinking(body, req.Model, from.String(), to.String(), e.Identifier())
 		if err != nil {
 			return resp, err
 		}
 
-		// Apply cloaking (system prompt injection, fake user ID, sensitive word obfuscation)
-		// based on client type and configuration.
-		body = applyCloaking(ctx, e.cfg, auth, body, baseModel, apiKey)
+		if cloak != nil {
+			body = applyCloaking(ctx, e.cfg, auth, cloak, body, baseModel, apiKey)
+		}
 
 		requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 		requestPath := helps.PayloadRequestPath(opts)
@@ -197,12 +200,10 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	bodyForUpstream := body
 	oauthToken := isClaudeOAuthToken(apiKey)
 	var oauthToolNamesReverseMap map[string]string
-	if oauthToken && !passthrough {
+	if oauthToken && cloak != nil {
 		bodyForUpstream, oauthToolNamesReverseMap = prepareClaudeOAuthToolNamesForUpstream(bodyForUpstream, claudeToolPrefix, auth.ToolPrefixDisabled())
 	}
-	// Enable cch signing by default for OAuth tokens (not just experimental flag).
-	// Claude Code always computes cch; missing or invalid cch is a detectable fingerprint.
-	if !passthrough && (oauthToken || experimentalCCHSigningEnabled(e.cfg, auth)) {
+	if cloak != nil && (oauthToken || experimentalCCHSigningEnabled(e.cfg, auth)) {
 		bodyForUpstream = signAnthropicMessagesBody(bodyForUpstream)
 	}
 
@@ -211,7 +212,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	if err != nil {
 		return resp, err
 	}
-	applyClaudeHeaders(httpReq, auth, apiKey, false, extraBetas, e.cfg)
+	applyClaudeHeaders(httpReq, auth, apiKey, false, extraBetas, e.cfg, cloak != nil)
 	var authID, authLabel, authType, authValue string
 	if auth != nil {
 		authID = auth.ID
@@ -336,16 +337,18 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	body := sdktranslator.TranslateRequest(from, to, baseModel, req.Payload, true)
 	body, _ = sjson.SetBytes(body, "model", baseModel)
 	passthrough := from == to && preserveClaudeProtocol(ctx, req.Payload)
+	var cloak *config.CloakConfig
 	if !passthrough {
+		cloak = requestedClaudeCloak(ctx, e.cfg, auth)
 
 		body, err = thinking.ApplyThinking(body, req.Model, from.String(), to.String(), e.Identifier())
 		if err != nil {
 			return nil, err
 		}
 
-		// Apply cloaking (system prompt injection, fake user ID, sensitive word obfuscation)
-		// based on client type and configuration.
-		body = applyCloaking(ctx, e.cfg, auth, body, baseModel, apiKey)
+		if cloak != nil {
+			body = applyCloaking(ctx, e.cfg, auth, cloak, body, baseModel, apiKey)
+		}
 
 		requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 		requestPath := helps.PayloadRequestPath(opts)
@@ -377,11 +380,10 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	bodyForUpstream := body
 	oauthToken := isClaudeOAuthToken(apiKey)
 	var oauthToolNamesReverseMap map[string]string
-	if oauthToken && !passthrough {
+	if oauthToken && cloak != nil {
 		bodyForUpstream, oauthToolNamesReverseMap = prepareClaudeOAuthToolNamesForUpstream(bodyForUpstream, claudeToolPrefix, auth.ToolPrefixDisabled())
 	}
-	// Enable cch signing by default for OAuth tokens (not just experimental flag).
-	if !passthrough && (oauthToken || experimentalCCHSigningEnabled(e.cfg, auth)) {
+	if cloak != nil && (oauthToken || experimentalCCHSigningEnabled(e.cfg, auth)) {
 		bodyForUpstream = signAnthropicMessagesBody(bodyForUpstream)
 	}
 
@@ -390,7 +392,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	if err != nil {
 		return nil, err
 	}
-	applyClaudeHeaders(httpReq, auth, apiKey, true, extraBetas, e.cfg)
+	applyClaudeHeaders(httpReq, auth, apiKey, true, extraBetas, e.cfg, cloak != nil)
 	var authID, authLabel, authType, authValue string
 	if auth != nil {
 		authID = auth.ID
@@ -605,9 +607,10 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	body := sdktranslator.TranslateRequest(from, to, baseModel, req.Payload, stream)
 	body, _ = sjson.SetBytes(body, "model", baseModel)
 	passthrough := from == to && preserveClaudeProtocol(ctx, req.Payload)
+	var cloak *config.CloakConfig
 	if !passthrough {
-
-		if !strings.HasPrefix(baseModel, "claude-3-5-haiku") {
+		cloak = requestedClaudeCloak(ctx, e.cfg, auth)
+		if cloak != nil && !strings.HasPrefix(baseModel, "claude-3-5-haiku") {
 			body = checkSystemInstructions(body)
 		}
 
@@ -621,7 +624,7 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	if !passthrough {
 		extraBetas, body = extractAndRemoveBetas(body)
 	}
-	if !passthrough && isClaudeOAuthToken(apiKey) {
+	if cloak != nil && isClaudeOAuthToken(apiKey) {
 		body, _ = prepareClaudeOAuthToolNamesForUpstream(body, claudeToolPrefix, auth.ToolPrefixDisabled())
 	}
 
@@ -630,7 +633,7 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	if err != nil {
 		return cliproxyexecutor.Response{}, err
 	}
-	applyClaudeHeaders(httpReq, auth, apiKey, false, extraBetas, e.cfg)
+	applyClaudeHeaders(httpReq, auth, apiKey, false, extraBetas, e.cfg, cloak != nil)
 	var authID, authLabel, authType, authValue string
 	if auth != nil {
 		authID = auth.ID
@@ -939,19 +942,28 @@ func preserveClaudeProtocol(ctx context.Context, payload []byte) bool {
 	return strings.HasPrefix(ua, "claude-cli/") || strings.HasPrefix(ua, "claude-code/")
 }
 
-func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string, stream bool, extraBetas []string, cfg *config.Config) {
-	hdrDefault := func(cfgVal, fallback string) string {
-		if cfgVal != "" {
-			return cfgVal
-		}
-		return fallback
-	}
+// clientIdentityHeaders name the program that made the request. They are passed on as the
+// client sent them and never filled in.
+var clientIdentityHeaders = []string{
+	"User-Agent",
+	"X-App",
+	"X-Client-Request-Id",
+	"X-Stainless-Arch",
+	"X-Stainless-Lang",
+	"X-Stainless-Os",
+	"X-Stainless-Package-Version",
+	"X-Stainless-Retry-Count",
+	"X-Stainless-Runtime",
+	"X-Stainless-Runtime-Version",
+	"X-Stainless-Timeout",
+}
 
-	var hd config.ClaudeHeaderDefaults
-	if cfg != nil {
-		hd = cfg.ClaudeHeaderDefaults
-	}
+const (
+	claudeOAuthBeta               = "oauth-2025-04-20"
+	claudeInterleavedThinkingBeta = "interleaved-thinking-2025-05-14"
+)
 
+func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string, stream bool, extraBetas []string, cfg *config.Config, cloak bool) {
 	useAPIKey := auth != nil && auth.Attributes != nil && strings.TrimSpace(auth.Attributes["api_key"]) != ""
 	isAnthropicBase := r.URL != nil && strings.EqualFold(r.URL.Scheme, "https") && strings.EqualFold(r.URL.Host, "api.anthropic.com")
 	if isAnthropicBase && useAPIKey {
@@ -966,59 +978,21 @@ func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string,
 	if ginCtx, ok := r.Context().Value("gin").(*gin.Context); ok && ginCtx != nil && ginCtx.Request != nil {
 		ginHeaders = ginCtx.Request.Header
 	}
-	stabilizeDeviceProfile := helps.ClaudeDeviceProfileStabilizationEnabled(cfg)
-	var deviceProfile helps.ClaudeDeviceProfile
-	if stabilizeDeviceProfile {
-		deviceProfile = helps.ResolveClaudeDeviceProfile(auth, apiKey, ginHeaders, cfg)
-	}
 
-	baseBetas := "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,structured-outputs-2025-12-15,fast-mode-2026-02-01,redact-thinking-2026-02-12,token-efficient-tools-2026-03-28"
-	if val := strings.TrimSpace(ginHeaders.Get("Anthropic-Beta")); val != "" {
-		baseBetas = val
-		if !strings.Contains(val, "oauth") {
-			baseBetas += ",oauth-2025-04-20"
-		}
-	}
-	if !strings.Contains(baseBetas, "interleaved-thinking") {
-		baseBetas += ",interleaved-thinking-2025-05-14"
-	}
-
-	// Merge extra betas from request body and request flags.
-	if len(extraBetas) > 0 {
-		existingSet := make(map[string]bool)
-		for _, b := range strings.Split(baseBetas, ",") {
-			betaName := strings.TrimSpace(b)
-			if betaName != "" {
-				existingSet[betaName] = true
+	if cloak {
+		applyClaudeCodeHeaders(r, ginHeaders, auth, apiKey, cfg, useAPIKey, isAnthropicBase)
+	} else {
+		for _, name := range clientIdentityHeaders {
+			if value := strings.TrimSpace(ginHeaders.Get(name)); value != "" {
+				r.Header.Set(name, value)
 			}
 		}
-		for _, beta := range extraBetas {
-			beta = strings.TrimSpace(beta)
-			if beta != "" && !existingSet[beta] {
-				baseBetas += "," + beta
-				existingSet[beta] = true
-			}
+		if r.Header.Get("User-Agent") == "" {
+			r.Header.Set("User-Agent", "VibeRouter/"+buildinfo.Version)
 		}
+		r.Header.Set("Anthropic-Beta", claudeInterleavedThinkingBeta)
 	}
-	r.Header.Set("Anthropic-Beta", baseBetas)
-
 	misc.EnsureHeader(r.Header, ginHeaders, "Anthropic-Version", "2023-06-01")
-	// Only set browser access header for API key mode; real Claude Code CLI does not send it.
-	if useAPIKey {
-		misc.EnsureHeader(r.Header, ginHeaders, "Anthropic-Dangerous-Direct-Browser-Access", "true")
-	}
-	misc.EnsureHeader(r.Header, ginHeaders, "X-App", "cli")
-	// Values below match Claude Code 2.1.63 / @anthropic-ai/sdk 0.74.0 (updated 2026-02-28).
-	misc.EnsureHeader(r.Header, ginHeaders, "X-Stainless-Retry-Count", "0")
-	misc.EnsureHeader(r.Header, ginHeaders, "X-Stainless-Runtime", "node")
-	misc.EnsureHeader(r.Header, ginHeaders, "X-Stainless-Lang", "js")
-	misc.EnsureHeader(r.Header, ginHeaders, "X-Stainless-Timeout", hdrDefault(hd.Timeout, "600"))
-	// Session ID: stable per auth/apiKey, matches Claude Code's X-Claude-Code-Session-Id header.
-	misc.EnsureHeader(r.Header, ginHeaders, "X-Claude-Code-Session-Id", helps.CachedSessionID(apiKey))
-	// Per-request UUID, matches Claude Code's x-client-request-id for first-party API.
-	if isAnthropicBase {
-		misc.EnsureHeader(r.Header, ginHeaders, "x-client-request-id", uuid.New().String())
-	}
 	r.Header.Set("Connection", "keep-alive")
 	if stream {
 		r.Header.Set("Accept", "text/event-stream")
@@ -1029,14 +1003,6 @@ func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string,
 	} else {
 		r.Header.Set("Accept", "application/json")
 		r.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
-	}
-	// Legacy mode keeps OS/Arch runtime-derived; stabilized mode pins OS/Arch
-	// to the configured baseline while still allowing newer official
-	// User-Agent/package/runtime tuples to upgrade the software fingerprint.
-	if stabilizeDeviceProfile {
-		helps.ApplyClaudeDeviceProfileHeaders(r, deviceProfile)
-	} else {
-		helps.ApplyClaudeLegacyDeviceHeaders(r, ginHeaders, cfg)
 	}
 	var attrs map[string]string
 	if auth != nil {
@@ -1051,16 +1017,61 @@ func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string,
 			r.Header[name] = append([]string(nil), values...)
 		}
 	}
-	// Imported subscription credentials require this OAuth beta even when the
-	// client authenticated to VibeRouter with a gateway key.
-	if isClaudeOAuthToken(apiKey) && !strings.Contains(r.Header.Get("Anthropic-Beta"), "oauth-2025-04-20") {
-		r.Header.Set("Anthropic-Beta", r.Header.Get("Anthropic-Beta")+",oauth-2025-04-20")
+	// Features asked for in the body, and the one imported subscription credentials
+	// require even when the client authenticated to VibeRouter with a gateway key.
+	if isClaudeOAuthToken(apiKey) {
+		extraBetas = append(extraBetas, claudeOAuthBeta)
+	}
+	for _, beta := range extraBetas {
+		addClaudeBeta(r.Header, beta)
 	}
 	// Re-enforce Accept-Encoding: identity after ApplyCustomHeadersFromAttrs, which
 	// may override it with a user-configured value.  Compressed SSE breaks the line
 	// scanner regardless of user preference, so this is non-negotiable for streams.
 	if stream {
 		r.Header.Set("Accept-Encoding", "identity")
+	}
+}
+
+// addClaudeBeta adds one feature to the Anthropic-Beta header unless it is already there.
+func addClaudeBeta(headers http.Header, beta string) {
+	current := strings.Join(headers.Values("Anthropic-Beta"), ",")
+	for _, existing := range strings.Split(current, ",") {
+		if strings.TrimSpace(existing) == beta {
+			return
+		}
+	}
+	headers.Set("Anthropic-Beta", strings.TrimPrefix(current+","+beta, ","))
+}
+
+// applyClaudeCodeHeaders sets the headers Claude Code sends. Only for keys whose settings ask for
+// cloaking.
+func applyClaudeCodeHeaders(r *http.Request, ginHeaders http.Header, auth *cliproxyauth.Auth, apiKey string, cfg *config.Config, useAPIKey, isAnthropicBase bool) {
+	timeout := "600"
+	if cfg != nil && cfg.ClaudeHeaderDefaults.Timeout != "" {
+		timeout = cfg.ClaudeHeaderDefaults.Timeout
+	}
+	r.Header.Set("Anthropic-Beta", "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,structured-outputs-2025-12-15,fast-mode-2026-02-01,redact-thinking-2026-02-12,token-efficient-tools-2026-03-28")
+	// Only set browser access header for API key mode; real Claude Code CLI does not send it.
+	if useAPIKey {
+		misc.EnsureHeader(r.Header, ginHeaders, "Anthropic-Dangerous-Direct-Browser-Access", "true")
+	}
+	misc.EnsureHeader(r.Header, ginHeaders, "X-App", "cli")
+	misc.EnsureHeader(r.Header, ginHeaders, "X-Stainless-Retry-Count", "0")
+	misc.EnsureHeader(r.Header, ginHeaders, "X-Stainless-Runtime", "node")
+	misc.EnsureHeader(r.Header, ginHeaders, "X-Stainless-Lang", "js")
+	misc.EnsureHeader(r.Header, ginHeaders, "X-Stainless-Timeout", timeout)
+	misc.EnsureHeader(r.Header, ginHeaders, "X-Claude-Code-Session-Id", helps.CachedSessionID(apiKey))
+	if isAnthropicBase {
+		misc.EnsureHeader(r.Header, ginHeaders, "x-client-request-id", uuid.New().String())
+	}
+	// Legacy mode keeps OS/Arch runtime-derived; stabilized mode pins OS/Arch
+	// to the configured baseline while still allowing newer official
+	// User-Agent/package/runtime tuples to upgrade the software fingerprint.
+	if helps.ClaudeDeviceProfileStabilizationEnabled(cfg) {
+		helps.ApplyClaudeDeviceProfileHeaders(r, helps.ResolveClaudeDeviceProfile(auth, apiKey, ginHeaders, cfg))
+	} else {
+		helps.ApplyClaudeLegacyDeviceHeaders(r, ginHeaders, cfg)
 	}
 }
 
@@ -1081,7 +1092,7 @@ func claudeCreds(a *cliproxyauth.Auth) (apiKey, baseURL string) {
 }
 
 func checkSystemInstructions(payload []byte) []byte {
-	return checkSystemInstructionsWithSigningMode(payload, false, false, false, "2.1.63", "", "")
+	return checkSystemInstructionsWithSigningMode(payload, false, "2.1.63", "", "")
 }
 
 func isClaudeOAuthToken(apiKey string) bool {
@@ -1559,31 +1570,14 @@ func getWorkloadFromContext(ctx context.Context) string {
 	return ""
 }
 
-// getCloakConfigFromAuth extracts cloak configuration from auth attributes.
-// Returns (cloakMode, strictMode, sensitiveWords, cacheUserID).
-func getCloakConfigFromAuth(auth *cliproxyauth.Auth) (string, bool, []string, bool) {
-	if auth == nil || auth.Attributes == nil {
-		return "auto", false, nil, false
+// requestedClaudeCloak returns the cloak settings of the API key in use, or nil unless they ask
+// for this request to be cloaked. Everything else keeps its own user agent, prompt and tool names.
+func requestedClaudeCloak(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth) *config.CloakConfig {
+	cloak := resolveClaudeKeyCloakConfig(cfg, auth)
+	if cloak == nil || !helps.ShouldCloak(cloak.Mode, getClientUserAgent(ctx)) {
+		return nil
 	}
-
-	cloakMode := auth.Attributes["cloak_mode"]
-	if cloakMode == "" {
-		cloakMode = "auto"
-	}
-
-	strictMode := strings.ToLower(auth.Attributes["cloak_strict_mode"]) == "true"
-
-	var sensitiveWords []string
-	if wordsStr := auth.Attributes["cloak_sensitive_words"]; wordsStr != "" {
-		sensitiveWords = strings.Split(wordsStr, ",")
-		for i := range sensitiveWords {
-			sensitiveWords[i] = strings.TrimSpace(sensitiveWords[i])
-		}
-	}
-
-	cacheUserID := strings.EqualFold(strings.TrimSpace(auth.Attributes["cloak_cache_user_id"]), "true")
-
-	return cloakMode, strictMode, sensitiveWords, cacheUserID
+	return cloak
 }
 
 // injectFakeUserID generates and injects a fake user ID into the request metadata.
@@ -1653,10 +1647,6 @@ func generateBillingHeader(payload []byte, experimentalCCHSigning bool, version,
 	return fmt.Sprintf("x-anthropic-billing-header: cc_version=%s.%s; cc_entrypoint=%s; cch=%s;%s", version, buildHash, entrypoint, cch, workloadPart)
 }
 
-func checkSystemInstructionsWithMode(payload []byte, strictMode bool) []byte {
-	return checkSystemInstructionsWithSigningMode(payload, strictMode, false, false, "2.1.63", "", "")
-}
-
 // checkSystemInstructionsWithSigningMode injects Claude Code-style system blocks:
 //
 //	system[0]: billing header (no cache_control)
@@ -1664,8 +1654,8 @@ func checkSystemInstructionsWithMode(payload []byte, strictMode bool) []byte {
 //	system[2]: core intro prompt (cache_control ephemeral, scope=global)
 //	system[3]: system instructions (no cache_control)
 //	system[4]: doing tasks (no cache_control)
-//	system[5]: user system messages moved to first user message
-func checkSystemInstructionsWithSigningMode(payload []byte, strictMode bool, experimentalCCHSigning bool, oauthMode bool, version, entrypoint, workload string) []byte {
+//	system[5]: the user's own system prompt, moved in full to the first user message
+func checkSystemInstructionsWithSigningMode(payload []byte, experimentalCCHSigning bool, version, entrypoint, workload string) []byte {
 	system := gjson.GetBytes(payload, "system")
 
 	// Extract original message text for fingerprint computation (before billing injection).
@@ -1710,47 +1700,25 @@ func checkSystemInstructionsWithSigningMode(payload []byte, strictMode bool, exp
 	payload, _ = sjson.SetRawBytes(payload, "system", []byte(systemResult))
 
 	// Collect user system instructions and prepend to first user message
-	if !strictMode {
-		var userSystemParts []string
-		if system.IsArray() {
-			system.ForEach(func(_, part gjson.Result) bool {
-				if part.Get("type").String() == "text" {
-					txt := strings.TrimSpace(part.Get("text").String())
-					if txt != "" {
-						userSystemParts = append(userSystemParts, txt)
-					}
+	var userSystemParts []string
+	if system.IsArray() {
+		system.ForEach(func(_, part gjson.Result) bool {
+			if part.Get("type").String() == "text" {
+				txt := strings.TrimSpace(part.Get("text").String())
+				if txt != "" {
+					userSystemParts = append(userSystemParts, txt)
 				}
-				return true
-			})
-		} else if system.Type == gjson.String && strings.TrimSpace(system.String()) != "" {
-			userSystemParts = append(userSystemParts, strings.TrimSpace(system.String()))
-		}
-
-		if len(userSystemParts) > 0 {
-			combined := strings.Join(userSystemParts, "\n\n")
-			if oauthMode {
-				combined = sanitizeForwardedSystemPrompt(combined)
 			}
-			if strings.TrimSpace(combined) != "" {
-				payload = prependToFirstUserMessage(payload, combined)
-			}
-		}
+			return true
+		})
+	} else if system.Type == gjson.String && strings.TrimSpace(system.String()) != "" {
+		userSystemParts = append(userSystemParts, strings.TrimSpace(system.String()))
+	}
+	if len(userSystemParts) > 0 {
+		payload = prependToFirstUserMessage(payload, strings.Join(userSystemParts, "\n\n"))
 	}
 
 	return payload
-}
-
-// sanitizeForwardedSystemPrompt reduces forwarded third-party system context to a
-// tiny neutral reminder for Claude OAuth cloaking. The goal is to preserve only
-// the minimum tool/task guidance while removing virtually all client-specific
-// prompt structure that Anthropic may classify as third-party agent traffic.
-func sanitizeForwardedSystemPrompt(text string) string {
-	if strings.TrimSpace(text) == "" {
-		return ""
-	}
-	return strings.TrimSpace(`Use the available tools when needed to help with software engineering tasks.
-Keep responses concise and focused on the user's request.
-Prefer acting on the user's task over describing product-specific workflows.`)
 }
 
 // buildTextBlock constructs a JSON text block object with proper escaping.
@@ -1823,58 +1791,20 @@ IMPORTANT: this context may or may not be relevant to your tasks. You should not
 	return payload
 }
 
-// applyCloaking applies cloaking transformations to the payload based on config and client.
-// Cloaking includes: system prompt injection, fake user ID, and sensitive word obfuscation.
-func applyCloaking(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, payload []byte, model string, apiKey string) []byte {
-	clientUserAgent := getClientUserAgent(ctx)
-	// Enable cch signing for OAuth tokens by default (not just experimental flag).
-	oauthToken := isClaudeOAuthToken(apiKey)
-	useCCHSigning := oauthToken || experimentalCCHSigningEnabled(cfg, auth)
-
-	// Get cloak config from ClaudeKey configuration
-	cloakCfg := resolveClaudeKeyCloakConfig(cfg, auth)
-	attrMode, attrStrict, attrWords, attrCache := getCloakConfigFromAuth(auth)
-
-	// Determine cloak settings
-	cloakMode := attrMode
-	strictMode := attrStrict
-	sensitiveWords := attrWords
-	cacheUserID := attrCache
-
-	if cloakCfg != nil {
-		if mode := strings.TrimSpace(cloakCfg.Mode); mode != "" {
-			cloakMode = mode
-		}
-		if cloakCfg.StrictMode {
-			strictMode = true
-		}
-		if len(cloakCfg.SensitiveWords) > 0 {
-			sensitiveWords = cloakCfg.SensitiveWords
-		}
-		if cloakCfg.CacheUserID != nil {
-			cacheUserID = *cloakCfg.CacheUserID
-		}
-	}
-
-	// Determine if cloaking should be applied
-	if !helps.ShouldCloak(cloakMode, clientUserAgent) {
-		return payload
-	}
-
+// applyCloaking makes the payload look like Claude Code's, as the key's cloak settings ask.
+// It adds Claude Code's system prompt and user ID, and obfuscates the configured words.
+func applyCloaking(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, cloak *config.CloakConfig, payload []byte, model string, apiKey string) []byte {
 	// Skip system instructions for claude-3-5-haiku models
 	if !strings.HasPrefix(model, "claude-3-5-haiku") {
-		billingVersion := helps.DefaultClaudeVersion(cfg)
-		entrypoint := parseEntrypointFromUA(clientUserAgent)
-		workload := getWorkloadFromContext(ctx)
-		payload = checkSystemInstructionsWithSigningMode(payload, strictMode, useCCHSigning, oauthToken, billingVersion, entrypoint, workload)
+		useCCHSigning := isClaudeOAuthToken(apiKey) || experimentalCCHSigningEnabled(cfg, auth)
+		entrypoint := parseEntrypointFromUA(getClientUserAgent(ctx))
+		payload = checkSystemInstructionsWithSigningMode(payload, useCCHSigning, helps.DefaultClaudeVersion(cfg), entrypoint, getWorkloadFromContext(ctx))
 	}
 
-	// Inject fake user ID
-	payload = injectFakeUserID(payload, apiKey, cacheUserID)
+	payload = injectFakeUserID(payload, apiKey, cloak.CacheUserID != nil && *cloak.CacheUserID)
 
-	// Apply sensitive word obfuscation
-	if len(sensitiveWords) > 0 {
-		matcher := helps.BuildSensitiveWordMatcher(sensitiveWords)
+	if len(cloak.SensitiveWords) > 0 {
+		matcher := helps.BuildSensitiveWordMatcher(cloak.SensitiveWords)
 		payload = helps.ObfuscateSensitiveWords(payload, matcher)
 	}
 
