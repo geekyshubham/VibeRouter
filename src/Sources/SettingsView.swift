@@ -963,7 +963,7 @@ struct SettingsView: View {
                     Text(
                         settings.requireManagementPassword
                             ? "The console asks for the management key above before opening."
-                            : "The console opens without a password. Requests from other machines are refused either way, so your API keys and linked accounts are never exposed off this Mac."
+                            : "The console opens without a password. It only answers this Mac, but any app or user on this Mac can open it."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)

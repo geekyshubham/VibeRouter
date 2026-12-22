@@ -33,9 +33,10 @@ import (
 //     form posts, so absence means "not a browser-driven cross-origin request".
 //   - Same origin as the request host — the embedded console at /management.html.
 //   - Loopback origins, so a `vite dev` server hitting the backend directly still works.
-//     A remote attacker cannot forge these: Origin is set by the browser, not the page,
-//     which is also what defeats DNS rebinding here (a rebound evil.com still sends
-//     Origin: https://evil.com).
+//     A remote attacker cannot forge these: Origin is set by the browser, not the page.
+//
+// This does not stop DNS rebinding by itself: a rebound evil.com is same-origin with its own
+// Host header, and its GETs carry no Origin at all. loopbackGuard refuses the foreign Host.
 
 // isManagementPath reports whether a request path belongs to the management API.
 //

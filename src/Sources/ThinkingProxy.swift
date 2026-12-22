@@ -68,7 +68,9 @@ class ThinkingProxy {
                 NSLog("[ThinkingProxy] Invalid port: %d", proxyPort)
                 return
             }
-            listener = try NWListener(using: parameters, on: port)
+            // Loopback only. Listening on every interface let other devices on the network in.
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
+            listener = try NWListener(using: parameters)
             
             listener?.stateUpdateHandler = { [weak self] state in
                 switch state {
@@ -268,43 +270,36 @@ class ThinkingProxy {
         let bodyStart = requestString.distance(from: requestString.startIndex, to: bodyStartRange.upperBound)
         let bodyString = String(requestString[requestString.index(requestString.startIndex, offsetBy: bodyStart)...])
         
-        // Redirect Amp CLI login directly to ampcode.com to preserve auth state cookies
-        if path.starts(with: "/auth/cli-login") || path.starts(with: "/api/auth/cli-login") {
-            let loginPath = path.hasPrefix("/api/") ? String(path.dropFirst(4)) : path
-            let redirectUrl = "https://ampcode.com" + loginPath
-            NSLog("[ThinkingProxy] Redirecting Amp CLI login to: \(redirectUrl)")
-            sendRedirect(to: connection, location: redirectUrl)
+        if let refusal = LocalRequestGuard.refusal(headers: headers) {
+            NSLog("[ThinkingProxy] Refused a request with a foreign Host or Origin")
+            sendJSON(["type": "error", "error": ["type": "permission_error", "message": refusal]], status: 403, to: connection)
             return
         }
 
-        // Rewrite Amp CLI paths
-        var rewrittenPath = path
-        if path.starts(with: "/provider/") {
-            // Rewrite /provider/* to /api/provider/*
-            rewrittenPath = "/api" + path
-            NSLog("[ThinkingProxy] Rewriting Amp provider path: \(path) -> \(rewrittenPath)")
-        }
-        
-        // CLIProxy management UI + API live on the backend (8318). Never send these to Amp.
-        let isCliProxyManagement =
-            rewrittenPath == "/management.html"
-            || rewrittenPath.hasPrefix("/management")
-            || rewrittenPath.hasPrefix("/v0/management")
-            || rewrittenPath.hasPrefix("/static/")
-            || rewrittenPath.hasPrefix("/assets/")
-
-        // Check if this is an Amp management request (anything not targeting provider or /v1)
-        // Note: /provider/ paths are already rewritten to /api/provider/ above
-        let isProviderPath = rewrittenPath.starts(with: "/api/provider/")
-        let isCliProxyPath = rewrittenPath.starts(with: "/v1/") || rewrittenPath.starts(with: "/api/v1/")
-            || isCliProxyManagement
-        if !isProviderPath && !isCliProxyPath {
-            let ampPath = rewrittenPath
-            NSLog("[ThinkingProxy] Amp management request detected, forwarding to ampcode.com: \(ampPath)")
-            forwardToAmp(method: method, path: ampPath, version: httpVersion, headers: headers, body: bodyString, originalConnection: connection)
+        let rewrittenPath: String
+        switch ProxyRoute.route(path, ampEnabled: ProxyRoute.ampPointsHere(port: proxyPort)) {
+        case .backend(let target):
+            rewrittenPath = target
+        case .amp(let target):
+            // Amp's login has to finish on ampcode.com itself to keep its cookies.
+            let bare = target.hasPrefix("/api/") ? String(target.dropFirst(4)) : target
+            if bare.hasPrefix("/auth/cli-login") {
+                sendRedirect(to: connection, location: "https://ampcode.com" + bare)
+            } else {
+                forwardToAmp(method: method, path: target, version: httpVersion, headers: headers, body: bodyString, originalConnection: connection)
+            }
+            return
+        case .console:
+            sendRedirect(to: connection, location: ManagementCredentials.managementHTMLURL.absoluteString)
+            return
+        case .management, .unknown:
+            sendJSON(
+                ["type": "error", "error": ["type": "not_found_error", "message": "VibeRouter has no \(path.prefix { $0 != "?" }) endpoint. Use a base URL of http://localhost:\(proxyPort) or http://localhost:\(proxyPort)/v1."]],
+                status: 404, to: connection
+            )
             return
         }
-        
+
         // Try to parse and modify JSON body for POST requests
         var modifiedBody = bodyString
         var thinkingEnabled = false

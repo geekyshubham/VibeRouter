@@ -244,6 +244,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		}
 	}
 
+	engine.Use(loopbackGuard())
 	engine.Use(corsMiddleware())
 	wd, err := os.Getwd()
 	if err != nil {
