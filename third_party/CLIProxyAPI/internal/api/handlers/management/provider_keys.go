@@ -16,8 +16,6 @@ import (
 // ConfigComposer.swift). It is not the user's key, so lists leave it out and writes keep it.
 const kiroBridgeAPIKey = "viberouter-kiro"
 
-const invalidBodyMessage = "The request could not be read. Check the values and try again."
-
 // providerKeyList describes one of the saved API key lists, so all four behave the same.
 type providerKeyList[T any] struct {
 	entries   func(*config.Config) *[]T

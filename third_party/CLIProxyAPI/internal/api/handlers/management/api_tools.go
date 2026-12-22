@@ -109,24 +109,24 @@ type apiCallResponse struct {
 func (h *Handler) APICall(c *gin.Context) {
 	var body apiCallRequest
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(body.Method))
 	if method == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing method"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Say which kind of request to send, for example GET."})
 		return
 	}
 
 	urlStr := strings.TrimSpace(body.URL)
 	if urlStr == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing url"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter the address to call."})
 		return
 	}
 	parsedURL, errParseURL := url.Parse(urlStr)
 	if errParseURL != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid url"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter a full address, starting with https://."})
 		return
 	}
 
@@ -154,11 +154,8 @@ func (h *Handler) APICall(c *gin.Context) {
 			tokenResolved = true
 		}
 		if auth != nil && token == "" {
-			if tokenErr != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "auth token refresh failed"})
-				return
-			}
-			c.JSON(http.StatusBadRequest, gin.H{"error": "auth token not found"})
+			log.WithError(tokenErr).Warn("management APICall has no token")
+			c.JSON(http.StatusBadRequest, gin.H{"error": "This account's sign-in no longer works. Sign in to it again."})
 			return
 		}
 		if token == "" {
@@ -174,7 +171,7 @@ func (h *Handler) APICall(c *gin.Context) {
 
 	req, errNewRequest := http.NewRequestWithContext(c.Request.Context(), method, urlStr, requestBody)
 	if errNewRequest != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to build request"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
@@ -192,7 +189,7 @@ func (h *Handler) APICall(c *gin.Context) {
 	resp, errDo := httpClient.Do(req)
 	if errDo != nil {
 		log.WithError(errDo).Debug("management APICall request failed")
-		c.JSON(http.StatusBadGateway, gin.H{"error": "request failed"})
+		c.JSON(http.StatusBadGateway, gin.H{"error": providerUnreachableMessage})
 		return
 	}
 	defer func() {
@@ -203,7 +200,7 @@ func (h *Handler) APICall(c *gin.Context) {
 
 	respBody, errReadAll := io.ReadAll(resp.Body)
 	if errReadAll != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to read response"})
+		c.JSON(http.StatusBadGateway, gin.H{"error": providerUnreachableMessage})
 		return
 	}
 

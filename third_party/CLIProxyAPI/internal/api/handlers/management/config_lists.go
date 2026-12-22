@@ -15,7 +15,7 @@ import (
 func (h *Handler) putStringList(c *gin.Context, set func([]string), after func()) {
 	data, err := c.GetRawData()
 	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	var arr []string
@@ -23,8 +23,8 @@ func (h *Handler) putStringList(c *gin.Context, set func([]string), after func()
 		var obj struct {
 			Items []string `json:"items"`
 		}
-		if err2 := json.Unmarshal(data, &obj); err2 != nil || len(obj.Items) == 0 {
-			c.JSON(400, gin.H{"error": "invalid body"})
+		if err2 := json.Unmarshal(data, &obj); err2 != nil || obj.Items == nil {
+			c.JSON(400, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		arr = obj.Items
@@ -44,7 +44,7 @@ func (h *Handler) patchStringList(c *gin.Context, target *[]string, after func()
 		Value *string `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	if body.Index != nil && body.Value != nil && *body.Index >= 0 && *body.Index < len(*target) {
@@ -73,7 +73,7 @@ func (h *Handler) patchStringList(c *gin.Context, target *[]string, after func()
 		h.persist(c)
 		return
 	}
-	c.JSON(400, gin.H{"error": "missing fields"})
+	c.JSON(400, gin.H{"error": "Say which entry to change and its new value."})
 }
 
 func (h *Handler) deleteFromStringList(c *gin.Context, target *[]string, after func()) {
@@ -102,7 +102,7 @@ func (h *Handler) deleteFromStringList(c *gin.Context, target *[]string, after f
 		h.persist(c)
 		return
 	}
-	c.JSON(400, gin.H{"error": "missing index or value"})
+	c.JSON(400, gin.H{"error": "Say which entry to remove."})
 }
 
 // api-keys
@@ -251,7 +251,7 @@ func (h *Handler) GetOAuthExcludedModels(c *gin.Context) {
 func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	var entries map[string][]string
@@ -260,7 +260,7 @@ func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
 			Items map[string][]string `json:"items"`
 		}
 		if err2 := json.Unmarshal(data, &wrapper); err2 != nil {
-			c.JSON(400, gin.H{"error": "invalid body"})
+			c.JSON(400, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		entries = wrapper.Items
@@ -275,22 +275,22 @@ func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
 		Models   []string `json:"models"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Provider == nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(*body.Provider))
 	if provider == "" {
-		c.JSON(400, gin.H{"error": "invalid provider"})
+		c.JSON(400, gin.H{"error": "Choose a provider first."})
 		return
 	}
 	normalized := config.NormalizeExcludedModels(body.Models)
 	if len(normalized) == 0 {
 		if h.cfg.OAuthExcludedModels == nil {
-			c.JSON(404, gin.H{"error": "provider not found"})
+			c.JSON(404, gin.H{"error": noModelSettingsMessage})
 			return
 		}
 		if _, ok := h.cfg.OAuthExcludedModels[provider]; !ok {
-			c.JSON(404, gin.H{"error": "provider not found"})
+			c.JSON(404, gin.H{"error": noModelSettingsMessage})
 			return
 		}
 		delete(h.cfg.OAuthExcludedModels, provider)
@@ -310,15 +310,15 @@ func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
 func (h *Handler) DeleteOAuthExcludedModels(c *gin.Context) {
 	provider := strings.ToLower(strings.TrimSpace(c.Query("provider")))
 	if provider == "" {
-		c.JSON(400, gin.H{"error": "missing provider"})
+		c.JSON(400, gin.H{"error": "Choose a provider first."})
 		return
 	}
 	if h.cfg.OAuthExcludedModels == nil {
-		c.JSON(404, gin.H{"error": "provider not found"})
+		c.JSON(404, gin.H{"error": noModelSettingsMessage})
 		return
 	}
 	if _, ok := h.cfg.OAuthExcludedModels[provider]; !ok {
-		c.JSON(404, gin.H{"error": "provider not found"})
+		c.JSON(404, gin.H{"error": noModelSettingsMessage})
 		return
 	}
 	delete(h.cfg.OAuthExcludedModels, provider)
@@ -336,7 +336,7 @@ func (h *Handler) GetOAuthModelAlias(c *gin.Context) {
 func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	var entries map[string][]config.OAuthModelAlias
@@ -345,7 +345,7 @@ func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
 			Items map[string][]config.OAuthModelAlias `json:"items"`
 		}
 		if err2 := json.Unmarshal(data, &wrapper); err2 != nil {
-			c.JSON(400, gin.H{"error": "invalid body"})
+			c.JSON(400, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		entries = wrapper.Items
@@ -361,7 +361,7 @@ func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
 		Aliases  []config.OAuthModelAlias `json:"aliases"`
 	}
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	channelRaw := ""
@@ -372,7 +372,7 @@ func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
 	}
 	channel := strings.ToLower(strings.TrimSpace(channelRaw))
 	if channel == "" {
-		c.JSON(400, gin.H{"error": "invalid channel"})
+		c.JSON(400, gin.H{"error": "Choose a provider first."})
 		return
 	}
 
@@ -380,11 +380,11 @@ func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
 	normalized := normalizedMap[channel]
 	if len(normalized) == 0 {
 		if h.cfg.OAuthModelAlias == nil {
-			c.JSON(404, gin.H{"error": "channel not found"})
+			c.JSON(404, gin.H{"error": noModelSettingsMessage})
 			return
 		}
 		if _, ok := h.cfg.OAuthModelAlias[channel]; !ok {
-			c.JSON(404, gin.H{"error": "channel not found"})
+			c.JSON(404, gin.H{"error": noModelSettingsMessage})
 			return
 		}
 		delete(h.cfg.OAuthModelAlias, channel)
@@ -407,15 +407,15 @@ func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
 		channel = strings.ToLower(strings.TrimSpace(c.Query("provider")))
 	}
 	if channel == "" {
-		c.JSON(400, gin.H{"error": "missing channel"})
+		c.JSON(400, gin.H{"error": "Choose a provider first."})
 		return
 	}
 	if h.cfg.OAuthModelAlias == nil {
-		c.JSON(404, gin.H{"error": "channel not found"})
+		c.JSON(404, gin.H{"error": noModelSettingsMessage})
 		return
 	}
 	if _, ok := h.cfg.OAuthModelAlias[channel]; !ok {
-		c.JSON(404, gin.H{"error": "channel not found"})
+		c.JSON(404, gin.H{"error": noModelSettingsMessage})
 		return
 	}
 	delete(h.cfg.OAuthModelAlias, channel)
@@ -601,13 +601,25 @@ func (h *Handler) GetAmpUpstreamURL(c *gin.Context) {
 
 // PutAmpUpstreamURL updates the ampcode upstream URL.
 func (h *Handler) PutAmpUpstreamURL(c *gin.Context) {
-	h.updateStringField(c, func(v string) { h.cfg.AmpCode.UpstreamURL = strings.TrimSpace(v) })
+	h.updateStringField(c, h.setAmpUpstreamURL)
 }
 
 // DeleteAmpUpstreamURL clears the ampcode upstream URL.
 func (h *Handler) DeleteAmpUpstreamURL(c *gin.Context) {
-	h.cfg.AmpCode.UpstreamURL = ""
+	h.setAmpUpstreamURL("")
 	h.persist(c)
+}
+
+// setAmpUpstreamURL also forgets the saved keys when the address changes. They belong to the
+// old address, and whoever changes it may have seen only their masked form.
+func (h *Handler) setAmpUpstreamURL(address string) {
+	address = strings.TrimSpace(address)
+	if address == h.cfg.AmpCode.UpstreamURL {
+		return
+	}
+	h.cfg.AmpCode.UpstreamURL = address
+	h.cfg.AmpCode.UpstreamAPIKey = ""
+	h.cfg.AmpCode.UpstreamAPIKeys = nil
 }
 
 // GetAmpUpstreamAPIKey returns the ampcode upstream API key.
@@ -664,7 +676,7 @@ func (h *Handler) PutAmpModelMappings(c *gin.Context) {
 		Value []config.AmpModelMapping `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	h.cfg.AmpCode.ModelMappings = body.Value
@@ -677,7 +689,7 @@ func (h *Handler) PatchAmpModelMappings(c *gin.Context) {
 		Value []config.AmpModelMapping `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
@@ -753,7 +765,7 @@ func (h *Handler) PutAmpUpstreamAPIKeys(c *gin.Context) {
 		Value []config.AmpUpstreamAPIKeyEntry `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	if !h.unmaskAmpKeys(c, body.Value) {
@@ -772,7 +784,7 @@ func (h *Handler) PatchAmpUpstreamAPIKeys(c *gin.Context) {
 		Value []config.AmpUpstreamAPIKeyEntry `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
@@ -812,12 +824,12 @@ func (h *Handler) DeleteAmpUpstreamAPIKeys(c *gin.Context) {
 		Value []string `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
 	if body.Value == nil {
-		c.JSON(400, gin.H{"error": "missing value"})
+		c.JSON(400, gin.H{"error": "Say which keys to remove."})
 		return
 	}
 
@@ -837,7 +849,7 @@ func (h *Handler) DeleteAmpUpstreamAPIKeys(c *gin.Context) {
 		toRemove[trimmed] = true
 	}
 	if len(toRemove) == 0 {
-		c.JSON(400, gin.H{"error": "empty value"})
+		c.JSON(400, gin.H{"error": "Say which keys to remove."})
 		return
 	}
 

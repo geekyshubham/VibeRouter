@@ -18,10 +18,20 @@ const (
 
 func call(t *testing.T, handler gin.HandlerFunc, method, query, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return callWith(t, handler, httptest.NewRequest(method, "/v0/management/x"+query, strings.NewReader(body)))
+}
+
+func callWithParam(t *testing.T, handler gin.HandlerFunc, name, value string) *httptest.ResponseRecorder {
+	t.Helper()
+	return callWith(t, handler, httptest.NewRequest(http.MethodGet, "/v0/management/x", nil), gin.Param{Key: name, Value: value})
+}
+
+func callWith(t *testing.T, handler gin.HandlerFunc, request *http.Request, params ...gin.Param) *httptest.ResponseRecorder {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(method, "/v0/management/x"+query, strings.NewReader(body))
+	c.Request, c.Params = request, params
 	c.Request.RemoteAddr = "127.0.0.1:50000"
 	handler(c)
 	if rec.Code >= 400 {
@@ -198,5 +208,19 @@ func TestAMaskedKeyIsNotSentToAnotherAddress(t *testing.T) {
 	}
 	if got := h.cfg.ClaudeKey[0]; got.APIKey != keyOne || got.Headers["X-Token"] != keyTwo || got.Prefix != "team" {
 		t.Fatalf("patch changed the secrets: %+v", got)
+	}
+}
+
+func TestChangingTheAmpAddressForgetsItsKeys(t *testing.T) {
+	h := newKeyHandler(t, &config.Config{AmpCode: config.AmpCode{
+		UpstreamURL: "https://a.example.com", UpstreamAPIKey: keyOne,
+		UpstreamAPIKeys: []config.AmpUpstreamAPIKeyEntry{{UpstreamAPIKey: keyTwo}},
+	}})
+	if call(t, h.PutAmpUpstreamURL, http.MethodPut, "", `{"value":"https://a.example.com"}`); h.cfg.AmpCode.UpstreamAPIKey != keyOne {
+		t.Fatal("saving the same address lost the key")
+	}
+	call(t, h.PutAmpUpstreamURL, http.MethodPut, "", `{"value":"https://b.example.com"}`)
+	if amp := h.cfg.AmpCode; amp.UpstreamAPIKey != "" || len(amp.UpstreamAPIKeys) != 0 {
+		t.Fatalf("the keys would be sent to the new address: %+v", amp)
 	}
 }

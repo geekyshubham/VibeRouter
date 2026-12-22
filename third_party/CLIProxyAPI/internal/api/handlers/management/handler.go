@@ -321,7 +321,7 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 	// Preserve comments when writing
 	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
 		log.WithError(err).Error("failed to save config")
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "The change could not be saved. Check that this disk has free space and try again."})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": saveFailedMessage})
 		return false
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -334,7 +334,7 @@ func (h *Handler) updateBoolField(c *gin.Context, set func(bool)) {
 		Value *bool `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	set(*body.Value)
@@ -346,7 +346,7 @@ func (h *Handler) updateIntField(c *gin.Context, set func(int)) {
 		Value *int `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	set(*body.Value)
@@ -358,7 +358,7 @@ func (h *Handler) updateStringField(c *gin.Context, set func(string)) {
 		Value *string `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	set(*body.Value)

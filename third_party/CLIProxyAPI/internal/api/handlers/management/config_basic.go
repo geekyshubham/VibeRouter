@@ -2,6 +2,7 @@ package management
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,6 +48,11 @@ type releaseInfo struct {
 	Name    string `json:"name"`
 }
 
+func latestVersionFailed(c *gin.Context, err error) {
+	log.WithError(err).Warn("failed to check for a new version")
+	c.JSON(http.StatusBadGateway, gin.H{"error": latestVersionMessage})
+}
+
 // GetLatestVersion returns the latest release version from GitHub without downloading assets.
 func (h *Handler) GetLatestVersion(c *gin.Context) {
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -61,7 +67,7 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, latestReleaseURL, nil)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "request_create_failed", "message": err.Error()})
+		latestVersionFailed(c, err)
 		return
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -69,7 +75,7 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "request_failed", "message": err.Error()})
+		latestVersionFailed(c, err)
 		return
 	}
 	defer func() {
@@ -80,13 +86,13 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		c.JSON(http.StatusBadGateway, gin.H{"error": "unexpected_status", "message": fmt.Sprintf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))})
+		latestVersionFailed(c, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
 		return
 	}
 
 	var info releaseInfo
 	if errDecode := json.NewDecoder(resp.Body).Decode(&info); errDecode != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "decode_failed", "message": errDecode.Error()})
+		latestVersionFailed(c, errDecode)
 		return
 	}
 
@@ -95,7 +101,7 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 		version = strings.TrimSpace(info.Name)
 	}
 	if version == "" {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "invalid_response", "message": "missing release version"})
+		latestVersionFailed(c, errors.New("missing release version"))
 		return
 	}
 
@@ -106,15 +112,7 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 func (h *Handler) GetDebug(c *gin.Context) { c.JSON(200, gin.H{"debug": h.cfg.Debug}) }
 func (h *Handler) PutDebug(c *gin.Context) { h.updateBoolField(c, func(v bool) { h.cfg.Debug = v }) }
 
-// UsageStatisticsEnabled
-func (h *Handler) GetUsageStatisticsEnabled(c *gin.Context) {
-	c.JSON(200, gin.H{"usage-statistics-enabled": h.cfg.UsageStatisticsEnabled})
-}
-func (h *Handler) PutUsageStatisticsEnabled(c *gin.Context) {
-	h.updateBoolField(c, func(v bool) { h.cfg.UsageStatisticsEnabled = v })
-}
-
-// UsageStatisticsEnabled
+// LoggingToFile
 func (h *Handler) GetLoggingToFile(c *gin.Context) {
 	c.JSON(200, gin.H{"logging-to-file": h.cfg.LoggingToFile})
 }
@@ -131,7 +129,7 @@ func (h *Handler) PutLogsMaxTotalSizeMB(c *gin.Context) {
 		Value *int `json:"value"`
 	}
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	value := *body.Value
@@ -151,7 +149,7 @@ func (h *Handler) PutErrorLogsMaxFiles(c *gin.Context) {
 		Value *int `json:"value"`
 	}
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	value := *body.Value
@@ -226,12 +224,12 @@ func (h *Handler) PutRoutingStrategy(c *gin.Context) {
 		Value *string `json:"value"`
 	}
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	normalized, ok := normalizeRoutingStrategy(*body.Value)
 	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid strategy"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose how to pick accounts: in turn, or one at a time."})
 		return
 	}
 	h.cfg.Routing.Strategy = normalized

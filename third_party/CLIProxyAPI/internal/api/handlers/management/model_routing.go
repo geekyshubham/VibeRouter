@@ -80,7 +80,7 @@ func readyAccounts(auths []*coreauth.Auth, now time.Time) map[string]int {
 func readModelIDList(c *gin.Context) ([]string, bool) {
 	data, err := c.GetRawData()
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return nil, false
 	}
 	var arr []string
@@ -99,7 +99,7 @@ func readModelIDList(c *gin.Context) ([]string, bool) {
 			return obj.Items, true
 		}
 	}
-	c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+	c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 	return nil, false
 }
 
@@ -188,7 +188,7 @@ func (h *Handler) PutModelFailover(c *gin.Context) {
 		Value *bool `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	h.mu.Lock()

@@ -59,8 +59,9 @@ type callbackForwarder struct {
 var (
 	callbackForwardersMu  sync.Mutex
 	callbackForwarders    = make(map[int]*callbackForwarder)
-	errAuthFileMustBeJSON = errors.New("auth file must be .json")
-	errAuthFileNotFound   = errors.New("auth file not found")
+	errAuthFileMustBeJSON = errors.New("Choose a file whose name ends in .json.")
+	errAuthFileNotFound   = errors.New(accountNotFoundMessage)
+	errAuthFileInvalid    = errors.New("That is not an account file. Choose one that VibeRouter saved.")
 )
 
 func extractLastRefreshTimestamp(meta map[string]any) (time.Time, bool) {
@@ -238,7 +239,7 @@ func (h *Handler) managementCallbackURL(path string) (string, error) {
 
 func (h *Handler) ListAuthFiles(c *gin.Context) {
 	if h == nil {
-		c.JSON(500, gin.H{"error": "handler not initialized"})
+		c.JSON(500, gin.H{"error": notReadyMessage})
 		return
 	}
 	if h.authManager == nil {
@@ -264,7 +265,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 func (h *Handler) GetAuthFileModels(c *gin.Context) {
 	name := c.Query("name")
 	if name == "" {
-		c.JSON(400, gin.H{"error": "name is required"})
+		c.JSON(400, gin.H{"error": accountMissingMessage})
 		return
 	}
 
@@ -312,7 +313,8 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 func (h *Handler) listAuthFilesFromDisk(c *gin.Context) {
 	entries, err := os.ReadDir(h.cfg.AuthDir)
 	if err != nil {
-		c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read auth dir: %v", err)})
+		log.WithError(err).Error("failed to read the accounts folder")
+		c.JSON(500, gin.H{"error": accountsUnreadableMessage})
 		return
 	}
 	files := make([]gin.H, 0)
@@ -639,23 +641,20 @@ func isUnsafeAuthFileName(name string) bool {
 // Upload auth file: multipart or raw JSON with ?name=
 func (h *Handler) UploadAuthFile(c *gin.Context) {
 	if h.authManager == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": notReadyMessage})
 		return
 	}
 	ctx := c.Request.Context()
 
 	fileHeaders, errMultipart := h.multipartAuthFileHeaders(c)
 	if errMultipart != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid multipart form: %v", errMultipart)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	if len(fileHeaders) == 1 {
 		if _, errUpload := h.storeUploadedAuthFile(ctx, fileHeaders[0]); errUpload != nil {
-			if errors.Is(errUpload, errAuthFileMustBeJSON) {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "file must be .json"})
-				return
-			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": errUpload.Error()})
+			status, message := uploadFailure(errUpload)
+			c.JSON(status, gin.H{"error": message})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -671,11 +670,8 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 				if file != nil {
 					failureName = filepath.Base(file.Filename)
 				}
-				msg := errUpload.Error()
-				if errors.Is(errUpload, errAuthFileMustBeJSON) {
-					msg = "file must be .json"
-				}
-				failed = append(failed, gin.H{"name": failureName, "error": msg})
+				_, message := uploadFailure(errUpload)
+				failed = append(failed, gin.H{"name": failureName, "error": message})
 				continue
 			}
 			uploaded = append(uploaded, name)
@@ -693,25 +689,26 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 		return
 	}
 	if c.ContentType() == "multipart/form-data" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "no files uploaded"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose an account file to add."})
 		return
 	}
 	name := strings.TrimSpace(c.Query("name"))
 	if isUnsafeAuthFileName(name) {
-		c.JSON(400, gin.H{"error": "invalid name"})
+		c.JSON(400, gin.H{"error": "Use a plain file name without folders."})
 		return
 	}
 	if !strings.HasSuffix(strings.ToLower(name), ".json") {
-		c.JSON(400, gin.H{"error": "name must end with .json"})
+		c.JSON(400, gin.H{"error": errAuthFileMustBeJSON.Error()})
 		return
 	}
 	data, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	if err = h.writeAuthFile(ctx, filepath.Base(name), data); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		status, message := uploadFailure(err)
+		c.JSON(status, gin.H{"error": message})
 		return
 	}
 	c.JSON(200, gin.H{"status": "ok"})
@@ -720,14 +717,15 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 // Delete auth files: single by name or all
 func (h *Handler) DeleteAuthFile(c *gin.Context) {
 	if h.authManager == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": notReadyMessage})
 		return
 	}
 	ctx := c.Request.Context()
 	if all := c.Query("all"); all == "true" || all == "1" || all == "*" {
 		entries, err := os.ReadDir(h.cfg.AuthDir)
 		if err != nil {
-			c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read auth dir: %v", err)})
+			log.WithError(err).Error("failed to read the accounts folder")
+			c.JSON(500, gin.H{"error": accountsUnreadableMessage})
 			return
 		}
 		deleted := 0
@@ -747,7 +745,8 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 			}
 			if err = os.Remove(full); err == nil {
 				if errDel := h.deleteTokenRecord(ctx, full); errDel != nil {
-					c.JSON(500, gin.H{"error": errDel.Error()})
+					log.WithError(errDel).Error("failed to remove an account")
+					c.JSON(500, gin.H{"error": removeFailedMessage})
 					return
 				}
 				deleted++
@@ -764,7 +763,7 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 		return
 	}
 	if len(names) == 0 {
-		c.JSON(400, gin.H{"error": "invalid name"})
+		c.JSON(400, gin.H{"error": accountMissingMessage})
 		return
 	}
 	if len(names) == 1 {
@@ -796,6 +795,17 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "deleted": len(deletedFiles), "files": deletedFiles})
+}
+
+// uploadFailure turns an upload error into an answer. Only errors the person can fix are shown.
+func uploadFailure(err error) (int, string) {
+	for _, known := range []error{errAuthFileMustBeJSON, errAuthFileInvalid} {
+		if errors.Is(err, known) {
+			return http.StatusBadRequest, known.Error()
+		}
+	}
+	log.WithError(err).Error("failed to add an account file")
+	return http.StatusInternalServerError, saveFailedMessage
 }
 
 func (h *Handler) multipartAuthFileHeaders(c *gin.Context) ([]*multipart.FileHeader, error) {
@@ -878,7 +888,7 @@ func requestedAuthFileNamesForDelete(c *gin.Context) ([]string, error) {
 
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read body")
+		return nil, errors.New(invalidBodyMessage)
 	}
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {
@@ -892,12 +902,12 @@ func requestedAuthFileNamesForDelete(c *gin.Context) ([]string, error) {
 	if body[0] == '[' {
 		var arrayBody []string
 		if err := json.Unmarshal(body, &arrayBody); err != nil {
-			return nil, fmt.Errorf("invalid request body")
+			return nil, errors.New(invalidBodyMessage)
 		}
 		return uniqueAuthFileNames(arrayBody), nil
 	}
 	if err := json.Unmarshal(body, &objectBody); err != nil {
-		return nil, fmt.Errorf("invalid request body")
+		return nil, errors.New(invalidBodyMessage)
 	}
 
 	out := make([]string, 0, len(objectBody.Names)+1)
@@ -931,7 +941,7 @@ func uniqueAuthFileNames(names []string) []string {
 func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string, int, error) {
 	name = strings.TrimSpace(name)
 	if isUnsafeAuthFileName(name) {
-		return "", http.StatusBadRequest, fmt.Errorf("invalid name")
+		return "", http.StatusBadRequest, errors.New(accountMissingMessage)
 	}
 
 	targetPath := filepath.Join(h.cfg.AuthDir, filepath.Base(name))
@@ -951,10 +961,12 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 		if os.IsNotExist(errRemove) {
 			return filepath.Base(name), http.StatusNotFound, errAuthFileNotFound
 		}
-		return filepath.Base(name), http.StatusInternalServerError, fmt.Errorf("failed to remove file: %w", errRemove)
+		log.WithError(errRemove).Error("failed to remove an account")
+		return filepath.Base(name), http.StatusInternalServerError, errors.New(removeFailedMessage)
 	}
 	if errDeleteRecord := h.deleteTokenRecord(ctx, targetPath); errDeleteRecord != nil {
-		return filepath.Base(name), http.StatusInternalServerError, errDeleteRecord
+		log.WithError(errDeleteRecord).Error("failed to remove an account")
+		return filepath.Base(name), http.StatusInternalServerError, errors.New(removeFailedMessage)
 	}
 	if targetID != "" {
 		h.disableAuth(ctx, targetID)
@@ -1050,7 +1062,7 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 	}
 	metadata := make(map[string]any)
 	if err := json.Unmarshal(data, &metadata); err != nil {
-		return nil, fmt.Errorf("invalid auth file: %w", err)
+		return nil, fmt.Errorf("%w (%v)", errAuthFileInvalid, err)
 	}
 	provider, _ := metadata["type"].(string)
 	if provider == "" {
@@ -1114,7 +1126,7 @@ func (h *Handler) upsertAuthRecord(ctx context.Context, auth *coreauth.Auth) err
 // PatchAuthFileStatus toggles the disabled state of an auth file
 func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 	if h.authManager == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": notReadyMessage})
 		return
 	}
 
@@ -1123,17 +1135,17 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 		Disabled *bool  `json:"disabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": accountMissingMessage})
 		return
 	}
 	if req.Disabled == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "disabled is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Say whether to turn the account on or off."})
 		return
 	}
 
@@ -1154,7 +1166,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 	}
 
 	if targetAuth == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
+		c.JSON(http.StatusNotFound, gin.H{"error": accountNotFoundMessage})
 		return
 	}
 
@@ -1170,7 +1182,8 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 	targetAuth.UpdatedAt = time.Now()
 
 	if _, err := h.authManager.Update(ctx, targetAuth); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth: %v", err)})
+		log.WithError(err).Error("failed to save an account")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": saveFailedMessage})
 		return
 	}
 
@@ -1180,7 +1193,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 // PatchAuthFileFields updates arbitrary metadata fields of an auth file.
 func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	if h.authManager == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": notReadyMessage})
 		return
 	}
 
@@ -1188,23 +1201,23 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.UseNumber()
 	if err := decoder.Decode(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
 	nameRaw, ok := req["name"]
 	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": accountMissingMessage})
 		return
 	}
 	var nameValue string
 	if err := json.Unmarshal(nameRaw, &nameValue); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": accountMissingMessage})
 		return
 	}
 	name := strings.TrimSpace(nameValue)
 	if name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": accountMissingMessage})
 		return
 	}
 	delete(req, "name")
@@ -1226,7 +1239,7 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	}
 
 	if targetAuth == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
+		c.JSON(http.StatusNotFound, gin.H{"error": accountNotFoundMessage})
 		return
 	}
 
@@ -1235,12 +1248,12 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	for key, rawValue := range req {
 		fieldPath := strings.TrimSpace(key)
 		if fieldPath == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "field name is required"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		value, errDecode := decodeAuthFileFieldValue(rawValue)
 		if errDecode != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid field %s", fieldPath)})
+			c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		if targetAuth.Metadata == nil {
@@ -1250,7 +1263,7 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		if fieldPath == "headers" {
 			applyAuthFileHeadersPatch(targetAuth, value)
 		} else if errSet := setAuthFileMetadataValue(targetAuth.Metadata, fieldPath, value); errSet != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": errSet.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		if root := rootAuthFileField(fieldPath); root != "" {
@@ -1263,14 +1276,15 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	}
 
 	if !changed {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "no fields to update"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Say what to change about the account."})
 		return
 	}
 
 	targetAuth.UpdatedAt = time.Now()
 
 	if _, err := h.authManager.Update(ctx, targetAuth); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth: %v", err)})
+		log.WithError(err).Error("failed to save an account")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": saveFailedMessage})
 		return
 	}
 
