@@ -152,7 +152,7 @@ func TestDeleteAmpUpstreamURL(t *testing.T) {
 	}
 }
 
-// TestGetAmpUpstreamAPIKey verifies GET /v0/management/ampcode/upstream-api-key returns the API key.
+// TestGetAmpUpstreamAPIKey verifies GET /v0/management/ampcode/upstream-api-key returns the API key masked.
 func TestGetAmpUpstreamAPIKey(t *testing.T) {
 	h, _ := newAmpTestHandler(t)
 	r := setupAmpRouter(h)
@@ -171,8 +171,8 @@ func TestGetAmpUpstreamAPIKey(t *testing.T) {
 	}
 
 	key := resp["upstream-api-key"].(string)
-	if key != "test-api-key-12345" {
-		t.Errorf("expected key %q, got %q", "test-api-key-12345", key)
+	if key != "test...2345" {
+		t.Errorf("expected key %q, got %q", "test...2345", key)
 	}
 }
 
@@ -233,8 +233,8 @@ func TestPutAmpUpstreamAPIKeys_PersistsAndReturns(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("failed to unmarshal response: %v", err)
 	}
-	if got := resp["ampcode"].UpstreamAPIKeys; len(got) != 1 || got[0].UpstreamAPIKey != "u1" {
-		t.Fatalf("expected upstream-api-keys to be present after update, got %#v", got)
+	if got := resp["ampcode"].UpstreamAPIKeys; len(got) != 1 || got[0].UpstreamAPIKey == "" || got[0].UpstreamAPIKey == "u1" {
+		t.Fatalf("expected upstream-api-keys to be present and masked after update, got %#v", got)
 	}
 }
 
@@ -691,7 +691,7 @@ func TestDeleteAmpUpstreamURL_VerifyState(t *testing.T) {
 
 // TestPutAmpUpstreamAPIKey_VerifyState verifies PUT updates API key and persists state.
 func TestPutAmpUpstreamAPIKey_VerifyState(t *testing.T) {
-	h, _ := newAmpTestHandler(t)
+	h, configPath := newAmpTestHandler(t)
 	r := setupAmpRouter(h)
 
 	body := `{"value": "new-secret-api-key-xyz"}`
@@ -713,8 +713,16 @@ func TestPutAmpUpstreamAPIKey_VerifyState(t *testing.T) {
 		t.Fatalf("failed to unmarshal: %v", err)
 	}
 
-	if resp["upstream-api-key"] != "new-secret-api-key-xyz" {
-		t.Errorf("expected %q, got %q", "new-secret-api-key-xyz", resp["upstream-api-key"])
+	if resp["upstream-api-key"] != "new-...-xyz" {
+		t.Errorf("expected the masked key %q, got %q", "new-...-xyz", resp["upstream-api-key"])
+	}
+
+	loaded, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("failed to load config from disk: %v", err)
+	}
+	if loaded.AmpCode.UpstreamAPIKey != "new-secret-api-key-xyz" {
+		t.Errorf("expected the whole key in the config, got %q", loaded.AmpCode.UpstreamAPIKey)
 	}
 }
 
