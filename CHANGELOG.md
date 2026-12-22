@@ -21,7 +21,6 @@ This release closes security problems in every earlier version. Please update. V
 
 ### Added
 - Update checks. VibeRouter looks for a new version once a day and installs it after you agree. Copies built from source link to the download page.
-- Releases are signed and checked by Apple, so macOS opens them normally.
 - A welcome screen that finds logins you already have.
 - Alerts when a limit is nearly used up, when it resets, and when an account needs a new sign-in. The panel also says when a limit will run out at the current pace.
 - A sign-in button on accounts whose login has ended, instead of "try again in a moment".
