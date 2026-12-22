@@ -8,9 +8,9 @@
    ========================================================================== */
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { clientEndpoints } from '../lib/apiClient';
 import { useUsageDaily } from '../lib/useUsageDaily';
-import { useAccessKeys, useAuthFiles, useRouting } from '../lib/useConsoleData';
+import { useAccessKeys, useAuthFiles, useClientInfo, useRouting } from '../lib/useConsoleData';
+import { hasFailed } from '../lib/useManagementQuery';
 import { accountState } from '../lib/health';
 import { num, plural, todayKey, tokens, usd } from '../lib/format';
 import { useOnline } from '../context/OnlineContext';
@@ -19,8 +19,19 @@ import Icon from '../lib/icons';
 import SectionHeader from '../components/SectionHeader';
 import LoadingBlock from '../components/LoadingBlock';
 import CopyButton from '../components/CopyButton';
+import QueryError, { StaleNotice } from '../components/QueryError';
 import ActivityChart from '../components/ActivityChart';
 import UsageByDatePanel from '../components/UsageByDatePanel';
+
+function EndpointRow({ name, url, failed }: { name: string; url: string; failed: boolean }) {
+  return (
+    <div className="endpoint-row">
+      <span className="lbl">{name}</span>
+      <code title={url}>{url || (failed ? 'could not be loaded' : '…')}</code>
+      {url && <CopyButton value={url} label={`Copy ${name} base URL`} toastText="Base URL copied" />}
+    </div>
+  );
+}
 
 function Kpi({
   to,
@@ -61,11 +72,13 @@ export default function OverviewTab() {
   const navigate = useNavigate();
   const { online } = useOnline();
   const { resetToToday } = useUsageDay();
-  const { files, isLoading: filesLoading } = useAuthFiles();
+  const auth = useAuthFiles();
+  const { files } = auth;
   const routing = useRouting();
-  const { keys } = useAccessKeys();
+  const access = useAccessKeys();
   const today = useUsageDaily(todayKey());
-  const ep = clientEndpoints();
+  const client = useClientInfo();
+  const ep = client.endpoints;
 
   const active = files.filter((f) => accountState(f) === 'active');
   const issues = files.filter((f) => accountState(f) === 'issue');
@@ -73,35 +86,33 @@ export default function OverviewTab() {
   const providers = new Set(models.flatMap((m) => m.providers ?? []).filter(Boolean));
 
   const steps = [
-    {
-      done: files.length > 0,
-      title: 'Sign in to a provider',
-      desc: 'Add Claude, Codex, Gemini, Copilot and more from the VibeRouter menu bar.',
-      to: '/accounts',
-    },
+    { done: files.length > 0, title: 'Sign in to a provider', desc: 'Add the plans you pay for, such as Claude, Codex or Antigravity.', to: '/accounts?add=1' },
     {
       done: models.length > 0,
       title: 'Check which models are served',
       desc: models.length ? `${plural(models.length, 'model')} available` : 'Models appear once an account is signed in.',
       to: '/models',
     },
-    {
-      done: keys.length > 0,
-      title: 'Require an access key',
-      desc: 'Optional on localhost. Needed if anything else on your network can reach the proxy.',
-      to: '/keys?new=1',
-    },
   ];
-  const setupDone = steps.every((s) => s.done);
+  const known = auth.data !== undefined && routing.data !== undefined;
+  const setupDone = !known || steps.every((s) => s.done);
 
-  const healthy = online && issues.length === 0;
-  const headline = !online
-    ? 'The proxy is not responding'
-    : files.length === 0
-      ? 'Ready — add an account to start routing'
-      : issues.length
-        ? `${plural(issues.length, 'account')} need${issues.length === 1 ? 's' : ''} attention`
-        : `Routing ${plural(models.length, 'model')} across ${plural(providers.size, 'provider')}`;
+  // Tools use their own address, so the console can work while they cannot connect.
+  const portDown = client.data?.client_port_ok === false;
+  const healthy = online && known && !portDown && issues.length === 0;
+  const [state, headline] = !online
+    ? ['Not running', 'The proxy is not answering']
+    : portDown
+      ? ['Tools cannot connect', `Nothing answers at ${ep.anthropic}`]
+      : !known
+        ? auth.isError || routing.isError
+          ? ['Status unknown', 'Accounts and models could not be loaded']
+          : ['Checking', 'Loading accounts and models…']
+        : issues.length
+          ? ['Running with issues', `${plural(issues.length, 'account')} need${issues.length === 1 ? 's' : ''} attention`]
+          : files.length === 0
+            ? ['Running', 'Add an account to start']
+            : ['Everything works', `${plural(models.length, 'model')} from ${plural(providers.size, 'provider')}`];
 
   return (
     <section className="view" aria-labelledby="page-title">
@@ -113,15 +124,20 @@ export default function OverviewTab() {
         <div>
           <div className={`hero-state ${healthy ? '' : 'warn'}`}>
             <span className={`dot ${healthy ? 'ok live' : 'warn'}`} aria-hidden />
-            {online ? (healthy ? 'All systems normal' : 'Running with issues') : 'Offline'}
+            {state}
           </div>
           <h2 className="hero-title">{headline}</h2>
           <p className="hero-sub">
-            Point Claude Code, Factory, Cursor, or any OpenAI-compatible tool at the endpoint on the right. VibeRouter
-            picks a signed-in account for every request.
+            {portDown
+              ? 'Restart VibeRouter. If this stays, another program is using the port that your tools connect to.'
+              : 'Point your coding tools at the address shown here. VibeRouter picks a signed-in account for every request.'}
           </p>
           <div className="hero-actions">
-            <button className="btn btn-primary" onClick={() => navigate('/playground')}>
+            <button className="btn btn-primary" onClick={() => navigate('/tools')}>
+              <Icon.Plug />
+              Set up a tool
+            </button>
+            <button className="btn btn-glass" onClick={() => navigate('/playground')}>
               <Icon.Send />
               Send a test request
             </button>
@@ -139,21 +155,13 @@ export default function OverviewTab() {
           </div>
         </div>
 
-        <div className="endpoint-card" aria-label="Client endpoints">
+        <div className="endpoint-card" role="group" aria-label="Addresses for your tools">
           <div className="label">Point your tools here</div>
-          <div className="endpoint-row">
-            <span className="lbl">Anthropic</span>
-            <code title={ep.anthropic}>{ep.anthropic}</code>
-            <CopyButton value={ep.anthropic} label="Copy Anthropic base URL" toastText="Base URL copied" />
-          </div>
-          <div className="endpoint-row">
-            <span className="lbl">OpenAI</span>
-            <code title={ep.openai}>{ep.openai}</code>
-            <CopyButton value={ep.openai} label="Copy OpenAI base URL" toastText="Base URL copied" />
-          </div>
+          <EndpointRow name="Anthropic" url={ep.anthropic} failed={hasFailed(client)} />
+          <EndpointRow name="OpenAI" url={ep.openai} failed={hasFailed(client)} />
           <div className="endpoint-row">
             <span className="lbl">API key</span>
-            <code>{keys.length ? 'one of your access keys' : 'any value works'}</code>
+            <code>{!access.loaded ? '…' : access.required ? 'an access key' : 'any value works'}</code>
             <Link to="/keys" className="icon-btn" aria-label="Manage access keys" title="Manage access keys">
               <Icon.ChevronRight />
             </Link>
@@ -161,7 +169,12 @@ export default function OverviewTab() {
         </div>
       </div>
 
-      {filesLoading || routing.isLoading ? (
+      <StaleNotice what="accounts" query={auth} />
+      <StaleNotice what="models" query={routing} />
+      {hasFailed(auth) && <QueryError what="accounts" query={auth} />}
+      {hasFailed(routing) && <QueryError what="models" query={routing} />}
+
+      {auth.isLoading || routing.isLoading ? (
         <div className="grid g-kpi">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="skel" style={{ height: 124, borderRadius: 'var(--r-card)' }} />
@@ -173,32 +186,32 @@ export default function OverviewTab() {
             to="/accounts"
             Glyph={Icon.Users}
             label="Accounts"
-            value={num(files.length)}
-            sub={issues.length ? `${num(issues.length)} need attention` : files.length ? `${num(active.length)} active` : 'None signed in'}
+            value={auth.data ? num(files.length) : '—'}
+            sub={!auth.data ? 'Not loaded' : issues.length ? `${num(issues.length)} need attention` : files.length ? `${num(active.length)} active` : 'None signed in'}
             tone={issues.length ? 'warn' : active.length ? 'ok' : undefined}
           />
           <Kpi
             to="/models"
             Glyph={Icon.Boxes}
             label="Models served"
-            value={num(models.length)}
-            sub={`${plural(providers.size, 'provider')}`}
+            value={routing.data ? num(models.length) : '—'}
+            sub={routing.data ? plural(providers.size, 'provider') : 'Not loaded'}
           />
           <Kpi
             to="/overview#usage-title"
             onClick={resetToToday}
             Glyph={Icon.Activity}
             label="Estimated spend today"
-            value={!today.isError && today.data ? usd(today.data.totalCostUSD) : '—'}
-            sub={today.isError ? 'Usage history unavailable' : today.data ? `${tokens(today.data.totalTokens)} tokens${today.data.totalEstimatedTokens ? ` + ${tokens(today.data.totalEstimatedTokens)} estimated` : ''}` : 'Loading…'}
+            value={today.data ? usd(today.data.totalCostUSD) : '—'}
+            sub={hasFailed(today) ? 'Usage history unavailable' : today.data ? `${tokens(today.data.totalTokens)} tokens${today.data.totalEstimatedTokens ? ` + ${tokens(today.data.totalEstimatedTokens)} estimated` : ''}` : 'Loading…'}
           />
           <Kpi
             to="/keys"
             Glyph={Icon.Shield}
             label="Access"
-            value={keys.length ? 'Key required' : 'Open'}
-            sub={keys.length ? plural(keys.length, 'access key') : 'Local clients need no key'}
-            tone={keys.length ? 'ok' : undefined}
+            value={!access.loaded ? '—' : access.required ? 'Key required' : 'Open'}
+            sub={!access.loaded ? 'Not loaded' : access.keys.length ? plural(access.keys.length, 'access key') : access.required ? 'Tools VibeRouter set up have one' : 'Tools on this computer need no key'}
+            tone={access.required ? 'ok' : undefined}
           />
         </div>
       )}
@@ -208,8 +221,8 @@ export default function OverviewTab() {
           <SectionHeader
             id="activity-title"
             Glyph={Icon.Zap}
-            title="Backend traffic"
-            sub="Since backend restart · excludes direct Kiro and local CLI sessions"
+            title="Recent traffic"
+            sub="Since VibeRouter started · without Kiro in Claude Code and tools that use their own login"
             actions={
               <Link to="/accounts" className="btn btn-ghost btn-sm">
                 By account
@@ -217,7 +230,7 @@ export default function OverviewTab() {
               </Link>
             }
           />
-          {filesLoading ? (
+          {auth.isLoading ? (
             <LoadingBlock rows={1} height={150} />
           ) : files.length ? (
             <ActivityChart files={files} />
