@@ -20,9 +20,13 @@ final class ClaudeProtocolTests: XCTestCase {
             XCTAssertEqual(env["ANTHROPIC_DEFAULT_\(family)_MODEL"] as? String, "claude-\(family.lowercased())-5-5")
         }
         XCTAssertEqual(env["KEEP"] as? String, "value")
-        // Kiro Opus 5.5 is the launch default whenever the proxy publishes it.
-        XCTAssertEqual(updated["model"] as? String, "kiro/claude-opus-5.5")
-        XCTAssertEqual(options.first?["model"] as? String, "kiro/claude-opus-5.5")
+        // The user's choice stays while it is offered, and is listed first.
+        XCTAssertEqual(updated["model"] as? String, "gpt-6.1-sol")
+        XCTAssertEqual(options.first?["model"] as? String, "gpt-6.1-sol")
+        // Without a choice, or when it is gone, Kiro Opus 5.5 is the default.
+        for root in [[:], ["model": "gone-model"]] {
+            XCTAssertEqual(CLIHarnessAutoconfigure.refreshedClaudePicker(root: root, catalog: catalog)?["model"] as? String, "kiro/claude-opus-5.5")
+        }
         XCTAssertEqual(updated["permissions"] as? [String: Bool], ["keep": true])
     }
 
@@ -74,9 +78,9 @@ final class ClaudeProtocolTests: XCTestCase {
         try write(".gemini/settings.json", ["env": ["GEMINI_API_BASE": "http://127.0.0.1:8317/v1"],
             "modelConfigs": ["customAliases": ["personal": ["modelConfig": ["model": "personal"]],
                                                "viberouter/disabled-model": ["modelConfig": ["model": "disabled-model"]]]]])
-        let codex = home.appendingPathComponent(".codex/config.toml")
+        let codex = home.appendingPathComponent(".codex/viberouter.config.toml")
         try FileManager.default.createDirectory(at: codex.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "[profiles.viberouter]\nmodel_catalog_json = \"viberouter-models.json\"\n".write(to: codex, atomically: true, encoding: .utf8)
+        try "model_provider = \"viberouter\"\n".write(to: codex, atomically: true, encoding: .utf8)
         XCTAssertTrue(CLIHarnessAutoconfigure.refreshManagedModelPickers(home: home, catalog: enabledCatalog))
         let expected = Set(enabledCatalog.compactMap { $0["id"] as? String })
         let claude = try read(".claude/settings.viberouter.json")
@@ -87,12 +91,14 @@ final class ClaudeProtocolTests: XCTestCase {
         XCTAssertEqual(Set((providers["viberouter"]?["models"] as? [String: Any] ?? [:]).keys), expected)
         let factory = try XCTUnwrap(try read(".factory/config.json")["custom_models"] as? [[String: Any]])
         XCTAssertTrue(factory.contains { $0["model"] as? String == "personal" })
-        XCTAssertEqual(Set(factory.filter { ($0["model_display_name"] as? String)?.hasPrefix("VP:") == true }.compactMap { $0["model"] as? String }), expected)
+        XCTAssertEqual(Set(factory.filter { ($0["model_display_name"] as? String)?.hasPrefix("VibeRouter: [") == true }.compactMap { $0["model"] as? String }), expected)
         let codexModels = try XCTUnwrap(try read(".codex/viberouter-models.json")["models"] as? [[String: Any]])
         XCTAssertEqual(Set(codexModels.compactMap { $0["slug"] as? String }), expected)
-        let aliases = (try read(".gemini/settings.json")["modelConfigs"] as? [String: Any])?["customAliases"] as? [String: Any] ?? [:]
-        XCTAssertNotNil(aliases["personal"])
-        XCTAssertEqual(Set(aliases.keys.filter { $0.hasPrefix("viberouter/") }), Set(expected.map { "viberouter/" + $0 }))
+        func aliases(_ file: String) throws -> [String: Any] {
+            (try read(file)["modelConfigs"] as? [String: Any])?["customAliases"] as? [String: Any] ?? [:]
+        }
+        XCTAssertEqual(Set(try aliases(".gemini/settings.json").keys), ["personal"])
+        XCTAssertEqual(Set(try aliases(".gemini-viberouter/.gemini/settings.json").keys.filter { $0.hasPrefix("viberouter/") }), Set(expected.map { "viberouter/" + $0 }))
         // Turning every model off is a successful empty catalog, not a failed fetch.
         XCTAssertTrue(CLIHarnessAutoconfigure.refreshManagedModelPickers(home: home, catalog: []))
         let empty = try read(".claude/settings.viberouter.json")
@@ -191,10 +197,12 @@ final class ClaudeProtocolTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let launcher = directory.appendingPathComponent("claude-viberouter")
-        try CLIHarnessAutoconfigure.claudeVibeRouterLauncher(baseURL: "http://127.0.0.1:8317", apiKey: "fixture")
-            .write(to: launcher, atomically: true, encoding: .utf8)
+        try ToolLauncher.claude.script.write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        try #"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8317","ANTHROPIC_AUTH_TOKEN":"fixture"}}"#
+            .write(to: directory.appendingPathComponent(".claude/settings.viberouter.json"), atomically: true, encoding: .utf8)
         for (name, contents) in [
-            "curl": "#!/bin/bash\nexit 0\n",
+            "curl": "#!/bin/bash\nprintf 200\n",
             "viberouter": "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$HOME/refresh-calls\"\n",
             "claude": "#!/bin/bash\nprintf 'server=%s\\nconfig=%s\\n' \"$CLAUDE_CODE_AUTO_MODE_SERVER\" \"$CLAUDE_CONFIG_DIR\"\nprintf '<%s>\\n' \"$@\"\n",
         ] {

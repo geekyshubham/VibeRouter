@@ -1,6 +1,6 @@
 import Foundation
 
-/// Detected coding CLI / IDE harness that can point at the local VibeRouter.
+/// A coding tool on this Mac that can send its requests through VibeRouter.
 struct CLIHarness: Identifiable, Equatable {
     enum Kind: String, CaseIterable, Identifiable {
         case claudeCode
@@ -8,8 +8,6 @@ struct CLIHarness: Identifiable, Equatable {
         case openCode
         case geminiCLI
         case factory
-        case kiroCLI
-        case amp
 
         var id: String { rawValue }
 
@@ -20,8 +18,6 @@ struct CLIHarness: Identifiable, Equatable {
             case .openCode: return "OpenCode"
             case .geminiCLI: return "Gemini CLI"
             case .factory: return "Factory (Droid)"
-            case .kiroCLI: return "Kiro CLI"
-            case .amp: return "Amp CLI"
             }
         }
 
@@ -32,177 +28,247 @@ struct CLIHarness: Identifiable, Equatable {
             case .openCode: return "chevron.left.forwardslash.chevron.right"
             case .geminiCLI: return "sparkles"
             case .factory: return "hammer"
-            case .kiroCLI: return "bolt.fill"
-            case .amp: return "waveform.path"
             }
         }
 
-        var supportsAutoconfigure: Bool {
+        fileprivate var commands: [String] {
             switch self {
-            case .claudeCode, .codex, .openCode, .geminiCLI, .factory: return true
-            case .kiroCLI, .amp: return false // Kiro is a *source* subscription; Amp is special-cased upstream
+            case .claudeCode: return ["claude"]
+            case .codex: return ["codex"]
+            case .openCode: return ["opencode"]
+            case .geminiCLI: return ["gemini"]
+            case .factory: return ["droid", "factory"]
             }
         }
 
-        var notes: String {
+        /// What Connect will do, in the user's terms.
+        var connectNote: String {
             switch self {
-            case .claudeCode:
-                return "Writes ~/.claude/settings.viberouter.json + ~/bin/claude-viberouter (isolates proxy sessions in ~/.claude-viberouter)"
-            case .codex:
-                return "Adds a VibeRouter model_provider in ~/.codex/config.toml"
-            case .openCode:
-                return "Adds a viberouter provider in ~/.config/opencode/opencode.json"
-            case .geminiCLI:
-                return "Sets GEMINI_API_BASE / GOOGLE_GEMINI_BASE_URL in ~/.gemini/settings.json"
-            case .factory:
-                return "Writes custom_models base_url in ~/.factory/config.json"
-            case .kiroCLI:
-                return "Kiro is a provider you connect in Settings (source), not a client harness"
-            case .amp:
-                return "Amp management traffic is handled by the proxy when pointed at localhost"
+            case .claudeCode: return "Adds a claude-viberouter command. The claude command keeps your own sign-in."
+            case .codex: return "Adds a Codex profile named viberouter. Codex keeps your own sign-in by default."
+            case .openCode: return "Adds VibeRouter's models to OpenCode."
+            case .geminiCLI: return "Adds a gemini-viberouter command. The gemini command keeps your own sign-in."
+            case .factory: return "Adds VibeRouter's models to Droid."
+            }
+        }
+
+        /// The step left for the user once the tool is connected.
+        func usage(home: URL) -> String {
+            switch self {
+            case .claudeCode: return "In Terminal, run: \(ToolLauncher.claude.installedPath(home: home) ?? "~/bin/claude-viberouter")"
+            case .codex: return "In Terminal, run: codex --profile viberouter"
+            case .openCode: return "In OpenCode, pick a model that starts with [VibeRouter]."
+            case .geminiCLI: return "In Terminal, run: \(ToolLauncher.gemini.installedPath(home: home) ?? "~/bin/gemini-viberouter")"
+            case .factory: return "In Droid, pick a model that starts with VibeRouter."
             }
         }
     }
 
     let kind: Kind
-    let binaryPath: String?
-    let configPath: String?
     let isInstalled: Bool
-    /// True when config already points at our proxy host/port.
-    let isConfigured: Bool
+    let isConnected: Bool
+    /// One line under the tool's name.
     let detail: String
 
     var id: String { kind.rawValue }
 }
 
-/// Discovers local coding CLIs and rewrites their config to use VibeRouter.
+/// Connects coding tools to VibeRouter and disconnects them again. Everything written is either in a
+/// file of our own or under our own name inside the tool's file, so it can be taken out exactly.
 enum CLIHarnessAutoconfigure {
-    static let dummyAPIKey = "viberouter"
+    typealias Kind = CLIHarness.Kind
+
     private static let backupSuffix = ".viberouter-bak"
+    static let defaultPort = 8317
+    private static var userHome: URL { FileManager.default.homeDirectoryForCurrentUser }
+
+    /// The port tools connect to. The `viberouter` command reads the app's setting too.
+    static var clientPort: Int {
+        let stored = CFPreferencesCopyAppValue("clientPort" as CFString, ToolLauncher.appBundleID as CFString) as? Int
+        return stored.flatMap { (1...65_535).contains($0) ? $0 : nil } ?? defaultPort
+    }
+
+    /// This install's key. A temporary home, as in tests, gets a key of its own.
+    static func apiKey(home: URL) -> String {
+        home.standardizedFileURL == userHome.standardizedFileURL
+            ? LocalAPIKey.current
+            : SecretFile.loadOrCreate(at: home.appendingPathComponent(".cli-proxy-api/local-api-key.txt"), prefix: "vr-")
+    }
+
+    /// Keys VibeRouter wrote before. Any other key in a tool's settings is the user's choice.
+    static func isOwnKey(_ value: String) -> Bool { value == LocalAPIKey.legacyShared || value.hasPrefix("vr-") }
+
+    // MARK: - Files
+
+    private enum Files {
+        static func claudeSettings(_ home: URL) -> URL { home.appendingPathComponent(".claude/settings.viberouter.json") }
+        static func codexConfig(_ home: URL) -> URL { home.appendingPathComponent(".codex/config.toml") }
+        static func codexProfile(_ home: URL) -> URL { home.appendingPathComponent(".codex/viberouter.config.toml") }
+        static func codexCatalog(_ home: URL) -> URL { home.appendingPathComponent(".codex/viberouter-models.json") }
+        static func openCode(_ home: URL) -> [URL] {
+            ["opencode.json", "opencode.jsonc"].map { home.appendingPathComponent(".config/opencode/" + $0) }
+        }
+        static func gemini(_ home: URL) -> URL { home.appendingPathComponent(".gemini/settings.json") }
+        static func routedGemini(_ home: URL) -> URL { home.appendingPathComponent(".gemini-viberouter/.gemini/settings.json") }
+        static func routedGeminiEnv(_ home: URL) -> URL { home.appendingPathComponent(".gemini-viberouter/.gemini/.env") }
+        static func factory(_ home: URL) -> URL { home.appendingPathComponent(".factory/config.json") }
+        static func t3(_ home: URL) -> URL { home.appendingPathComponent(".t3/userdata/settings.json") }
+    }
 
     // MARK: - Discovery
 
-    static func discover(proxyPort: Int = 8317) -> [CLIHarness] {
-        CLIHarness.Kind.allCases.map { kind in
-            let binary = resolveBinary(for: kind)
-            let config = resolveConfigPath(for: kind)
-            let installed = binary != nil
-                || (config.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
-            let configured = isConfigured(kind: kind, configURL: config, proxyPort: proxyPort)
-            let detail: String = {
-                if let binary { return binary }
-                if let config { return config.path }
-                return "Not found"
-            }()
+    static func discover(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [CLIHarness] {
+        Kind.allCases.map { kind in
+            let connected = isConnected(kind, home: home)
             return CLIHarness(
                 kind: kind,
-                binaryPath: binary,
-                configPath: config?.path,
-                isInstalled: installed,
-                isConfigured: configured,
-                detail: detail
+                isInstalled: ToolLocator.executable(kind.commands, home: home) != nil || configExists(kind, home: home),
+                isConnected: connected,
+                detail: connected ? kind.usage(home: home) : kind.connectNote
             )
         }
     }
 
-    // MARK: - Autoconfigure
-
-    @discardableResult
-    static func autoconfigure(_ kind: CLIHarness.Kind, proxyPort: Int = 8317) throws -> String {
-        guard kind.supportsAutoconfigure else {
-            throw AutoconfigureError.notSupported(kind.displayName)
-        }
-        let base = "http://127.0.0.1:\(proxyPort)"
-        let baseV1 = "\(base)/v1"
+    private static func configExists(_ kind: Kind, home: URL) -> Bool {
         switch kind {
-        case .claudeCode:
-            try configureClaudeCode(baseURL: base, apiKey: dummyAPIKey, proxyPort: proxyPort)
-            return "Claude Code → claude-viberouter (\(base))"
-        case .codex:
-            try configureCodex(baseURL: baseV1, apiKey: dummyAPIKey, proxyPort: proxyPort)
-            return "Codex → \(baseV1)"
-        case .openCode:
-            try configureOpenCode(baseURL: baseV1, apiKey: dummyAPIKey, proxyPort: proxyPort)
-            return "OpenCode → \(baseV1)"
-        case .geminiCLI:
-            try configureGemini(baseURL: baseV1, apiKey: dummyAPIKey, proxyPort: proxyPort)
-            return "Gemini CLI → \(baseV1)"
-        case .factory:
-            try configureFactory(baseURL: base, apiKey: dummyAPIKey, proxyPort: proxyPort)
-            return "Factory → \(base)"
-        case .kiroCLI, .amp:
-            throw AutoconfigureError.notSupported(kind.displayName)
+        case .claudeCode: return ToolFile.exists(home.appendingPathComponent(".claude/settings.json"))
+        case .codex: return ToolFile.exists(Files.codexConfig(home))
+        case .openCode: return Files.openCode(home).contains(where: ToolFile.exists)
+        case .geminiCLI: return ToolFile.exists(Files.gemini(home))
+        case .factory: return ToolFile.exists(Files.factory(home))
         }
     }
 
-    static func autoconfigureAll(proxyPort: Int = 8317) -> (ok: [String], failed: [String]) {
+    static func isConnected(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        switch kind {
+        case .claudeCode:
+            return isLoopback(readDocument(Files.claudeSettings(home))?.value(["env", "ANTHROPIC_BASE_URL"]))
+        case .codex:
+            return ToolFile.exists(Files.codexProfile(home)) || codexConfig(home).map(hasOldCodexSetup) == true
+        case .openCode:
+            return Files.openCode(home).contains { isLoopback(readDocument($0)?.value(openCodeBaseURL)) }
+        case .geminiCLI:
+            return ToolFile.exists(Files.routedGeminiEnv(home)) || isLoopback(readDocument(Files.gemini(home))?.value(["env", "GEMINI_API_BASE"]))
+        case .factory:
+            return (readDocument(Files.factory(home))?.value(["custom_models"]) as? [[String: Any]])?.contains(where: isOwnFactoryModel) == true
+        }
+    }
+
+    private static func readDocument(_ url: URL) -> JSONCDocument? { ToolFile.text(url).flatMap { try? JSONCDocument($0) } }
+
+    /// Throws instead of starting over when the file is there but cannot be read, so a damaged
+    /// settings file is never replaced by a stub.
+    private static func documentForEditing(_ url: URL) throws -> JSONCDocument {
+        guard ToolFile.exists(url) else { return try JSONCDocument("") }
+        guard let document = readDocument(url) else { throw AutoconfigureError.unparseableConfig(url.path) }
+        return document
+    }
+
+    private static func save(_ document: JSONCDocument, to url: URL, mode: Int? = 0o600) throws {
+        guard ToolFile.text(url) != document.text else { return }
+        try ToolFile.write(document.text, to: url, mode: mode)
+    }
+
+    private static func isLoopback(_ value: Any?) -> Bool {
+        guard let host = (value as? String).flatMap({ URL(string: $0)?.host }) else { return false }
+        return LocalRequestGuard.isLoopback(hostPort: host)
+    }
+
+    /// Only our own name on this Mac is not enough to call a setting ours in a shared place such as
+    /// the main Claude settings: another local gateway may be on another port.
+    private static func isLocalProxyURL(_ value: String, ports: Set<Int>) -> Bool {
+        isLoopback(value) && URL(string: value)?.port.map(ports.contains) == true
+    }
+
+    // MARK: - Connect
+
+    /// Returns what happened and what is left for the user to do.
+    @discardableResult
+    static func autoconfigure(_ kind: Kind, proxyPort: Int = clientPort,
+                              home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                              catalog supplied: [[String: Any]]? = nil,
+                              codex: URL? = nil) throws -> String {
+        syncLock.lock()
+        defer { syncLock.unlock() }
+        let key = apiKey(home: home)
+        let catalog = (supplied ?? requestProxyModels(port: proxyPort, key: key) ?? [])
+            .filter { ModelProviderLabel.pickerOption(for: $0) != nil }
+        guard !catalog.isEmpty else { throw AutoconfigureError.noModels }
+        let base = "http://127.0.0.1:\(proxyPort)"
+        var ledger = ToolLedger(home: home)
+        var note = ""
+        switch kind {
+        case .claudeCode:
+            try connectClaudeCode(home: home, baseURL: base, key: key, catalog: catalog, ports: ports(ledger, proxyPort))
+        case .codex:
+            let restoredDefault = try connectCodex(home: home, baseURL: base + "/v1", key: key, catalog: catalog,
+                                                   codex: codex ?? ToolLocator.executable(Kind.codex.commands, home: home))
+            if restoredDefault { note = " Plain codex uses your own sign-in again." }
+        case .openCode:
+            try connectOpenCode(home: home, baseURL: base + "/v1", key: key, catalog: catalog, ledger: &ledger)
+        case .geminiCLI:
+            try connectGemini(home: home, baseURL: base, key: key, catalog: catalog)
+        case .factory:
+            try connectFactory(home: home, baseURL: base, key: key, catalog: catalog)
+        }
+        if ledger.port == nil { ledger.set("port", proxyPort) }
+        try ledger.save()
+        return "\(kind.displayName) is connected. \(kind.usage(home: home))\(note)"
+    }
+
+    static func autoconfigureAll() -> (ok: [String], failed: [String]) {
         var ok: [String] = []
         var failed: [String] = []
-        for harness in discover(proxyPort: proxyPort) where harness.isInstalled && harness.kind.supportsAutoconfigure {
+        for tool in discover() where tool.isInstalled && !tool.isConnected {
             do {
-                let msg = try autoconfigure(harness.kind, proxyPort: proxyPort)
-                ok.append(msg)
+                ok.append(try autoconfigure(tool.kind))
             } catch {
-                failed.append("\(harness.kind.displayName): \(error.localizedDescription)")
+                failed.append("\(tool.kind.displayName): \(error.localizedDescription)")
             }
         }
         return (ok, failed)
     }
 
-    // MARK: - Per-tool writers
+    /// Ports our entries may still name: the current one, and the one they were last written for.
+    private static func ports(_ ledger: ToolLedger, _ current: Int) -> Set<Int> { [current, ledger.port ?? defaultPort] }
 
-    private static func configureClaudeCode(baseURL: String, apiKey: String, proxyPort: Int) throws {
-        let catalog = fetchProxyModels(port: proxyPort).filter { ModelProviderLabel.pickerOption(for: $0) != nil }
-        let ids = catalog.compactMap { $0["id"] as? String }
-        guard let first = ids.first else { throw AutoconfigureError.noModels }
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let claudeDir = home.appendingPathComponent(".claude")
-        try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
-
+    private static func connectClaudeCode(home: URL, baseURL: String, key: String, catalog: [[String: Any]], ports: Set<Int>) throws {
         // Clean up settings left by older installs and by Claude Code's /model
         // command. Proxy sessions get their own config directory below so later
         // model changes cannot be persisted into the native subscription.
-        try stripProxySettingsFromMainClaudeSettings(in: claudeDir)
-
-        let url = claudeDir.appendingPathComponent("settings.viberouter.json")
-        try backupIfNeeded(url)
-        func available(_ preferences: [String], fallback: String) -> String {
-            preferences.first(where: ids.contains) ?? fallback
-        }
-        let previous = (try? readJSONForMerge(url))?["model"] as? String
-        let main = defaultClaudeModel(available: ids)
-            ?? previous.flatMap { ids.contains($0) ? $0 : nil }
-            ?? available(fallbackClaudeModels, fallback: first)
-        let aliases = claudeModelAliases(catalog: catalog)
-        let options = claudePickerOptions(catalog: catalog, defaultModel: main, nativeModels: nativeCodexModels())
-        let root: [String: Any] = [
-            "env": [
-                "ANTHROPIC_BASE_URL": baseURL,
-                "ANTHROPIC_API_KEY": apiKey,
-                "ANTHROPIC_AUTH_TOKEN": apiKey,
-                "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
-                // Identify maintenance requests so Codex can use low effort for
-                // compaction while keeping the user's coding effort intact.
-                "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",
-                "API_TIMEOUT_MS": "1800000",
-                // Let Claude Code choose the selected model's compaction window.
-                // A global percentage tuned for Kiro causes premature compaction
-                // and repeated refills when switching to GPT or other providers.
-            ].merging(aliases) { _, live in live },
-            "model": main,
-            // This file is passed with --settings, which is allowed to set the picker.
-            // Only these rows, each labeled [VibeRouter], so the lineup is the proxy.
-            "modelPicker": [
-                "replaceBuiltInOptions": true,
-                "options": options,
-            ],
-        ]
-        try writeJSON(root, to: url)
-        try installClaudeVibeRouterLauncher(baseURL: baseURL, apiKey: apiKey)
+        try stripProxySettingsFromMainClaudeSettings(in: home.appendingPathComponent(".claude"), ports: ports)
+        let url = Files.claudeSettings(home)
+        var document = try documentForEditing(url)
+        for (name, value) in [
+            "ANTHROPIC_BASE_URL": baseURL,
+            "ANTHROPIC_API_KEY": key,
+            "ANTHROPIC_AUTH_TOKEN": key,
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
+            // Identify maintenance requests so Codex can use low effort for
+            // compaction while keeping the user's coding effort intact.
+            "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",
+            "API_TIMEOUT_MS": "1800000",
+            // Let Claude Code choose the selected model's compaction window.
+            // A global percentage tuned for Kiro causes premature compaction
+            // and repeated refills when switching to GPT or other providers.
+        ] { try document.set(value, at: ["env", name]) }
+        try updateClaude(&document, catalog: catalog, home: home)
+        try save(document, to: url)
+        try ToolLauncher.claude.install(home: home)
     }
 
-    /// Launch default for `claude-viberouter`. The settings file is passed with
-    /// --settings, so its `model` wins over the saved /model choice every launch.
+    private static func updateClaude(_ document: inout JSONCDocument, catalog: [[String: Any]], home: URL) throws {
+        guard let root = document.root,
+              let updated = refreshedClaudePicker(root: root, catalog: catalog, nativeModels: nativeCodexModels(home: home)) else { return }
+        for key in ["model", "modelPicker"] {
+            if let value = updated[key] { try document.set(value, at: [key]) }
+        }
+        let env = updated["env"] as? [String: Any] ?? [:]
+        for name in (root["env"] as? [String: Any] ?? [:]).keys where env[name] == nil { try document.remove(["env", name]) }
+        for (name, value) in env { try document.set(value, at: ["env", name]) }
+    }
+
+    /// Used when the user has not picked a model for `claude-viberouter`, or their pick is gone.
     static let preferredClaudeModels = ["kiro/claude-opus-5.5"]
     static let fallbackClaudeModels = ["gpt-6.1-sol", "gpt-6-sol", "gpt-5.5"]
 
@@ -242,12 +308,9 @@ enum CLIHarnessAutoconfigure {
                                       nativeModels: [String: [String: Any]] = [:]) -> [String: Any]? {
         let ids = catalog.compactMap { ModelProviderLabel.pickerOption(for: $0)?["model"] as? String }
         var updated = root
-        let current = root["model"] as? String
-        if let preferred = defaultClaudeModel(available: ids) {
-            updated["model"] = preferred
-        } else if let current, !ids.contains(current),
-                  let fallback = fallbackClaudeModels.first(where: ids.contains) ?? ids.first {
-            updated["model"] = fallback
+        if (root["model"] as? String).map(ids.contains) != true,
+           let model = defaultClaudeModel(available: ids) ?? fallbackClaudeModels.first(where: ids.contains) ?? ids.first {
+            updated["model"] = model
         }
         let options = claudePickerOptions(catalog: catalog, defaultModel: updated["model"] as? String, nativeModels: nativeModels)
         var picker = root["modelPicker"] as? [String: Any] ?? ["replaceBuiltInOptions": true]
@@ -285,90 +348,423 @@ enum CLIHarnessAutoconfigure {
         return aliases
     }
 
-    private static let catalogSyncLock = NSLock()
+    // MARK: - Codex
+
+    /// Codex reads `~/.codex/viberouter.config.toml` only for `--profile viberouter`, so the user's
+    /// own provider stays the default. Returns whether an older setup had taken over that default.
+    private static func connectCodex(home: URL, baseURL: String, key: String, catalog: [[String: Any]], codex: URL?) throws -> Bool {
+        let restoredDefault = try removeOldCodexSetup(home: home)
+        let profile = Files.codexProfile(home), models = Files.codexCatalog(home)
+        let before = (ToolFile.text(profile), ToolFile.text(models))
+        try writeCodexProfile(home: home, baseURL: baseURL, key: key, catalog: catalog)
+        if let codex, !codexAccepts(profileIn: profile.deletingLastPathComponent(), codex: codex) {
+            for (url, text) in [(profile, before.0), (models, before.1)] {
+                if let text { try ToolFile.write(text, to: url) } else { try ToolFile.remove(url) }
+            }
+            throw AutoconfigureError.codexRejected
+        }
+        return restoredDefault
+    }
+
+    private static func writeCodexProfile(home: URL, baseURL: String, key: String, catalog: [[String: Any]]) throws {
+        let ids = catalog.compactMap { $0["id"] as? String }
+        let entries = codexModelEntries(catalog: catalog, nativeModels: nativeCodexModels(home: home))
+        var models = try JSONCDocument("")
+        try models.set(entries, at: ["models"])
+        try save(models, to: Files.codexCatalog(home))
+
+        let url = Files.codexProfile(home)
+        let current = ToolFile.text(url)
+        var profile = TOMLDocument(current ?? "# Used by `codex --profile viberouter`. Written by VibeRouter.\nmodel_provider = \"\(providerKey)\"\n")
+        let provider = ["model_providers", providerKey]
+        if profile.string("model").map(ids.contains) != true,
+           let model = (fallbackClaudeModels + openAIModelPreferences).first(where: ids.contains) ?? ids.first {
+            profile.set("model", to: model)
+        }
+        profile.set("model_provider", to: providerKey)
+        profile.set("model_catalog_json", to: Files.codexCatalog(home).path)
+        for (name, value) in [("name", "VibeRouter"), ("base_url", baseURL), ("wire_api", "responses")] {
+            profile.set(name, to: value, in: provider)
+        }
+        // Kept here because `env_key` needs a variable that the user would have to export by hand.
+        if profile.string("experimental_bearer_token", in: provider).map(isOwnKey) != false {
+            profile.set("experimental_bearer_token", to: key, in: provider)
+        }
+        if profile.text != current { try ToolFile.write(profile.text, to: url) }
+    }
+
+    /// Loads the profile with the installed Codex, which refuses settings it does not know. Offline.
+    static func codexAccepts(profileIn codexHome: URL, codex: URL) -> Bool {
+        let process = Process()
+        process.executableURL = codex
+        process.arguments = ["--profile", providerKey, "mcp", "list"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["CODEX_HOME"] = codexHome.path
+        // An npm install starts with `env node`, and node sits beside it.
+        environment["PATH"] = codex.deletingLastPathComponent().path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        process.standardError = errors
+        do { try process.run() } catch {
+            NSLog("[ToolSetup] Could not run Codex to check its settings: %@", error.localizedDescription)
+            return true
+        }
+        let timeout = DispatchWorkItem { process.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: timeout)
+        let output = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        timeout.cancel()
+        // Too slow is not the same as refused.
+        if process.terminationReason == .uncaughtSignal || process.terminationStatus == 0 { return true }
+        NSLog("[ToolSetup] Codex refused its settings: %@", output)
+        return false
+    }
+
+    private static func codexConfig(_ home: URL) -> TOMLDocument? { ToolFile.text(Files.codexConfig(home)).map(TOMLDocument.init) }
+
+    private static func hasOldCodexSetup(_ config: TOMLDocument) -> Bool {
+        [providerKey, legacyProviderKey].contains { isLoopback(config.string("base_url", in: ["model_providers", $0])) }
+    }
+
+    /// Setups by older versions put our provider in config.toml with a protocol Codex no longer
+    /// loads, so no codex command could start.
+    private static func isBrokenCodexSetup(_ config: TOMLDocument) -> Bool {
+        [providerKey, legacyProviderKey].contains {
+            let table = ["model_providers", $0]
+            return isLoopback(config.string("base_url", in: table)) && config.string("wire_api", in: table) == "chat"
+        }
+    }
+
+    @discardableResult
+    private static func removeOldCodexSetup(home: URL) throws -> Bool {
+        let url = Files.codexConfig(home)
+        guard let text = ToolFile.text(url), case let config = TOMLDocument(text), hasOldCodexSetup(config) else { return false }
+        let backup = TOMLDocument(ToolFile.text(URL(fileURLWithPath: url.path + backupSuffix)) ?? "")
+        var updated = config
+        var ownedDefault = false
+        for name in [providerKey, legacyProviderKey] {
+            let table = ["model_providers", name]
+            guard isLoopback(config.string("base_url", in: table)) else { continue }
+            updated.removeTable(table)
+            updated.removeTable(["profiles", name])
+            // Older versions appended the key at the end of the file, where it landed in the
+            // last table, and replaced every other provider choice in the file.
+            for choice in config.strings(forKey: "model_provider") where choice.value == name && choice.table != ["profiles", name] {
+                if choice.table.isEmpty { ownedDefault = true }
+                if let previous = backup.string("model_provider", in: choice.table), previous != name {
+                    updated.set("model_provider", to: previous, in: choice.table)
+                } else {
+                    updated.removeKey("model_provider", in: choice.table)
+                }
+            }
+        }
+        updated.removeComment("# --- VibeRouter (auto-configured) ---")
+        updated.removeComment("# --- VibeProxy (auto-configured) ---")
+        try ToolFile.write(updated.text, to: url, mode: nil)
+        for name in [providerKey, legacyProviderKey] {
+            try ToolFile.remove(url.deletingLastPathComponent().appendingPathComponent(name + ".env"))
+        }
+        return ownedDefault
+    }
+
+    // MARK: - OpenCode
+
+    private static let openCodeBaseURL = ["provider", providerKey, "options", "baseURL"]
+
+    private static func connectOpenCode(home: URL, baseURL: String, key: String, catalog: [[String: Any]], ledger: inout ToolLedger) throws {
+        let files = Files.openCode(home)
+        // OpenCode reads both files. Stay in the one that already has our provider.
+        let url = files.first { readDocument($0)?.value(["provider", providerKey]) != nil } ?? files.first(where: ToolFile.exists) ?? files[0]
+        var document = try documentForEditing(url)
+        if isLoopback(document.value(["provider", legacyProviderKey, "options", "baseURL"])) {
+            try document.remove(["provider", legacyProviderKey])
+            if let pinned = document.value(["model"]) as? String, pinned.hasPrefix(legacyProviderKey + "/") {
+                try document.set(providerKey + pinned.dropFirst(legacyProviderKey.count), at: ["model"])
+            }
+        }
+        let existing = document.value(["provider", providerKey])
+        if existing == nil || !isLoopback(document.value(openCodeBaseURL)) {
+            ledger.remember(Kind.openCode.rawValue, "provider", existing)
+        }
+        try document.set([
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "VibeRouter",
+            "options": ["baseURL": baseURL, "apiKey": key],
+            "models": openCodeModelEntries(catalog: catalog),
+        ] as [String: Any], at: ["provider", providerKey])
+
+        // OpenCode treats enabled_providers as a whitelist when it is present,
+        // so a provider missing from it is written but never offered.
+        if var enabled = document.value(["enabled_providers"]) as? [String] {
+            enabled.removeAll { $0 == legacyProviderKey }
+            if !enabled.contains(providerKey) { enabled.append(providerKey) }
+            try document.set(enabled, at: ["enabled_providers"])
+        }
+        if !files.contains(where: { readDocument($0)?.value(["model"]) != nil }) {
+            let ids = catalog.compactMap { $0["id"] as? String }
+            if let model = anthropicModelPreferences.first(where: ids.contains) ?? ids.sorted().first {
+                try document.set("\(providerKey)/\(openCodeModelKey(model))", at: ["model"])
+            }
+        }
+        try save(document, to: url)
+    }
+
+    // MARK: - Gemini CLI
+
+    /// Gemini CLI takes its address and key from environment variables, never from settings.json,
+    /// and only in API-key mode. A folder of its own gives it both without changing the user's
+    /// Google sign-in. It adds `/v1beta/models/...` itself, so the address has no path.
+    private static func connectGemini(home: URL, baseURL: String, key: String, catalog: [[String: Any]]) throws {
+        try removeOldGeminiSetup(home: home)
+        let url = Files.routedGemini(home)
+        var document = try documentForEditing(url)
+        try document.set("gemini-api-key", at: ["security", "auth", "selectedType"])
+        try updateGemini(&document, catalog: catalog)
+        try save(document, to: url)
+        try writeGeminiEnv(home: home, baseURL: baseURL, key: key)
+        try ToolLauncher.gemini.install(home: home)
+    }
+
+    private static func writeGeminiEnv(home: URL, baseURL: String, key: String) throws {
+        let text = "GOOGLE_GEMINI_BASE_URL=\"\(baseURL)\"\nGEMINI_API_KEY=\"\(key)\"\n"
+        let url = Files.routedGeminiEnv(home)
+        if ToolFile.text(url) != text { try ToolFile.write(text, to: url) }
+    }
+
+    private static func updateGemini(_ document: inout JSONCDocument, catalog: [[String: Any]]) throws {
+        let updated = refreshedGeminiModels(root: document.root ?? [:], catalog: catalog)
+        if let aliases = (updated["modelConfigs"] as? [String: Any])?["customAliases"] {
+            try document.set(aliases, at: ["modelConfigs", "customAliases"])
+        }
+        let ids = catalog.compactMap { entry in ModelProviderLabel.pickerOption(for: entry)?["model"] as? String }
+        let chosen = document.value(["model", "name"]) as? String
+        let isGone = chosen.map { $0.hasPrefix(geminiAliasPrefix) && !ids.contains(String($0.dropFirst(geminiAliasPrefix.count))) } ?? true
+        let native = ids.filter { $0.hasPrefix("gemini-") }
+        if isGone, let model = native.first(where: { $0.contains("pro") }) ?? native.first ?? ids.first {
+            try document.set(geminiAliasPrefix + model, at: ["model", "name"])
+        }
+    }
+
+    /// Older versions wrote settings that Gemini CLI does not read.
+    private static func removeOldGeminiSetup(home: URL) throws {
+        let url = Files.gemini(home)
+        guard ToolFile.exists(url) else { return }
+        var document = try documentForEditing(url)
+        for name in ["GEMINI_API_BASE", "GOOGLE_GEMINI_BASE_URL"] where isLoopback(document.value(["env", name])) {
+            try document.remove(["env", name])
+        }
+        if (document.value(["env", "GEMINI_API_KEY"]) as? String).map(isOwnKey) == true { try document.remove(["env", "GEMINI_API_KEY"]) }
+        for alias in (document.value(["modelConfigs", "customAliases"]) as? [String: Any] ?? [:]).keys where alias.hasPrefix(geminiAliasPrefix) {
+            try document.remove(["modelConfigs", "customAliases", alias])
+        }
+        for path in [["env"], ["modelConfigs", "customAliases"], ["modelConfigs"]] where (document.value(path) as? [String: Any])?.isEmpty == true {
+            try document.remove(path)
+        }
+        try save(document, to: url, mode: nil)
+    }
+
+    // MARK: - Factory
+
+    private static func connectFactory(home: URL, baseURL: String, key: String, catalog: [[String: Any]]) throws {
+        let url = Files.factory(home)
+        var document = try documentForEditing(url)
+        let kept = (document.value(["custom_models"]) as? [[String: Any]] ?? []).filter { !isOwnFactoryModel($0) }
+        try document.set(kept + factoryModelEntries(catalog: catalog, baseURL: baseURL, apiKey: key), at: ["custom_models"])
+        try save(document, to: url)
+    }
+
+    static let factoryPrefix = "VibeRouter: "
+
+    /// "VP:" is what older versions wrote.
+    private static func isOwnFactoryModel(_ entry: [String: Any]) -> Bool {
+        let name = entry["model_display_name"] as? String ?? ""
+        return (name.hasPrefix("VibeRouter:") || name.hasPrefix("VP:")) && isLoopback(entry["base_url"])
+    }
+
+    // MARK: - Disconnect
+
+    /// Takes out what Connect added and puts back what it replaced. Everything else in the tool's
+    /// files stays, including changes made since.
+    @discardableResult
+    static func disconnect(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> String {
+        syncLock.lock()
+        defer { syncLock.unlock() }
+        var ledger = ToolLedger(home: home)
+        switch kind {
+        case .claudeCode:
+            try ToolLauncher.claude.remove(home: home)
+            try stripProxySettingsFromMainClaudeSettings(in: home.appendingPathComponent(".claude"), ports: ports(ledger, clientPort))
+            try removeClaudeSettings(home: home)
+        case .codex:
+            try removeOldCodexSetup(home: home)
+            try ToolFile.remove(Files.codexProfile(home))
+            try ToolFile.remove(Files.codexCatalog(home))
+        case .openCode:
+            for url in Files.openCode(home) where ToolFile.exists(url) { try disconnectOpenCode(url, ledger: ledger) }
+        case .geminiCLI:
+            try ToolLauncher.gemini.remove(home: home)
+            try removeOldGeminiSetup(home: home)
+            try ToolFile.remove(Files.routedGeminiEnv(home))
+        case .factory:
+            let url = Files.factory(home)
+            guard ToolFile.exists(url) else { break }
+            var document = try documentForEditing(url)
+            guard let models = document.value(["custom_models"]) as? [[String: Any]] else { break }
+            let kept = models.filter { !isOwnFactoryModel($0) }
+            if kept.isEmpty { try document.remove(["custom_models"]) } else { try document.set(kept, at: ["custom_models"]) }
+            try save(document, to: url, mode: nil)
+        }
+        ledger.set(kind.rawValue, nil)
+        try ledger.save()
+        return "\(kind.displayName) is disconnected and uses its own settings again."
+    }
+
+    /// The file is ours, but the user may have added permissions or hooks to it.
+    private static func removeClaudeSettings(home: URL) throws {
+        let url = Files.claudeSettings(home)
+        guard ToolFile.exists(url) else { return }
+        var document = try documentForEditing(url)
+        try document.remove(["model"])
+        try document.remove(["modelPicker"])
+        for name in (document.value(["env"]) as? [String: Any] ?? [:]).keys where claudeProxyKeys.contains(name) {
+            try document.remove(["env", name])
+        }
+        if (document.value(["env"]) as? [String: Any])?.isEmpty == true { try document.remove(["env"]) }
+        if document.root?.isEmpty == true { try ToolFile.remove(url) } else { try save(document, to: url) }
+    }
+
+    private static func disconnectOpenCode(_ url: URL, ledger: ToolLedger) throws {
+        var document = try documentForEditing(url)
+        guard isLoopback(document.value(openCodeBaseURL)) else { return }
+        if case .value(let previous) = ledger.previous(Kind.openCode.rawValue, "provider") {
+            try document.set(previous, at: ["provider", providerKey])
+        } else {
+            try document.remove(["provider", providerKey])
+            if (document.value(["provider"]) as? [String: Any])?.isEmpty == true { try document.remove(["provider"]) }
+            // A model or whitelist entry from a provider that is gone would stop OpenCode.
+            for name in ["model", "small_model"] where (document.value([name]) as? String)?.hasPrefix(providerKey + "/") == true {
+                try document.remove([name])
+            }
+            if let enabled = document.value(["enabled_providers"]) as? [String], enabled.contains(providerKey) {
+                try document.set(enabled.filter { $0 != providerKey }, at: ["enabled_providers"])
+            }
+        }
+        try save(document, to: url, mode: nil)
+    }
+
+    // MARK: - Refresh
+
+    static let syncLock = NSRecursiveLock()
     /// How long the proxy must carry no model traffic before T3's settings are rewritten.
     static let t3QuietSeconds: TimeInterval = 120
 
-    /// Refresh only harnesses already connected to this proxy. A single fetch is
-    /// shared by all writers; unavailable catalogs leave the last good lists intact.
+    /// Brings every connected tool up to date: models, access key, port and files from older
+    /// versions. Tools that are not connected are not touched. A single fetch is shared by all
+    /// writers; when the model list is unavailable, the last good lists stay.
     @discardableResult
-    static func refreshManagedModelPickers(proxyPort: Int = 8317,
+    static func refreshManagedModelPickers(proxyPort: Int = clientPort,
                                           home: URL = FileManager.default.homeDirectoryForCurrentUser,
                                           catalog supplied: [[String: Any]]? = nil,
                                           includeT3: Bool = true,
                                           t3SessionsIdle: () -> Bool = { ProxyActivity.isQuiet(for: t3QuietSeconds) }) -> Bool {
-        guard catalogSyncLock.try() else { return true }
-        defer { catalogSyncLock.unlock() }
-        guard let catalog = supplied ?? requestProxyModels(port: proxyPort) else { return false }
-        let baseURL = "http://127.0.0.1:\(proxyPort)"
-        func writeIfChanged(_ root: [String: Any], previous: [String: Any], to url: URL) throws {
-            guard !NSDictionary(dictionary: previous).isEqual(to: root) else { return }
-            try writeJSON(root, to: url)
+        guard syncLock.try() else { return true }
+        defer { syncLock.unlock() }
+        let connected = Kind.allCases.filter { isConnected($0, home: home) }
+        let followsT3 = T3Settings.isEnabled(home: home)
+        let updatesT3 = includeT3 && followsT3
+        if connected.isEmpty && !updatesT3 && supplied == nil { return true }
+        guard let catalog = supplied ?? requestProxyModels(port: proxyPort, key: apiKey(home: home)) else { return false }
+        var ledger = ToolLedger(home: home)
+        let base = "http://127.0.0.1:\(proxyPort)"
+        var succeeded = true
+        for kind in connected {
+            do {
+                try refresh(kind, home: home, baseURL: base, catalog: catalog)
+            } catch {
+                // One unreadable file must not keep the other tools on an old key.
+                NSLog("[ToolSetup] Could not update %@: %@", kind.displayName, error.localizedDescription)
+                succeeded = false
+            }
         }
         do {
-            let claude = home.appendingPathComponent(".claude/settings.viberouter.json")
-            if let root = try? readJSONForMerge(claude),
-               let env = root["env"] as? [String: Any],
-               let base = env["ANTHROPIC_BASE_URL"] as? String,
-               isLocalProxyURL(base, port: proxyPort),
-               let updated = refreshedClaudePicker(root: root, catalog: catalog, nativeModels: nativeCodexModels(home: home)) {
-                try writeIfChanged(updated, previous: root, to: claude)
-            }
-            for relative in [".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"] {
-                let url = home.appendingPathComponent(relative)
-                guard let root = try? readJSONForMerge(url),
-                      var providers = root["provider"] as? [String: Any],
-                      var router = providers[providerKey] as? [String: Any],
-                      let options = router["options"] as? [String: Any],
-                      let base = options["baseURL"] as? String, isLocalProxyURL(base, port: proxyPort) else { continue }
-                var updated = root
-                router["models"] = openCodeModelEntries(catalog: catalog)
-                providers[providerKey] = router
-                updated["provider"] = providers
-                try writeIfChanged(updated, previous: root, to: url)
-            }
-            let factory = home.appendingPathComponent(".factory/config.json")
-            if let root = try? readJSONForMerge(factory), let existing = root["custom_models"] as? [[String: Any]],
-               let managed = existing.first(where: { ($0["model_display_name"] as? String)?.hasPrefix("VP:") == true }),
-               let base = managed["base_url"] as? String, isLocalProxyURL(base, port: proxyPort),
-               let key = managed["api_key"] as? String {
-                var updated = root
-                updated["custom_models"] = existing.filter { !(($0["model_display_name"] as? String)?.hasPrefix("VP:") ?? false) }
-                    + factoryModelEntries(catalog: catalog, baseURL: baseURL, apiKey: key)
-                try writeIfChanged(updated, previous: root, to: factory)
-            }
-            let codexConfig = home.appendingPathComponent(".codex/config.toml")
-            let codexCatalog = home.appendingPathComponent(".codex/viberouter-models.json")
-            if let text = try? String(contentsOf: codexConfig, encoding: .utf8),
-               text.contains("model_catalog_json"), text.contains("viberouter-models.json") {
-                let previous = (try? readJSONForMerge(codexCatalog)) ?? [:]
-                let entries = codexModelEntries(catalog: catalog, nativeModels: nativeCodexModels(home: home))
-                try writeIfChanged(["models": entries], previous: previous, to: codexCatalog)
-            }
-            let gemini = home.appendingPathComponent(".gemini/settings.json")
-            if let root = try? readJSONForMerge(gemini), let env = root["env"] as? [String: Any],
-               let base = env["GEMINI_API_BASE"] as? String, isLocalProxyURL(base, port: proxyPort) {
-                try writeIfChanged(refreshedGeminiModels(root: root, catalog: catalog), previous: root, to: gemini)
-            }
             // T3 closes a provider's running sessions when its settings change. Wait until no
             // T3 session has used the proxy for a while; the next refresh retries.
-            let t3 = home.appendingPathComponent(".t3/userdata/settings.json")
-            if includeT3, let root = try? readJSONForMerge(t3),
-               let updated = refreshedT3Settings(root: root, catalog: catalog, proxyPort: proxyPort,
-                                                 nativeModels: nativeCodexModels(home: home)),
-               !NSDictionary(dictionary: root).isEqual(to: updated), t3SessionsIdle() {
-                try writeJSON(updated, to: t3)
+            let writesT3 = updatesT3 && t3SessionsIdle()
+            if writesT3 {
+                let models = nativeCodexModels(home: home), ports = ports(ledger, proxyPort)
+                try T3Settings.update(home: home, ledger: &ledger) { root in
+                    refreshedT3Settings(root: root, catalog: catalog, proxyPort: proxyPort, nativeModels: models,
+                                        ports: ports, apiKey: apiKey(home: home))
+                }
             }
-            return true
+            if !connected.isEmpty || updatesT3 {
+                // Move on to the new port only once everything that named the old one has.
+                if succeeded, writesT3 || !followsT3 { ledger.set("port", proxyPort) }
+                try ledger.save()
+            }
         } catch {
-            NSLog("[HarnessModels] Could not refresh a managed picker: %@", error.localizedDescription)
-            return false
+            NSLog("[ToolSetup] Could not update T3 Code: %@", error.localizedDescription)
+            succeeded = false
+        }
+        return succeeded
+    }
+
+    private static func refresh(_ kind: Kind, home: URL, baseURL: String, catalog: [[String: Any]]) throws {
+        let key = apiKey(home: home)
+        switch kind {
+        case .claudeCode:
+            let url = Files.claudeSettings(home)
+            var document = try documentForEditing(url)
+            try document.set(baseURL, at: ["env", "ANTHROPIC_BASE_URL"])
+            for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] { try renewKey(&document, at: ["env", name], key: key) }
+            try updateClaude(&document, catalog: catalog, home: home)
+            try save(document, to: url)
+            try ToolLauncher.claude.refresh(home: home)
+        case .codex:
+            if let config = codexConfig(home), isBrokenCodexSetup(config) {
+                try removeOldCodexSetup(home: home)
+                try writeCodexProfile(home: home, baseURL: baseURL + "/v1", key: key, catalog: catalog)
+            } else if ToolFile.exists(Files.codexProfile(home)) {
+                try writeCodexProfile(home: home, baseURL: baseURL + "/v1", key: key, catalog: catalog)
+            } else {
+                // The user repaired the old setup by hand. Leave it, but keep the key file we wrote current.
+                let env = home.appendingPathComponent(".codex/\(providerKey).env")
+                let text = "export VIBEROUTER_API_KEY=\"\(key)\"\n"
+                if ToolFile.exists(env), ToolFile.text(env) != text { try ToolFile.write(text, to: env) }
+            }
+        case .openCode:
+            for url in Files.openCode(home) {
+                guard var document = readDocument(url), isLoopback(document.value(openCodeBaseURL)) else { continue }
+                try document.set(baseURL + "/v1", at: openCodeBaseURL)
+                try renewKey(&document, at: ["provider", providerKey, "options", "apiKey"], key: key)
+                try document.set(openCodeModelEntries(catalog: catalog), at: ["provider", providerKey, "models"])
+                try save(document, to: url)
+            }
+        case .geminiCLI:
+            guard ToolFile.exists(Files.routedGeminiEnv(home)) else {
+                if !catalog.isEmpty { try connectGemini(home: home, baseURL: baseURL, key: key, catalog: catalog) }
+                return
+            }
+            var document = try documentForEditing(Files.routedGemini(home))
+            try updateGemini(&document, catalog: catalog)
+            try save(document, to: Files.routedGemini(home))
+            try writeGeminiEnv(home: home, baseURL: baseURL, key: key)
+            try ToolLauncher.gemini.refresh(home: home)
+        case .factory:
+            let url = Files.factory(home)
+            var document = try documentForEditing(url)
+            guard let models = document.value(["custom_models"]) as? [[String: Any]], let own = models.first(where: isOwnFactoryModel) else { return }
+            let stored = own["api_key"] as? String ?? key
+            try document.set(models.filter { !isOwnFactoryModel($0) }
+                + factoryModelEntries(catalog: catalog, baseURL: baseURL, apiKey: isOwnKey(stored) ? key : stored), at: ["custom_models"])
+            try save(document, to: url)
         }
     }
 
-    private static func isLocalProxyURL(_ value: String, port: Int) -> Bool {
-        guard let url = URL(string: value), let host = url.host else { return false }
-        return ["127.0.0.1", "localhost", "::1"].contains(host) && url.port == port
+    private static func renewKey(_ document: inout JSONCDocument, at path: [String], key: String) throws {
+        if let stored = document.value(path) as? String, isOwnKey(stored) { try document.set(key, at: path) }
     }
 
     static func openCodeModelEntries(catalog: [[String: Any]]) -> [String: Any] {
@@ -449,29 +845,46 @@ enum CLIHarnessAutoconfigure {
         var updated = root
         var configs = root["modelConfigs"] as? [String: Any] ?? [:]
         var aliases = configs["customAliases"] as? [String: Any] ?? [:]
-        aliases = aliases.filter { !$0.key.hasPrefix("viberouter/") }
+        aliases = aliases.filter { !$0.key.hasPrefix(geminiAliasPrefix) }
         for entry in catalog where ModelProviderLabel.pickerOption(for: entry) != nil {
             guard let id = entry["id"] as? String else { continue }
-            aliases["viberouter/" + id] = ["modelConfig": ["model": id]]
+            aliases[geminiAliasPrefix + id] = ["modelConfig": ["model": id]]
         }
         configs["customAliases"] = aliases
         updated["modelConfigs"] = configs
         return updated
     }
+    static let geminiAliasPrefix = "viberouter/"
 
     /// T3 Code lists a provider instance's models from its `customModels`, which
     /// never refresh on their own. Every instance routed through this proxy gets
     /// the live catalog, so new models appear and turned-off ones disappear.
     static func refreshedT3Settings(root: [String: Any], catalog: [[String: Any]], proxyPort: Int,
-                                    nativeModels: [String: [String: Any]] = [:]) -> [String: Any]? {
+                                    nativeModels: [String: [String: Any]] = [:],
+                                    ports: Set<Int>? = nil, apiKey: String? = nil) -> [String: Any]? {
         guard var instances = root["providerInstances"] as? [String: Any] else { return nil }
+        let ports = ports ?? [proxyPort]
         var changed = false
         for (id, value) in instances {
-            guard var instance = value as? [String: Any], isT3ProxyInstance(id: id, instance: instance, proxyPort: proxyPort) else { continue }
+            guard var instance = value as? [String: Any], isT3ProxyInstance(instance, ports: ports) else { continue }
             var config = instance["config"] as? [String: Any] ?? [:]
             config["customModels"] = t3ModelEntries(catalog: catalog, driver: instance["driver"] as? String ?? "claudeAgent",
                                                     nativeModels: nativeModels)
             instance["config"] = config
+            if let environment = instance["environment"] as? [[String: Any]], isRoutedT3Environment(environment, ports: ports) {
+                instance["environment"] = environment.map { variable in
+                    guard let text = variable["value"] as? String else { return variable }
+                    var variable = variable
+                    if let apiKey, (variable["name"] as? String)?.hasSuffix("_KEY") == true || (variable["name"] as? String)?.hasSuffix("_TOKEN") == true,
+                       isOwnKey(text) {
+                        variable["value"] = apiKey
+                    } else if isLocalProxyURL(text, ports: ports), var url = URLComponents(string: text), url.port != proxyPort {
+                        url.port = proxyPort
+                        variable["value"] = url.string ?? text
+                    }
+                    return variable
+                }
+            }
             instances[id] = instance
             changed = true
         }
@@ -488,9 +901,7 @@ enum CLIHarnessAutoconfigure {
                                nativeModels: [String: [String: Any]] = [:]) -> [[String: Any]] {
         catalog.compactMap { entry -> [String: Any]? in
             guard ModelProviderLabel.pickerOption(for: entry) != nil, let id = entry["id"] as? String else { return nil }
-            let label = ModelProviderLabel.tag(entry)["display_name"] as? String ?? id
-            let name = label.hasPrefix("[VibeRouter] ") ? String(label.dropFirst("[VibeRouter] ".count)) : label
-            var model: [String: Any] = ["slug": id, "name": name]
+            var model: [String: Any] = ["slug": id, "name": ModelProviderLabel.shortName(for: entry)]
             if let capabilities = t3Capabilities(for: entry, driver: driver, nativeModels: nativeModels) {
                 model["capabilities"] = capabilities
             }
@@ -519,392 +930,72 @@ enum CLIHarnessAutoconfigure {
         ]]]
     }
 
-    private static func isT3ProxyInstance(id: String, instance: [String: Any], proxyPort: Int) -> Bool {
-        let environment = instance["environment"] as? [[String: Any]] ?? []
-        let routedHere = environment.contains { variable in
+    static func isT3ProxyInstance(_ instance: [String: Any], ports: Set<Int>) -> Bool {
+        let launchArgs = (instance["config"] as? [String: Any])?["launchArgs"] as? String ?? ""
+        return isRoutedT3Environment(instance["environment"] as? [[String: Any]] ?? [], ports: ports)
+            || launchArgs.contains("settings.viberouter.json")
+    }
+
+    private static func isRoutedT3Environment(_ environment: [[String: Any]], ports: Set<Int>) -> Bool {
+        environment.contains { variable in
             guard let name = variable["name"] as? String, name.hasSuffix("_BASE_URL") || name.hasSuffix("_API_BASE"),
                   let value = variable["value"] as? String else { return false }
-            return isLocalProxyURL(value, port: proxyPort)
+            return isLocalProxyURL(value, ports: ports)
         }
-        let launchArgs = (instance["config"] as? [String: Any])?["launchArgs"] as? String ?? ""
-        return routedHere || launchArgs.contains("settings.viberouter.json")
     }
 
     static func factoryModelEntries(catalog: [[String: Any]], baseURL: String, apiKey: String) -> [[String: Any]] {
         catalog.compactMap { entry in
             guard ModelProviderLabel.pickerOption(for: entry) != nil, let id = entry["id"] as? String else { return nil }
-            return ["model_display_name": "VP: " + (ModelProviderLabel.tag(entry)["display_name"] as? String ?? id),
+            return ["model_display_name": factoryPrefix + ModelProviderLabel.shortName(for: entry),
                     "model": id, "base_url": baseURL, "api_key": apiKey, "provider": "anthropic"]
         }
     }
 
-    /// Removes proxy settings that may have been persisted by an older launcher.
-    /// Keep native model choices and unrelated Claude preferences intact.
-    static func stripProxySettingsFromMainClaudeSettings(in claudeDir: URL) throws {
+    /// The names VibeRouter sets in Claude Code's environment.
+    private static let claudeProxyKeys: Set<String> = Set([
+        "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "CLAUDE_CODE_GATEWAY_HINT_HEADERS", "API_TIMEOUT_MS",
+    ] + ["OPUS", "SONNET", "HAIKU"].flatMap { family in
+        ["", "_NAME", "_DESCRIPTION"].map { "ANTHROPIC_DEFAULT_\(family)_MODEL" + $0 }
+    })
+
+    /// Removes proxy settings that may have been persisted by an older launcher. They are ours only
+    /// when the address is this proxy: with any other address, or none, the values belong to a
+    /// company gateway or to the user's own API key.
+    static func stripProxySettingsFromMainClaudeSettings(in claudeDir: URL, ports: Set<Int> = [clientPort]) throws {
         let main = claudeDir.appendingPathComponent("settings.json")
-        guard FileManager.default.fileExists(atPath: main.path) else { return }
-        var root = try readJSONForMerge(main)
-        var env = root["env"] as? [String: Any] ?? [:]
-        let oldRoot = root
-        let proxyKeys = [
-            "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL",
-            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
-            "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME", "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
-            "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME", "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME", "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
-        ]
-        for key in proxyKeys { env.removeValue(forKey: key) }
-        if env.isEmpty {
-            root.removeValue(forKey: "env")
-        } else {
-            root["env"] = env
+        guard ToolFile.exists(main) else { return }
+        var document = try documentForEditing(main)
+        if let base = document.value(["env", "ANTHROPIC_BASE_URL"]) as? String, isLocalProxyURL(base, ports: ports) {
+            for (name, value) in document.value(["env"]) as? [String: Any] ?? [:]
+            where claudeProxyKeys.contains(name) && name != "API_TIMEOUT_MS" {
+                // A key we did not write is the user's own, whatever address it sits beside.
+                if name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_AUTH_TOKEN", !isOwnKey(value as? String ?? "") { continue }
+                try document.remove(["env", name])
+            }
+            if (document.value(["env"]) as? [String: Any])?.isEmpty == true { try document.remove(["env"]) }
         }
-        if let model = root["model"] as? String,
-           model.hasPrefix("kiro/") || model.hasPrefix("[Kiro]") {
-            let backup = URL(fileURLWithPath: main.path + backupSuffix)
-            let previous = (try? readJSONForMerge(backup))?["model"] as? String
-            if let previous, !previous.hasPrefix("kiro/"), !previous.hasPrefix("[Kiro]") {
-                root["model"] = previous
+        // Only this proxy has models with these names.
+        if let model = document.value(["model"]) as? String, isKiroModel(model) {
+            let backup = readDocument(URL(fileURLWithPath: main.path + backupSuffix))?.value(["model"]) as? String
+            if let backup, !isKiroModel(backup) {
+                try document.set(backup, at: ["model"])
             } else {
-                root.removeValue(forKey: "model")
+                try document.remove(["model"])
             }
         }
-        if root["modelPicker"] != nil {
-            let picker = root["modelPicker"] as? [String: Any]
-            let options = picker?["options"] as? [[String: Any]] ?? []
-            if options.contains(where: { ($0["model"] as? String)?.hasPrefix("kiro/") == true }) {
-                root.removeValue(forKey: "modelPicker")
-            }
-        }
-        guard !NSDictionary(dictionary: root).isEqual(to: oldRoot) else { return }
-        try backupIfNeeded(main)
-        try writeJSON(root, to: main)
+        let options = document.value(["modelPicker", "options"]) as? [[String: Any]] ?? []
+        if options.contains(where: { ($0["model"] as? String).map(isKiroModel) == true }) { try document.remove(["modelPicker"]) }
+        try save(document, to: main, mode: nil)
     }
 
-    private static func resolveLiveKiroModel(port: Int) -> String? {
-        let ids = fetchProxyModelIDs(port: port)
-        let preferences = ["kiro/claude-sonnet-4.5", "kiro/claude-sonnet-4", "kiro/auto"]
-        return resolveLiveModel(preferences, port: port, available: ids)
-    }
+    private static func isKiroModel(_ model: String) -> Bool { model.hasPrefix("kiro/") || model.hasPrefix("[Kiro]") }
 
-    private static func installClaudeVibeRouterLauncher(baseURL: String, apiKey: String) throws {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let binDir = home.appendingPathComponent("bin")
-        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-        let script = binDir.appendingPathComponent("claude-viberouter")
-        try claudeVibeRouterLauncher(baseURL: baseURL, apiKey: apiKey)
-            .write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let localBin = home.appendingPathComponent(".local/bin")
-        try? FileManager.default.createDirectory(at: localBin, withIntermediateDirectories: true)
-        let link = localBin.appendingPathComponent("claude-viberouter")
-        if FileManager.default.fileExists(atPath: link.path) {
-            try? FileManager.default.removeItem(at: link)
-        }
-        try? FileManager.default.copyItem(at: script, to: link)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.path)
-    }
-
-    static func claudeVibeRouterLauncher(baseURL: String, apiKey: String) -> String {
-        """
-        #!/bin/bash
-        # Launch Claude Code via VibeRouter (Kiro, OpenCode Go, Codex, etc.).
-        # Does NOT touch your Anthropic subscription — use `claude` for that.
-        set -e
-        proxy_ready() {
-          curl --noproxy '*' --connect-timeout 1 --max-time 3 -sf -o /dev/null -H "Authorization: Bearer \(apiKey)" http://127.0.0.1:8318/v1/models &&
-          curl --noproxy '*' --connect-timeout 1 --max-time 15 -sf -o /dev/null -H "Authorization: Bearer \(apiKey)" \(baseURL)/v1/models
-        }
-        if ! proxy_ready; then
-          echo "Starting VibeRouter and waiting for the proxy..." >&2
-          if [ -x /Applications/VibeRouter.app/Contents/MacOS/viberouter ]; then
-            /Applications/VibeRouter.app/Contents/MacOS/viberouter server start --json >/dev/null || true
-          fi
-          for attempt in {1..20}; do
-            if proxy_ready; then break; fi
-            sleep 1
-          done
-        fi
-        if ! proxy_ready; then
-          echo "VibeRouter could not bring both proxy services online. Open /Applications/VibeRouter.app and check its server status." >&2
-          exit 1
-        fi
-        # Refresh the picker after readiness checks so new or re-enabled models
-        # appear even when the proxy has been running since before they changed.
-        viberouter_cli="${VIBEROUTER_CLI:-/Applications/VibeRouter.app/Contents/MacOS/viberouter}"
-        if [ -x "$viberouter_cli" ]; then
-          "$viberouter_cli" harness refresh --json >/dev/null || true
-        fi
-        # Claude Code saves /model choices in its config directory. Keep proxy
-        # selections separate from the native `claude` subscription.
-        export CLAUDE_CONFIG_DIR="$HOME/.claude-viberouter"
-        mkdir -p "$CLAUDE_CONFIG_DIR"
-        unset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
-        export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
-        export CLAUDE_CODE_GATEWAY_HINT_HEADERS=1
-        # Kiro/GPT and other translated routes cannot return Anthropic safety
-        # verdicts. Keep auto mode's local classifier enabled without the billing
-        # notice. Opt into server review with 1 for a compatible Claude upstream.
-        export CLAUDE_CODE_AUTO_MODE_SERVER="${CLAUDE_CODE_AUTO_MODE_SERVER:-0}"
-        export API_TIMEOUT_MS="${API_TIMEOUT_MS:-1800000}"
-        echo "Starting Claude Code via VibeRouter (\(baseURL)). Anthropic subscription: claude"
-        exec claude --settings "$HOME/.claude/settings.viberouter.json" "$@"
-        """
-    }
-
-    private static func configureCodex(baseURL: String, apiKey: String, proxyPort: Int) throws {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/config.toml")
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try backupIfNeeded(url)
-        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        text = renameLegacyProviderKey(inTOML: text)
-
-        // Ensure model_provider + provider table. Avoid duplicating if already present.
-        if text.contains("model_providers.viberouter") || text.contains("[model_providers.viberouter]") {
-            // Update base_url lines inside the viberouter table (simple rewrite of known keys).
-            text = replaceOrAppendTOMLKey(in: text, key: "base_url", value: "\"\(baseURL)\"", section: "model_providers.viberouter")
-            if !text.contains("model_provider") || !text.contains("\"viberouter\"") {
-                if text.contains("model_provider") {
-                    text = text.replacingOccurrences(
-                        of: #"model_provider\s*=\s*"[^"]*""#,
-                        with: "model_provider = \"viberouter\"",
-                        options: .regularExpression
-                    )
-                } else {
-                    text = "model_provider = \"viberouter\"\n" + text
-                }
-            }
-        } else {
-            let block = """
-
-            # --- VibeRouter (auto-configured) ---
-            model_provider = "viberouter"
-
-            [model_providers.viberouter]
-            name = "VibeRouter"
-            base_url = "\(baseURL)"
-            wire_api = "chat"
-            env_key = "VIBEROUTER_API_KEY"
-            """
-            text += block
-        }
-        // Seed env file hint via empty optional — codex reads env_key from environment.
-        // Also write a tiny sidecar for the key so users can export it.
-        let codexHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-        let envHint = codexHome.appendingPathComponent("viberouter.env")
-        try "export VIBEROUTER_API_KEY=\"\(apiKey)\"\n".write(to: envHint, atomically: true, encoding: .utf8)
-        try? FileManager.default.removeItem(at: codexHome.appendingPathComponent(legacyProviderKey + ".env"))
-        guard let catalog = requestProxyModels(port: proxyPort), !catalog.isEmpty else { throw AutoconfigureError.noModels }
-        let modelCatalog = codexHome.appendingPathComponent("viberouter-models.json")
-        try writeJSON(["models": codexModelEntries(catalog: catalog, nativeModels: nativeCodexModels())], to: modelCatalog)
-        text = replaceOrAppendTOMLKey(in: text, key: "model_catalog_json",
-                                     value: "\"\(modelCatalog.path)\"", section: "profiles.viberouter")
-        text = replaceOrAppendTOMLKey(in: text, key: "model_provider", value: "\"viberouter\"", section: "profiles.viberouter")
-        try text.write(to: url, atomically: true, encoding: .utf8)
-    }
-
-    private static func configureOpenCode(baseURL: String, apiKey: String, proxyPort: Int) throws {
-        let candidates = [
-            FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".config/opencode/opencode.json"),
-            FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".config/opencode/opencode.jsonc"),
-        ]
-        let url = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) })
-            ?? candidates[0]
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try backupIfNeeded(url)
-        var root = try readJSONForMerge(url)
-        var provider = root["provider"] as? [String: Any] ?? [:]
-
-        guard let catalog = requestProxyModels(port: proxyPort), !catalog.isEmpty else { throw AutoconfigureError.noModels }
-        let modelIDs = catalog.compactMap { $0["id"] as? String }
-        let models = openCodeModelEntries(catalog: catalog)
-
-        provider.removeValue(forKey: legacyProviderKey)
-        if let pinned = root["model"] as? String, pinned.hasPrefix(legacyProviderKey + "/") {
-            root["model"] = providerKey + pinned.dropFirst(legacyProviderKey.count)
-        }
-        provider[providerKey] = [
-            "npm": "@ai-sdk/openai-compatible",
-            "name": "VibeRouter",
-            "options": [
-                "baseURL": baseURL,
-                "apiKey": apiKey,
-            ],
-            "models": models,
-        ] as [String: Any]
-        root["provider"] = provider
-
-        // OpenCode treats enabled_providers as a whitelist when it is present,
-        // so a provider missing from it is written but never offered.
-        if var enabled = root["enabled_providers"] as? [String] {
-            enabled.removeAll { $0 == legacyProviderKey }
-            if !enabled.contains(providerKey) { enabled.append(providerKey) }
-            root["enabled_providers"] = enabled
-        }
-
-        if root["model"] == nil {
-            let preferred = resolveLiveModel(anthropicModelPreferences, port: proxyPort, available: modelIDs)
-                ?? models.keys.sorted().first
-            if let preferred {
-                root["model"] = "\(providerKey)/\(openCodeModelKey(preferred))"
-            }
-        }
-        try writeJSON(root, to: url)
-    }
-
-    private static func configureGemini(baseURL: String, apiKey: String, proxyPort: Int) throws {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/settings.json")
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try backupIfNeeded(url)
-        var root = try readJSONForMerge(url)
-        var env = root["env"] as? [String: Any] ?? [:]
-        env["GEMINI_API_BASE"] = baseURL
-        env["GOOGLE_GEMINI_BASE_URL"] = baseURL
-        env["GEMINI_API_KEY"] = apiKey
-        root["env"] = env
-        guard let catalog = requestProxyModels(port: proxyPort), !catalog.isEmpty else { throw AutoconfigureError.noModels }
-        root = refreshedGeminiModels(root: root, catalog: catalog)
-        try writeJSON(root, to: url)
-    }
-
-    private static func configureFactory(baseURL: String, apiKey: String, proxyPort: Int) throws {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".factory/config.json")
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try backupIfNeeded(url)
-        var root = try readJSONForMerge(url)
-        guard let catalog = requestProxyModels(port: proxyPort), !catalog.isEmpty else { throw AutoconfigureError.noModels }
-        let models = factoryModelEntries(catalog: catalog, baseURL: baseURL, apiKey: apiKey)
-        // Merge: replace previous VibeRouter-tagged entries, keep user custom models.
-        let existing = root["custom_models"] as? [[String: Any]] ?? []
-        let kept = existing.filter { entry in
-            let name = (entry["model_display_name"] as? String) ?? ""
-            return !name.hasPrefix("VP:")
-        }
-        root["custom_models"] = kept + models
-        try writeJSON(root, to: url)
-    }
-
-    // MARK: - Detection helpers
-
-    private static func resolveBinary(for kind: CLIHarness.Kind) -> String? {
-        let names: [String]
-        switch kind {
-        case .claudeCode: names = ["claude"]
-        case .codex: names = ["codex"]
-        case .openCode: names = ["opencode"]
-        case .geminiCLI: names = ["gemini"]
-        case .factory: names = ["droid", "factory"]
-        case .kiroCLI: names = ["kiro-cli", "kiro"]
-        case .amp: names = ["amp"]
-        }
-        for name in names {
-            if let path = which(name) { return path }
-        }
-        // App bundles
-        switch kind {
-        case .codex:
-            let app = "/Applications/Codex.app"
-            if FileManager.default.fileExists(atPath: app) { return app }
-        case .claudeCode:
-            let app = "/Applications/Claude.app"
-            if FileManager.default.fileExists(atPath: app) { return app }
-        default:
-            break
-        }
-        return nil
-    }
-
-    private static func resolveConfigPath(for kind: CLIHarness.Kind) -> URL? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        switch kind {
-        case .claudeCode:
-            return home.appendingPathComponent(".claude/settings.viberouter.json")
-        case .codex:
-            return home.appendingPathComponent(".codex/config.toml")
-        case .openCode:
-            let json = home.appendingPathComponent(".config/opencode/opencode.json")
-            let jsonc = home.appendingPathComponent(".config/opencode/opencode.jsonc")
-            if FileManager.default.fileExists(atPath: json.path) { return json }
-            if FileManager.default.fileExists(atPath: jsonc.path) { return jsonc }
-            return json
-        case .geminiCLI:
-            return home.appendingPathComponent(".gemini/settings.json")
-        case .factory:
-            return home.appendingPathComponent(".factory/config.json")
-        case .kiroCLI:
-            return home.appendingPathComponent(".kiro")
-        case .amp:
-            return home.appendingPathComponent(".config/amp")
-        }
-    }
-
-    private static func isConfigured(kind: CLIHarness.Kind, configURL: URL?, proxyPort: Int) -> Bool {
-        guard let configURL, FileManager.default.fileExists(atPath: configURL.path) else {
-            return false
-        }
-        let needle = "127.0.0.1:\(proxyPort)"
-        let needleLocal = "localhost:\(proxyPort)"
-        if kind == .codex {
-            guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return false }
-            let named = text.contains(providerKey) || text.contains(legacyProviderKey)
-            return named && (text.contains(needle) || text.contains(needleLocal))
-        }
-        guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return false }
-        return text.contains(needle) || text.contains(needleLocal)
-    }
-
-    private static func which(_ name: String) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/which")
-        process.arguments = [name]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let path = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return (path?.isEmpty == false) ? path : nil
-        } catch {
-            return nil
-        }
-    }
-
-    /// Provider key written into harness configs. `legacyProviderKey` is the
+    /// Provider key written into tools' configs. `legacyProviderKey` is the
     /// pre-rename name, still present in configs written by older builds.
     static let providerKey = "viberouter"
     static let legacyProviderKey = "vibeproxy"
-
-    /// Converts a pre-rename Codex block in place. Appending a second provider
-    /// instead would leave two tables and an ambiguous `model_provider`.
-    static func renameLegacyProviderKey(inTOML text: String) -> String {
-        guard text.contains(legacyProviderKey) else { return text }
-        return text
-            .replacingOccurrences(of: "model_providers.\(legacyProviderKey)", with: "model_providers.\(providerKey)")
-            .replacingOccurrences(of: "model_provider = \"\(legacyProviderKey)\"", with: "model_provider = \"\(providerKey)\"")
-            .replacingOccurrences(of: "VIBEPROXY_API_KEY", with: "VIBEROUTER_API_KEY")
-            .replacingOccurrences(of: "# --- VibeProxy (auto-configured) ---", with: "# --- VibeRouter (auto-configured) ---")
-    }
 
     /// Anthropic-format IDs to pin, best first. Must be plain catalog IDs: the
     /// proxy has no provider-scoped `[Provider] model` namespace.
@@ -920,33 +1011,6 @@ enum CLIHarnessAutoconfigure {
         "gpt-5.4",
         "gpt-5.4-mini",
     ]
-
-    /// First preference the proxy actually advertises, or nil when none match.
-    static func resolveLiveModel(_ preferences: [String], port: Int, available: [String]? = nil) -> String? {
-        let ids = available ?? fetchProxyModelIDs(port: port)
-        guard !ids.isEmpty else { return nil }
-        return preferences.first(where: ids.contains)
-    }
-
-    struct ThinkingEffort {
-        let label: String
-        let budget: Int
-    }
-
-    /// ThinkingProxy caps a budget at 31,999, so "high" sits at the ceiling.
-    static let thinkingEffortLevels = [
-        ThinkingEffort(label: "low", budget: 4_000),
-        ThinkingEffort(label: "medium", budget: 16_000),
-        ThinkingEffort(label: "high", budget: 31_999),
-    ]
-
-    /// Only Claude Opus/Sonnet accept a thinking budget, and only the plain IDs —
-    /// an already-suffixed or image/agent alias must not be expanded.
-    static func thinkingEfforts(for id: String) -> [ThinkingEffort] {
-        guard id.hasPrefix("claude-"), !id.contains("-thinking") else { return [] }
-        guard id.contains("opus") || id.contains("sonnet") else { return [] }
-        return thinkingEffortLevels
-    }
 
     static func isReasoningModel(_ id: String) -> Bool {
         if id.contains("-thinking") { return true }
@@ -971,23 +1035,15 @@ enum CLIHarnessAutoconfigure {
             .replacingOccurrences(of: " ", with: "-")
     }
 
-    private static func fetchProxyModelIDs(port: Int) -> [String] {
-        fetchProxyModels(port: port).compactMap { $0["id"] as? String }
-    }
-
-    private static func fetchProxyModels(port: Int) -> [[String: Any]] {
-        requestProxyModels(port: port) ?? []
-    }
-
-    private static func requestProxyModels(port: Int) -> [[String: Any]]? {
+    private static func requestProxyModels(port: Int, key: String) -> [[String: Any]]? {
         guard let url = URL(string: "http://127.0.0.1:\(port)/v1/models") else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 2)
-        request.setValue("Bearer \(dummyAPIKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         let sem = DispatchSemaphore(value: 0)
         var models: [[String: Any]]?
-        AppHTTP.session.dataTask(with: request) { data, _, _ in
+        AppHTTP.session.dataTask(with: request) { data, response, _ in
             defer { sem.signal() }
-            guard let data,
+            guard let data, (response as? HTTPURLResponse)?.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let list = json["data"] as? [[String: Any]]
             else { return }
@@ -997,82 +1053,21 @@ enum CLIHarnessAutoconfigure {
         return models
     }
 
-    // MARK: - IO
-
-    private static func readJSON(_ url: URL) -> [String: Any]? {
-        guard let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return nil }
-        return json
-    }
-
-    /// Reads an existing JSON config for in-place merging. Returns [:] only when
-    /// the file is genuinely absent/empty; throws if it exists but cannot be
-    /// parsed, so we never clobber a user's config (e.g. a .jsonc with comments
-    /// or trailing commas) by silently replacing it with a stub.
-    private static func readJSONForMerge(_ url: URL) throws -> [String: Any] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
-        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return [:] }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw AutoconfigureError.unparseableConfig(url.lastPathComponent)
-        }
-        return json
-    }
-
-    private static func writeJSON(_ json: [String: Any], to url: URL) throws {
-        let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    }
-
-    private static func backupIfNeeded(_ url: URL) throws {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        let bak = URL(fileURLWithPath: url.path + backupSuffix)
-        if !FileManager.default.fileExists(atPath: bak.path) {
-            try FileManager.default.copyItem(at: url, to: bak)
-        }
-    }
-
-    private static func replaceOrAppendTOMLKey(
-        in text: String,
-        key: String,
-        value: String,
-        section: String
-    ) -> String {
-        // Scope the edit to the `[section]` table only — bounded by the next
-        // `[...]` header (or EOF) — so we never clobber another provider's
-        // base_url elsewhere in the file. Append the key if the table lacks it.
-        guard let header = text.range(of: "[\(section)]") else { return text }
-        let bodyStart = header.upperBound
-        let rest = text[bodyStart...]
-        let bodyEnd = rest.range(of: #"\n\s*\["#, options: .regularExpression)?.lowerBound ?? text.endIndex
-        let body = String(text[bodyStart..<bodyEnd])
-        let pattern = "\(NSRegularExpression.escapedPattern(for: key))\\s*=\\s*\"[^\"]*\""
-        let newBody: String
-        if body.range(of: pattern, options: .regularExpression) != nil {
-            newBody = body.replacingOccurrences(
-                of: pattern,
-                with: "\(key) = \(value)",
-                options: .regularExpression
-            )
-        } else {
-            newBody = "\n\(key) = \(value)" + body
-        }
-        return text.replacingCharacters(in: bodyStart..<bodyEnd, with: newBody)
-    }
-
     enum AutoconfigureError: LocalizedError {
-        case notSupported(String)
         case unparseableConfig(String)
+        case cannotWrite(String)
         case noModels
+        case codexRejected
         var errorDescription: String? {
             switch self {
-            case .notSupported(let name):
-                return "\(name) is not autoconfigured as a client harness"
             case .noModels:
-                return "No available text models were returned by VibeRouter. Start the proxy and enable a working provider first."
-            case .unparseableConfig(let name):
-                return "\(name) exists but couldn't be parsed (comments, trailing commas, or malformed JSON). Refusing to overwrite it — edit or remove it manually, then retry."
+                return "VibeRouter has no models to offer yet. Start the proxy, add an account, then connect again."
+            case .unparseableConfig(let path):
+                return "Nothing was changed, because \(path) has a mistake in it. Fix that file, then try again."
+            case .cannotWrite(let path):
+                return "VibeRouter could not save \(path). Check that you can change that file, then try again."
+            case .codexRejected:
+                return "Codex did not accept the setup, so it was taken out again. Run codex update in Terminal, then connect again. If it still fails, check ~/.codex/config.toml."
             }
         }
     }
