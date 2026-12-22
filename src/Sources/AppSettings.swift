@@ -71,24 +71,83 @@ final class AppSettings: ObservableObject {
         didSet { persist(autoUpdatePricing, forKey: Keys.autoUpdatePricing) }
     }
 
-    /// Show the menu-bar icon with a colored dot reflecting worst quota pressure.
-    @Published var menuBarUsageBadge: Bool {
-        didSet { persist(menuBarUsageBadge, forKey: Keys.menuBarUsageBadge) }
+    /// What the menu bar shows next to the icon.
+    @Published var menuBarStyle: MenuBarStyle {
+        didSet { persist(menuBarStyle.rawValue, forKey: Keys.menuBarStyle) }
     }
 
-    // MARK: Management console
+    /// The account the menu bar follows. Empty means whichever account is closest to its limit.
+    @Published var menuBarAccountID: String {
+        didSet { persist(menuBarAccountID, forKey: Keys.menuBarAccountID) }
+    }
 
-    /// Require a password to open the management console.
-    ///
-    /// Off by default: the console binds to loopback, so a login prompt on a
-    /// single-user machine adds friction without adding protection. Turning this on
-    /// restores the password gate (useful on a shared Mac).
-    ///
-    /// Either way the server refuses non-local management requests while auth is off,
-    /// so this can never publish API keys or linked accounts over a tunnel — see
-    /// `AuthenticateManagementKey` in the Go handler.
-    @Published var requireManagementPassword: Bool {
-        didSet { persist(requireManagementPassword, forKey: Keys.requireManagementPassword) }
+    /// The on/off form the `viberouter` command uses.
+    var menuBarUsageBadge: Bool {
+        get { menuBarStyle != .icon }
+        set { if newValue != menuBarUsageBadge { menuBarStyle = newValue ? .percent : .icon } }
+    }
+
+    /// 1, 1.15 or 1.3. Applied to every window through `DS.Font`.
+    @Published var textScale: Double {
+        didSet { persist(textScale, forKey: Keys.textScale) }
+    }
+
+    // MARK: Names, order and privacy
+
+    /// Names the user gave to accounts, by `AuthAccount.id`.
+    @Published var accountNicknames: [String: String] {
+        didSet { persist(accountNicknames, forKey: Keys.accountNicknames) }
+    }
+
+    /// Shortens email addresses everywhere, for screen sharing.
+    @Published var hideEmails: Bool {
+        didSet { persist(hideEmails, forKey: Keys.hideEmails) }
+    }
+
+    /// Providers in the order the user chose. Empty sorts by how close each is to its limit.
+    @Published var providerOrder: [String] {
+        didSet { persist(providerOrder, forKey: Keys.providerOrder) }
+    }
+
+    /// Providers left out of the panel, the menu bar and alerts.
+    @Published var hiddenProviders: Set<String> {
+        didSet { persist(Array(hiddenProviders).sorted(), forKey: Keys.hiddenProviders) }
+    }
+
+    // MARK: Alerts
+
+    @Published var alertsEnabled: Bool {
+        didSet { persist(alertsEnabled, forKey: Keys.alertsEnabled) }
+    }
+
+    /// False until the user, or an upgrade that already had permission, decided about alerts.
+    var hasChosenAlerts: Bool { defaults.object(forKey: Keys.alertsEnabled) != nil }
+
+    @Published var alertNearlyOut: Bool {
+        didSet { persist(alertNearlyOut, forKey: Keys.alertNearlyOut) }
+    }
+
+    /// Percent used at which the first and the second warning are sent.
+    @Published var alertFirstPercent: Int {
+        didSet { persist(alertFirstPercent, forKey: Keys.alertFirstPercent) }
+    }
+
+    @Published var alertSecondPercent: Int {
+        didSet { persist(alertSecondPercent, forKey: Keys.alertSecondPercent) }
+    }
+
+    @Published var alertLimitReset: Bool {
+        didSet { persist(alertLimitReset, forKey: Keys.alertLimitReset) }
+    }
+
+    @Published var alertNeedsSignIn: Bool {
+        didSet { persist(alertNeedsSignIn, forKey: Keys.alertNeedsSignIn) }
+    }
+
+    /// The first-run welcome has been finished or skipped.
+    var welcomeFinished: Bool {
+        get { defaults.bool(forKey: Keys.welcomeFinished) }
+        set { defaults.set(newValue, forKey: Keys.welcomeFinished) }
     }
 
     // MARK: Account switching
@@ -122,10 +181,8 @@ final class AppSettings: ObservableObject {
 
     // MARK: - Antigravity auto-failover
 
-    /// Automatically switch the native Antigravity IDE session to the next healthy
-    /// account when the current one is exhausted (>= threshold or quota error).
-    /// Proxy-level failover (fill-first + 429 retry) is always on in the bundled
-    /// config; this controls the native IDE pointer (`current_account.json`).
+    /// Suggest another Antigravity account when the current one reaches the threshold.
+    /// It never switches by itself: see `.accountSwitchSuggested`.
     @Published var antigravityAutoSwitchEnabled: Bool {
         didSet { persist(antigravityAutoSwitchEnabled, forKey: Keys.antigravityAutoSwitchEnabled) }
     }
@@ -137,13 +194,16 @@ final class AppSettings: ObservableObject {
 
     // MARK: Derived
 
+    /// "Last 30 days", from the history setting. Every total over that range uses this.
+    var historyLabel: String { analyticsHistoryDays == 1 ? "Today" : "Last \(analyticsHistoryDays) days" }
+
     var usageRefreshInterval: TimeInterval { usageRefreshMinutes.clamped(to: 1...30) * 60 }
     var statusRefreshInterval: TimeInterval { statusRefreshMinutes.clamped(to: 2...60) * 60 }
 
     /// Providers that can be auto-woken (same set QuotaWakeService supports).
     static let wakeableProviderIDs: [String] = ["codex", "claude", "antigravity", "gemini"]
 
-    private init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         isLoading = true
 
@@ -155,9 +215,21 @@ final class AppSettings: ObservableObject {
         showStatusTab = defaults.bool(forKey: Keys.showStatusTab, default: true)
         showAnalyticsTab = defaults.bool(forKey: Keys.showAnalyticsTab, default: true)
         autoUpdatePricing = defaults.bool(forKey: Keys.autoUpdatePricing, default: true)
-        menuBarUsageBadge = defaults.bool(forKey: Keys.menuBarUsageBadge, default: false)
-        // Default off: no login page unless the user asks for one.
-        requireManagementPassword = defaults.bool(forKey: Keys.requireManagementPassword, default: false)
+        // The old on/off badge becomes "percentage".
+        menuBarStyle = defaults.string(forKey: Keys.menuBarStyle).flatMap(MenuBarStyle.init)
+            ?? (defaults.bool(forKey: Keys.menuBarUsageBadge) ? .percent : .icon)
+        menuBarAccountID = defaults.string(forKey: Keys.menuBarAccountID) ?? ""
+        textScale = defaults.number(forKey: Keys.textScale, default: 1).clamped(to: 1...1.3)
+        accountNicknames = defaults.dictionary(forKey: Keys.accountNicknames) as? [String: String] ?? [:]
+        hideEmails = defaults.bool(forKey: Keys.hideEmails)
+        providerOrder = defaults.stringArray(forKey: Keys.providerOrder) ?? []
+        hiddenProviders = Set(defaults.stringArray(forKey: Keys.hiddenProviders) ?? [])
+        alertsEnabled = defaults.bool(forKey: Keys.alertsEnabled)
+        alertNearlyOut = defaults.bool(forKey: Keys.alertNearlyOut, default: true)
+        alertFirstPercent = defaults.integer(forKey: Keys.alertFirstPercent, default: 80)
+        alertSecondPercent = defaults.integer(forKey: Keys.alertSecondPercent, default: 95)
+        alertLimitReset = defaults.bool(forKey: Keys.alertLimitReset, default: true)
+        alertNeedsSignIn = defaults.bool(forKey: Keys.alertNeedsSignIn, default: true)
         restartAppOnSwitch = defaults.bool(forKey: Keys.restartAppOnSwitch, default: true)
         confirmBeforeSwitch = defaults.bool(forKey: Keys.confirmBeforeSwitch, default: true)
         autoWakeEnabled = defaults.bool(forKey: Keys.autoWakeEnabled, default: false)
@@ -189,7 +261,20 @@ final class AppSettings: ObservableObject {
         static let showAnalyticsTab = "ultra.showAnalyticsTab"
         static let autoUpdatePricing = "ultra.autoUpdatePricing"
         static let menuBarUsageBadge = "ultra.menuBarUsageBadge"
-        static let requireManagementPassword = "ultra.requireManagementPassword"
+        static let menuBarStyle = "ultra.menuBarStyle"
+        static let menuBarAccountID = "ultra.menuBarAccountID"
+        static let textScale = "ultra.textScale"
+        static let accountNicknames = "ultra.accountNicknames"
+        static let hideEmails = "ultra.hideEmails"
+        static let providerOrder = "ultra.providerOrder"
+        static let hiddenProviders = "ultra.hiddenProviders"
+        static let alertsEnabled = "ultra.alertsEnabled"
+        static let alertNearlyOut = "ultra.alertNearlyOut"
+        static let alertFirstPercent = "ultra.alertFirstPercent"
+        static let alertSecondPercent = "ultra.alertSecondPercent"
+        static let alertLimitReset = "ultra.alertLimitReset"
+        static let alertNeedsSignIn = "ultra.alertNeedsSignIn"
+        static let welcomeFinished = "ultra.welcomeFinished"
         static let restartAppOnSwitch = "ultra.restartAppOnSwitch"
         static let confirmBeforeSwitch = "ultra.confirmBeforeSwitch"
         static let autoWakeEnabled = "ultra.autoWakeEnabled"
