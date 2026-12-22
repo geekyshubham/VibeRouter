@@ -148,13 +148,10 @@ struct UpdateRow: View {
     @ObservedObject private var updates = UpdateController.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DS.Space.lg) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(DS.Font.body)
-                    Text(detail).font(DS.Font.label).foregroundStyle(Palette.textSecondary)
-                }
-                Spacer()
+                SettingLabel(title, detail)
+                Spacer(minLength: DS.Space.md)
                 if updates.available != nil {
                     Button(updates.canSelfUpdate ? "Install Update…" : "Open Download Page") { updates.getUpdate() }
                 } else {

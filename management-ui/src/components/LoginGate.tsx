@@ -19,7 +19,6 @@ const openFrom = onWindows
 function GateCard({ children, busy }: { children: ReactNode; busy?: boolean }) {
   return (
     <main className="gate" aria-busy={busy}>
-      <div className="backdrop" aria-hidden />
       <div className="gate-card glass">
         <div className="brand-mark">
           <BrandMark size={28} />

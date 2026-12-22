@@ -5,7 +5,7 @@ struct UninstallSection: View {
     @State private var showsPlan = false
 
     var body: some View {
-        Section {
+        SettingsGroup {
             HStack {
                 Text("Disconnects your tools and deletes VibeRouter's files. You see the full list first.")
                     .font(DS.Font.label)
@@ -40,13 +40,18 @@ private struct UninstallSheet: View {
             if let problems { finished(problems) } else { confirmation }
         }
         .padding(DS.Space.xxl)
-        .frame(width: 480)
+        .font(DS.Font.body)
+        .foregroundStyle(Palette.text)
+        .toggleStyle(.checkbox)
+        .buttonStyle(SoftActionButtonStyle())
+        .frame(width: 480 * DS.Font.scale)
+        .background(Palette.background)
         .task(id: choices) { await loadPlan() }
         .interactiveDismissDisabled(working || problems != nil)
     }
 
     @ViewBuilder private var confirmation: some View {
-        Text("Uninstall VibeRouter?").font(.headline)
+        Text("Uninstall VibeRouter?").font(DS.Font.heading).accessibilityAddTraits(.isHeader)
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Space.lg) {
                 if let plan {
@@ -60,8 +65,10 @@ private struct UninstallSheet: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(DS.Space.lg)
         }
         .frame(height: 280)
+        .cardSurface(tint: Palette.accent)
         Toggle("Delete chats started through VibeRouter and separate app copies", isOn: $choices.deleteChats).disabled(working)
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             Toggle("Delete saved accounts", isOn: $choices.deleteAccounts).disabled(working)
@@ -79,13 +86,15 @@ private struct UninstallSheet: View {
             if working { ProgressView().controlSize(.small).accessibilityLabel("Uninstalling") }
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Uninstall", role: .destructive) { uninstall() }.disabled(plan == nil)
+            Button("Uninstall", role: .destructive) { uninstall() }
+                .buttonStyle(ProminentActionButtonStyle(tint: Palette.dangerFill))
+                .disabled(plan == nil)
         }
         .disabled(working)
     }
 
     @ViewBuilder private func finished(_ problems: [String]) -> some View {
-        Text(problems.isEmpty ? "VibeRouter's files are removed" : "Some things could not be removed").font(.headline)
+        Text(problems.isEmpty ? "VibeRouter's files are removed" : "Some things could not be removed").font(DS.Font.heading).accessibilityAddTraits(.isHeader)
         if !problems.isEmpty {
             Text(problems.joined(separator: "\n\n"))
                 .font(DS.Font.label)
@@ -96,13 +105,15 @@ private struct UninstallSheet: View {
             .fixedSize(horizontal: false, vertical: true)
         HStack {
             Spacer()
-            Button("Quit VibeRouter") { Uninstaller.quit() }.keyboardShortcut(.defaultAction)
+            Button("Quit VibeRouter") { Uninstaller.quit() }
+                .buttonStyle(ProminentActionButtonStyle())
+                .keyboardShortcut(.defaultAction)
         }
     }
 
     private func entry(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
-            Text(title).fontWeight(.medium)
+            Text(title).font(DS.Font.title)
             Text(detail).font(DS.Font.label).foregroundStyle(Palette.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)

@@ -34,9 +34,9 @@ struct SettingsAlertsPane: View {
     @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
-        Form {
-            Section { AlertsToggleRow() }
-            Section {
+        SettingsForm {
+            SettingsGroup { AlertsToggleRow() }
+            SettingsGroup {
                 Toggle("A limit is nearly used up", isOn: $settings.alertNearlyOut)
                 if settings.alertNearlyOut {
                     percent("First alert at", $settings.alertFirstPercent, 50...(settings.alertSecondPercent - 5))
@@ -55,12 +55,9 @@ struct SettingsAlertsPane: View {
             }
             .disabled(!settings.alertsEnabled)
         }
-        .settingsForm()
     }
 
     private func percent(_ title: String, _ value: Binding<Int>, _ range: ClosedRange<Int>) -> some View {
-        Stepper(value: value, in: range, step: 5) {
-            LabeledContent(title) { Text("\(value.wrappedValue)% used").foregroundStyle(Palette.textSecondary) }
-        }
+        SettingStepper(title: title, text: "\(value.wrappedValue)% used", value: value, range: range, step: 5)
     }
 }

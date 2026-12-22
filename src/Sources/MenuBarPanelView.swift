@@ -100,9 +100,10 @@ struct MenuBarPanelView: View {
 
     private func header(_ groups: [(type: ServiceType, rows: [AccountLimits])], now: Date) -> some View {
         HStack(spacing: DS.Space.xs) {
-            VStack(alignment: .leading, spacing: 2) {
+            BrandMark(size: 28 * DS.Font.scale).padding(.trailing, DS.Space.xs)
+            VStack(alignment: .leading, spacing: 1) {
                 Text("VibeRouter")
-                    .font(DS.Font.size(14, .medium))
+                    .font(DS.Font.size(14, .semibold))
                     .foregroundStyle(Palette.text)
                     .accessibilityAddTraits(.isHeader)
                 freshness(groups.flatMap(\.rows), now: now)

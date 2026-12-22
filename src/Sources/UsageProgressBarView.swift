@@ -25,9 +25,7 @@ struct UsageQuotaRow: View {
                     .foregroundStyle(Palette.textSecondary)
                     .lineLimit(1)
                 Spacer(minLength: DS.Space.md)
-                Text(window.amountText(now: now))
-                    .font(DS.Font.rowStrong.monospacedDigit())
-                    .foregroundStyle(Palette.text)
+                UsedLeftText(text: window.amountText(now: now))
                     .multilineTextAlignment(.trailing)
             }
             UsageProgressBarView(

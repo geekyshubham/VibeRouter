@@ -76,7 +76,7 @@ const ModelRow = memo(function ModelRow({
   return (
     <div className="list-row" data-model={m.id}>
       <div className="row-main">
-        <ProviderLogo provider={asArray<string>(m.providers)[0]} size={28} />
+        <ProviderLogo provider={asArray<string>(m.providers)[0]} />
         <div className="row-info">
           <div className="row-title">
             <span className="mono model-id">{m.id}</span>
@@ -286,10 +286,10 @@ export default function ModelsTab() {
                     <li key={id} className="chain-step">
                       <div className="list-row" data-model={id}>
                         <div className="row-main">
-                          <span className="tag accent" aria-label={`Step ${i + 1}`}>
+                          <span className="chain-num" aria-label={`Step ${i + 1}`}>
                             {i + 1}
                           </span>
-                          <ProviderLogo provider={asArray<string>(m?.providers)[0] ?? ''} size={28} />
+                          <ProviderLogo provider={asArray<string>(m?.providers)[0] ?? ''} />
                           <div className="row-info">
                             <div className="row-title">
                               <span className="mono model-id">{id}</span>

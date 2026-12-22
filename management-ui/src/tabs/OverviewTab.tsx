@@ -51,7 +51,7 @@ function Kpi({
   onClick?: () => void;
 }) {
   return (
-    <Link to={to} className="kpi glass" onClick={onClick}>
+    <Link to={to} className="kpi" onClick={onClick}>
       <div className="kpi-lbl">
         <Glyph />
         <span>{label}</span>
@@ -175,13 +175,9 @@ export default function OverviewTab() {
       {hasFailed(routing) && <QueryError what="models" query={routing} />}
 
       {auth.isLoading || routing.isLoading ? (
-        <div className="grid g-kpi">
-          {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="skel" style={{ height: 124, borderRadius: 'var(--r-card)' }} />
-          ))}
-        </div>
+        <div className="skel" style={{ height: 112, borderRadius: 'var(--r-panel)' }} />
       ) : (
-        <div className="grid g-kpi">
+        <div className="kpis glass">
           <Kpi
             to="/accounts"
             Glyph={Icon.Users}
@@ -201,7 +197,7 @@ export default function OverviewTab() {
             to="/overview#usage-title"
             onClick={resetToToday}
             Glyph={Icon.Activity}
-            label="Estimated spend today"
+            label="Est. spend today"
             value={today.data ? usd(today.data.totalCostUSD) : '—'}
             sub={hasFailed(today) ? 'Usage history unavailable' : today.data ? `${tokens(today.data.totalTokens)} tokens${today.data.totalEstimatedTokens ? ` + ${tokens(today.data.totalEstimatedTokens)} estimated` : ''}` : 'Loading…'}
           />

@@ -19,7 +19,7 @@ struct AppInstancesView: View {
     @State private var renameText = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.xl) {
+        SettingsForm {
             VStack(alignment: .leading, spacing: DS.Space.xs) {
                 Text("Use two accounts at the same time")
                     .font(DS.Font.heading)
@@ -50,11 +50,7 @@ struct AppInstancesView: View {
     // MARK: - New copy
 
     private var newCopy: some View {
-        VStack(alignment: .leading, spacing: DS.Space.lg) {
-            Text("New copy")
-                .font(DS.Font.title)
-                .foregroundStyle(Palette.text)
-                .accessibilityAddTraits(.isHeader)
+        SettingsGroup {
             choice("App") {
                 Picker("App", selection: $newApp) {
                     ForEach(AppInstanceManager.launchableProviders, id: \.self) { Text($0.displayName).tag($0) }
@@ -88,10 +84,7 @@ struct AppInstancesView: View {
                     .onSubmit(create)
                 Button("Create", action: create).buttonStyle(ProminentActionButtonStyle())
             }
-        }
-        .font(DS.Font.body)
-        .padding(DS.Space.xl)
-        .cardSurface(tint: Palette.accent)
+        } header: { SettingHeader("New copy") }
     }
 
     private var draft: ManagedAppInstance {
@@ -116,7 +109,7 @@ struct AppInstancesView: View {
 
     private func card(_ copy: ManagedAppInstance) -> some View {
         let running = runningIDs.contains(copy.id)
-        return VStack(alignment: .leading, spacing: DS.Space.md) {
+        return SettingsGroup {
             HStack(spacing: DS.Space.md) {
                 if let type = copy.serviceType { ProviderIcon(type: type, size: 20) }
                 if renamingID == copy.id {
@@ -146,9 +139,6 @@ struct AppInstancesView: View {
                 ))
             }
         }
-        .font(DS.Font.body)
-        .padding(DS.Space.xl)
-        .cardSurface(tint: Palette.accent)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(copy.name)
     }
@@ -222,11 +212,12 @@ struct AppInstancesView: View {
         }
     }
 
-    /// A menu with its name in front, in one column.
+    /// A menu with its name in front.
     private func choice<Content: View>(_ name: String, @ViewBuilder picker: () -> Content) -> some View {
         HStack(spacing: DS.Space.md) {
-            Text(name).frame(width: 64 * DS.Font.scale, alignment: .leading).accessibilityHidden(true)
-            picker().labelsHidden()
+            Text(name).foregroundStyle(Palette.text).accessibilityHidden(true)
+            Spacer(minLength: 0)
+            picker().labelsHidden().fixedSize()
         }
     }
 

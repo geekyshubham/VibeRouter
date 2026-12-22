@@ -1,6 +1,6 @@
 /* ============================================================================
    ConfirmContext — an in-app replacement for window.confirm(). Destructive
-   actions await confirm({...}) and get a glass dialog with a clear, specific
+   actions await confirm({...}) and get a dialog with a clear, specific
    title, a safe default focus (Cancel), Esc to back out, and focus restored to
    the trigger afterwards.
    ========================================================================== */

@@ -1,4 +1,4 @@
-/* Read-only smoke test against the LIVE installed instance (:8318).
+/* Read-only smoke test against a running backend: the installed one (:8318) or the throwaway one of scripts/test-console.sh.
    NO mutations: every request that is not a GET is aborted. Just load, log in if needed, visit every page in both
    themes, assert render + no crash. Safe to run against real user data. */
 import { chromium } from 'playwright';
@@ -18,7 +18,7 @@ await page.route('**/*', (route) => (route.request().method() === 'GET' ? route.
 page.on('pageerror', (e) => pageErrors.push(String(e)));
 
 await page.goto(`${BASE}/management.html`, { waitUntil: 'load', timeout: 15000 });
-rec('live page loads', true, await page.title());
+rec('page loads', true, await page.title());
 await page.waitForSelector('.gate-card, .app', { timeout: 8000 });
 if (await page.$('#mgmt-key')) {
   await page.click('summary:has-text("Use the management key")');
@@ -26,7 +26,7 @@ if (await page.$('#mgmt-key')) {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 await page.waitForSelector('.app', { timeout: 8000 });
-rec('live console reached', true);
+rec('console reached', true);
 
 for (const theme of ['dark', 'light']) {
   await page.evaluate((t) => localStorage.setItem('vr_theme', t), theme);
@@ -36,12 +36,12 @@ for (const theme of ['dark', 'light']) {
     const before = pageErrors.length;
     await page.click(`.rail .nav-link:has-text("${label}")`);
     await page.waitForTimeout(600);
-    rec(`live ${theme}: ${label}`, !!(await page.$('.view')) && pageErrors.length === before);
+    rec(`${theme}: ${label}`, !!(await page.$('.view')) && pageErrors.length === before);
   }
 }
-rec('live: no uncaught page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | ') || 'clean');
+rec('no uncaught page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | ') || 'clean');
 
 await browser.close();
 const failed = out.filter((r) => !r.ok);
-console.log(`\n${out.length - failed.length}/${out.length} live checks passed`);
+console.log(`\n${out.length - failed.length}/${out.length} checks passed`);
 process.exit(failed.length ? 1 : 0);

@@ -68,7 +68,7 @@ struct UsageByDateView: View {
     }
 
     private var exportMenu: some View {
-        Menu("Export") {
+        MenuButton(title: "Export", spokenTitle: "Export usage by date") {
             Button("This day as CSV…") { notice = UsageCSV.save(from: usageStore.selectedDay, to: usageStore.selectedDay) }
             if let earliest = usageStore.earliestDayWithUsage {
                 Button("Last 30 days as CSV…") {
@@ -78,10 +78,6 @@ struct UsageByDateView: View {
                 Button("Everything since \(DateText.day(earliest)) as CSV…") { notice = UsageCSV.save(from: earliest, to: today) }
             }
         }
-        .font(DS.Font.label)
-        .controlSize(.small)
-        .fixedSize()
-        .accessibilityLabel("Export usage by date")
     }
 
     private var totals: some View {

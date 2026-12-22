@@ -52,7 +52,7 @@ function KeyRow({ text, shown, note, label, onRemove, children }: { text: string
   return (
     <div className="list-row">
       <div className="row-main">
-        <div className="sec-icon" style={{ width: 30, height: 30 }} aria-hidden>
+        <div className="sec-icon" aria-hidden>
           <Icon.Key />
         </div>
         <div className="row-info">
@@ -283,8 +283,8 @@ function ProviderKeyBlock({ path, field, label, provider }: { path: string; fiel
 
   return (
     <div>
-      <div className="pgroup-head" style={{ padding: '0 0 var(--s-2)' }}>
-        <ProviderLogo provider={provider} size={28} />
+      <div className="pgroup-head">
+        <ProviderLogo provider={provider} />
         <span className="pgroup-name">{label}</span>
         <span className="pgroup-count">{entries.length ? plural(entries.length, 'key') : loaded ? 'No keys' : ''}</span>
         <span className="grow" />

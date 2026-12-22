@@ -28,9 +28,9 @@ const META: Record<string, ProviderMeta> = {
   gitlab: { key: 'gitlab', label: 'GitLab', tintVar: '--p-gitlab', short: 'Gl' },
   kilo: { key: 'kilo', label: 'Kilo', tintVar: '--p-kilo', short: 'Kl' },
   vertex: { key: 'vertex', label: 'Vertex AI', tintVar: '--p-gemini', short: 'V' },
-  'opencode-go': { key: 'opencode-go', label: 'OpenCode Go', tintVar: '--p-compat', short: 'Go' },
+  'opencode-go': { key: 'opencode-go', label: 'OpenCode Go', tintVar: '--p-opencode', short: 'Go' },
   openrouter: { key: 'openrouter', label: 'OpenRouter', tintVar: '--p-compat', short: 'OR' },
-  experientiallabs: { key: 'experientiallabs', label: 'Experiential Labs', tintVar: '--p-kimi', short: 'EL' },
+  experientiallabs: { key: 'experientiallabs', label: 'Experiential Labs', tintVar: '--p-experiential', short: 'EL' },
   // Ids the backend reports that name a provider above under another spelling.
   'github-copilot': { key: 'copilot', label: 'GitHub Copilot', tintVar: '--p-copilot', short: 'Co' },
   xai: { key: 'grok', label: 'xAI Grok', tintVar: '--p-grok', short: 'x' },

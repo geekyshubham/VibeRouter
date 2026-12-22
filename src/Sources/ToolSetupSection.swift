@@ -12,7 +12,7 @@ struct ToolSetupSection: View {
     private var visible: [CLIHarness] { tools.filter { $0.isInstalled || $0.isConnected } }
 
     var body: some View {
-        Section {
+        SettingsGroup {
             ForEach(visible) { tool in row(tool) }
             if visible.isEmpty {
                 Text("No supported coding tools found. Install Claude Code, Codex, OpenCode, Gemini CLI or Droid, then press Look Again.")
@@ -41,18 +41,20 @@ struct ToolSetupSection: View {
         } footer: {
             Text("Disconnect takes out what VibeRouter added and leaves the rest of the tool's settings as they are.")
                 .font(DS.Font.label)
+                .foregroundStyle(Palette.textSecondary)
         }
         .task { await reload() }
     }
 
     private func row(_ tool: CLIHarness) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: DS.Space.md) {
             Image(systemName: tool.kind.systemImage)
-                .foregroundStyle(MenuBarDesign.accent)
-                .frame(width: 18)
+                .font(DS.Font.size(14))
+                .foregroundStyle(Palette.textSecondary)
+                .frame(width: 20)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(tool.kind.displayName).font(.body.weight(.medium))
+                Text(tool.kind.displayName).font(DS.Font.body).foregroundStyle(Palette.text)
                 if tool.isConnected {
                     Text("Connected to VibeRouter").font(DS.Font.label).foregroundStyle(MenuBarDesign.success)
                 }
@@ -69,7 +71,6 @@ struct ToolSetupSection: View {
                     ? perform { try CLIHarnessAutoconfigure.disconnect(tool.kind) }
                     : perform { try CLIHarnessAutoconfigure.autoconfigure(tool.kind) }
             }
-            .controlSize(.small)
             .disabled(working)
             .accessibilityLabel(tool.isConnected
                 ? "Disconnect \(tool.kind.displayName) from VibeRouter"

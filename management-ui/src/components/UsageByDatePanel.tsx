@@ -4,9 +4,8 @@
    with a CSV export of the same days.
 
    Ranking is by cost, never by volume, because volumes arrive in unlike units
-   (Kiro reports credits, everyone else tokens). Bars are one hue (magnitude);
-   the provider swatch beside the name carries identity, and every bar has its
-   value written next to it.
+   (Kiro reports credits, everyone else tokens). Bars take the provider's color,
+   as in the Mac app, and every bar has its value written next to it.
    ========================================================================== */
 import { useState } from 'react';
 import { dayLabel, num, plural, shiftDay, todayKey, tokens, usd, volume } from '../lib/format';
@@ -47,7 +46,7 @@ function BarRow({ name, tint, cost, vol, max }: { name: string; tint: string; co
         {cost > 0 && <b>{usd(cost)}</b>}
       </div>
       <div className="bar-track" aria-hidden>
-        <div className="bar-fill" style={{ width: `${pct}%` }} />
+        <div className="bar-fill" style={{ width: `${pct}%`, background: tint }} />
       </div>
     </div>
   );

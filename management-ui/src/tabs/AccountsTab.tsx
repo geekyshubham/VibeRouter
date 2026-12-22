@@ -216,7 +216,7 @@ export default function AccountsTab() {
           groups.map(([label, list]) => (
             <div className="pgroup" key={label}>
               <div className="pgroup-head">
-                <ProviderLogo provider={list[0].provider || list[0].type} size={26} />
+                <ProviderLogo provider={list[0].provider || list[0].type} />
                 <span className="pgroup-name">{label}</span>
                 <span className="pgroup-count">{plural(list.length, 'account')}</span>
               </div>
@@ -229,7 +229,6 @@ export default function AccountsTab() {
                   return (
                     <div className={`list-row ${state === 'disabled' ? 'dim' : ''}`} key={file.name}>
                       <div className="row-main">
-                        <ProviderLogo provider={file.provider || file.type} />
                         <div className="row-info">
                           <div className="row-title">
                             <span title={name}>{name}</span>

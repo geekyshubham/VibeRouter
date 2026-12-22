@@ -28,6 +28,7 @@ struct WelcomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: DS.Space.sm) {
+                BrandMark(size: 40).padding(.bottom, DS.Space.sm)
                 Text(title)
                     .font(DS.Font.heading)
                     .foregroundStyle(Palette.text)
@@ -37,16 +38,16 @@ struct WelcomeView: View {
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, DS.Space.xxl)
-            .padding(.top, DS.Space.xxxl)
-            Form {
+            .padding(.horizontal, DS.Space.xl)
+            .padding(.top, DS.Space.xxl)
+            .padding(.bottom, DS.Space.xs)
+            SettingsForm {
                 switch step {
                 case .accounts: accounts
                 case .show: show
                 case .alerts: finish
                 }
             }
-            .settingsForm()
             Rectangle().fill(Palette.hairline).frame(height: 1)
             footer
         }
@@ -77,7 +78,7 @@ struct WelcomeView: View {
     @ViewBuilder
     private var accounts: some View {
         if !connected.isEmpty {
-            Section {
+            SettingsGroup {
                 ForEach(connected) { account in
                     HStack(spacing: DS.Space.md) {
                         ProviderIcon(type: account.type)
@@ -91,14 +92,14 @@ struct WelcomeView: View {
             } header: { SettingHeader("Your accounts") }
         }
         if !found.accounts.isEmpty || actions.notices[AccountActions.importKey] != nil {
-            Section { FoundAccountsList(found: found) } header: { SettingHeader("Found on this Mac") }
+            SettingsGroup { FoundAccountsList(found: found) } header: { SettingHeader("Found on this Mac") }
         } else if found.isSearching {
             HStack(spacing: DS.Space.md) {
                 ProgressView().controlSize(.small)
                 Text("Looking for accounts on this Mac").foregroundStyle(Palette.textSecondary)
             }
         }
-        Section {
+        SettingsGroup {
             ForEach(Self.offered.filter { authManager.accounts(for: $0).isEmpty }, id: \.self) { type in
                 VStack(alignment: .leading, spacing: DS.Space.md) {
                     HStack(spacing: DS.Space.md) {
@@ -118,7 +119,7 @@ struct WelcomeView: View {
     @ViewBuilder
     private func connect(_ type: ServiceType) -> some View {
         if type == .kiro {
-            Menu("Connect") {
+            MenuButton(title: "Connect", spokenTitle: "Connect \(type.displayName)") {
                 Button("Sign in with Google") { actions.signIn(.kiro, command: .kiroGoogleLogin) }
                 Button("Sign in with GitHub") { actions.signIn(.kiro, command: .kiroGitHubLogin) }
                 Button("Sign in with AWS Builder ID") { actions.signIn(.kiro, command: .kiroLogin) }
@@ -134,13 +135,17 @@ struct WelcomeView: View {
 
     @ViewBuilder
     private var show: some View {
-        Section {
-            Picker("In the menu bar", selection: $settings.menuBarStyle) {
-                ForEach(MenuBarStyle.allCases) { Text($0.title).tag($0) }
+        SettingsGroup {
+            VStack(alignment: .leading, spacing: DS.Space.md) {
+                Text("In the menu bar").foregroundStyle(Palette.text).accessibilityHidden(true)
+                Picker("In the menu bar", selection: $settings.menuBarStyle) {
+                    ForEach(MenuBarStyle.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
             }
-            .pickerStyle(.radioGroup)
         }
-        Section {
+        SettingsGroup {
             Toggle(isOn: $settings.showCostEstimates) {
                 SettingLabel("Show prices", "What the same use would cost through the API.")
             }
@@ -152,8 +157,8 @@ struct WelcomeView: View {
 
     @ViewBuilder
     private var finish: some View {
-        Section { AlertsToggleRow() }
-        Section { LaunchAtLoginRow() }
+        SettingsGroup { AlertsToggleRow() }
+        SettingsGroup { LaunchAtLoginRow() }
     }
 
     // MARK: - Footer

@@ -8,14 +8,14 @@ struct SettingsAdvancedPane: View {
     @State private var acceptsSharedKey = LocalAPIKey.acceptsLegacyShared
 
     var body: some View {
-        Form {
-            Section {
+        SettingsForm {
+            SettingsGroup {
                 HStack(spacing: DS.Space.md) {
                     PulsingDot(color: proxy.state.color, active: proxy.state != .stopped, size: 7)
                     SettingLabel(proxy.state.title, proxy.state.failure ?? "Tools on this Mac reach your accounts through it.")
                     Spacer(minLength: DS.Space.md)
                     if proxy.state.isRunning {
-                        Button("Restart") { ProxyActions.restart() }.buttonStyle(SoftActionButtonStyle())
+                        Button("Restart") { ProxyActions.restart() }
                     }
                     ProxyToggleButton()
                 }
@@ -40,7 +40,7 @@ struct SettingsAdvancedPane: View {
 
             ToolSetupSection()
 
-            Section {
+            SettingsGroup {
                 HStack {
                     SettingLabel("Console", "Models, requests and logs, in your browser.")
                     Spacer(minLength: DS.Space.md)
@@ -51,7 +51,7 @@ struct SettingsAdvancedPane: View {
                 SecretRow(title: "Console key", detail: "Only needed when the console asks for it.", value: ManagementCredentials.secretKey)
             } header: { SettingHeader("Console") }
 
-            Section {
+            SettingsGroup {
                 HStack {
                     SettingLabel("Renew every sign-in now", "VibeRouter already does this before they end.")
                     Spacer(minLength: DS.Space.md)
@@ -70,7 +70,7 @@ struct SettingsAdvancedPane: View {
                 VercelGatewayRow(serverManager: serverManager)
             } header: { SettingHeader("Accounts") }
 
-            Section {
+            SettingsGroup {
                 UpdateRow()
                 HStack {
                     SettingLabel("Diagnostics", "A file to attach when you report a problem. It has no keys or sign-ins.")
@@ -89,7 +89,6 @@ struct SettingsAdvancedPane: View {
 
             UninstallSection()
         }
-        .settingsForm()
     }
 }
 

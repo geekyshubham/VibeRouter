@@ -84,10 +84,45 @@ struct PulsingDot: View {
     }
 }
 
+// MARK: - Brand mark
+
+/// The VibeRouter glyph on its cobalt tile, the same mark as the console.
+struct BrandMark: View {
+    var size: CGFloat = 26
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+            .fill(Palette.accentFill)
+            .overlay {
+                if let glyph = IconCatalog.shared.image(named: "glyph.png", template: true) {
+                    Image(nsImage: glyph)
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(Palette.onAccent)
+                        .padding(size * 0.21)
+                }
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// "91% used · 9% left": what is used leads, what is left follows quietly.
+struct UsedLeftText: View {
+    let text: String
+
+    var body: some View {
+        let parts = text.components(separatedBy: " · ")
+        (Text(parts[0]).font(DS.Font.rowStrong.monospacedDigit()).foregroundColor(Palette.text)
+            + Text(parts.dropFirst().map { "  " + $0 }.joined()).font(DS.Font.row.monospacedDigit()).foregroundColor(Palette.textSecondary))
+            .accessibilityLabel(text.replacingOccurrences(of: " · ", with: ", "))
+    }
+}
+
 // MARK: - Segmented tab bar
 
-/// Segmented control on a sunken track. The selected segment is one surface step
-/// up with a hairline, and slides with a short ease-out.
+/// Segmented control on a sunken track. The selected segment is raised out of it,
+/// and slides with a short ease-out.
 struct SegmentedTabBar<Tab: Hashable & Identifiable>: View {
     let tabs: [Tab]
     @Binding var selection: Tab
@@ -107,7 +142,7 @@ struct SegmentedTabBar<Tab: Hashable & Identifiable>: View {
         .padding(2)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Palette.surfaceSunken)
+                .fill(Palette.track)
         )
     }
 
@@ -143,12 +178,8 @@ struct SegmentedTabBar<Tab: Hashable & Identifiable>: View {
     private func indicator(isSelected: Bool) -> some View {
         if isSelected {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Palette.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Palette.hairline, lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.06), radius: 1, y: 1)
+                .fill(Palette.raised)
+                .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
                 .matchedGeometryEffect(id: "tab.indicator", in: namespace)
         }
     }
@@ -329,7 +360,7 @@ extension View {
 
 /// Filled primary action. Hover deepens a step; press scales to 0.98.
 struct ProminentActionButtonStyle: ButtonStyle {
-    var tint: Color = Palette.accent
+    var tint: Color = Palette.accentFill
     var fullWidth: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {

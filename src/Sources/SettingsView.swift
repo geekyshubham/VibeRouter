@@ -46,7 +46,7 @@ struct SettingsView: View {
             case .general: SettingsGeneralPane(authManager: authManager)
             case .alerts: SettingsAlertsPane()
             case .usage: usage
-            case .copies: ScrollView { AppInstancesView(authManager: authManager, usageStore: usageStore).padding(DS.Space.xl) }
+            case .copies: AppInstancesView(authManager: authManager, usageStore: usageStore)
             case .advanced: SettingsAdvancedPane(serverManager: serverManager)
             }
         }
@@ -74,6 +74,8 @@ struct SettingsView: View {
                     .accessibilityAddTraits(.isHeader)
                 QuotaPoolsView(groups: VisibleAccounts.groups(authManager, usageStore))
             }
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .padding(DS.Space.xl)
         }
     }
@@ -117,14 +119,5 @@ struct SettingHeader: View {
             .foregroundStyle(Palette.text)
             .textCase(nil)
             .accessibilityAddTraits(.isHeader)
-    }
-}
-
-extension View {
-    /// The grouped form every pane uses, on the app's own background.
-    func settingsForm() -> some View {
-        formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .font(DS.Font.body)
     }
 }

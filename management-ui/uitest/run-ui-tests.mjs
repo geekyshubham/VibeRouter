@@ -3,6 +3,7 @@
    against the pretend backend in mock.mjs. Nothing real is contacted.
 
    Usage: npm run build && npm run test:ui [-- name-filter]
+   PART=1/3 runs the first third, so parts can run side by side.
    Tests are independent and run a few at a time. Each one also fails on an
    uncaught page error or a request that the mock does not know.
    ========================================================================== */
@@ -470,11 +471,17 @@ for (const theme of ['light', 'dark']) {
 /* ----------------------------------------------------------------- RUNNER */
 
 const filter = process.argv[2]?.toLowerCase() ?? '';
-const wanted = tests.filter((t) => t.name.toLowerCase().includes(filter));
+const [part, parts] = (process.env.PART ?? '1/1').split('/').map(Number);
+const wanted = tests.filter((t) => t.name.toLowerCase().includes(filter)).filter((_, i) => i % parts === part - 1);
+if (wanted.length === 0) {
+  console.error('No test matches, so nothing was checked.');
+  process.exit(1);
+}
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 let failures = 0;
 
 async function runOne({ name, run, options }) {
+  const started = Date.now();
   const api = new Backend();
   const context = await browser.newContext({ viewport: options.viewport ?? { width: 1360, height: 900 }, reducedMotion: 'reduce' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ORIGIN });
@@ -489,7 +496,7 @@ async function runOne({ name, run, options }) {
     await run({ page, api, context });
     assert.deepEqual(errors, [], 'page errors');
     assert.deepEqual(api.unmocked, [], 'requests the mock does not know');
-    console.log(`PASS  ${name}`);
+    console.log(`PASS  ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
   } catch (err) {
     failures++;
     console.log(`FAIL  ${name}\n      ${String(err.message).split('\n').slice(0, 40).join('\n      ')}`);

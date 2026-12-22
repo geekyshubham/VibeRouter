@@ -47,9 +47,16 @@ enum Palette {
     /// Every text color here clears 4.5:1 on background, surface and surfaceSunken in both themes.
     /// ContrastTests checks it.
     static let textMuted = Color.adaptive(light: 0x69696E, dark: 0x8F8F96)
+    /// The accent as text and icons.
     static let accent = Color.adaptive(light: 0x2A63D8, dark: 0x7DA8FF)
-    /// Text on any filled semantic or accent control.
-    static let onAccent = Color.adaptive(light: 0xFFFFFF, dark: 0x0F1830)
+    /// The accent as a fill: the main button, switches and the brand mark. The console uses the same values.
+    static let accentFill = Color.adaptive(light: 0x2E66D9, dark: 0x396DD9)
+    static let onAccent = Color.white
+    /// The main button of something that cannot be undone.
+    static let dangerFill = Color.adaptive(light: 0xC4373A, dark: 0xC4373A)
+    /// The groove of a segmented control, and the segment that is picked. The pick is always the lighter one.
+    static let track = Color.adaptive(light: 0xEBEBEA, dark: 0x111112)
+    static let raised = Color.adaptive(light: 0xFFFFFF, dark: 0x38383C)
     static let chartGrid = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.07)
     static let barNeutral = Color.adaptive(light: 0xB4B4B9, dark: 0x55555B)
 }

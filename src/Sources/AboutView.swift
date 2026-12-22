@@ -15,127 +15,82 @@ struct AboutView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().opacity(0.25)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+            Rectangle().fill(Palette.hairline).frame(height: 1)
+            SettingsForm {
+                VStack(alignment: .leading, spacing: DS.Space.sm) {
                     Text(Self.tagline)
-                        .font(.callout.weight(.semibold))
+                        .font(DS.Font.title)
+                        .foregroundStyle(Palette.text)
                         .fixedSize(horizontal: false, vertical: true)
-
-                    Text(Self.summary)
-                        .font(DS.Font.label)
-                        .foregroundStyle(Palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    featureBullets
-
-                    disclaimer
-
-                    links
+                    paragraph(Self.summary)
                 }
-                .padding(16)
+                SettingsGroup {
+                    feature("gauge.with.needle", "Live usage limits and reset times (Codex, Claude Code, Gemini, Kiro, Copilot and more)")
+                    feature("chart.bar", "Tokens, credits and estimated API cost from the logs on this Mac")
+                    feature("person.2", "Import several accounts and switch between them")
+                    feature("waveform.path.ecg", "Provider status pages and incidents")
+                } header: { SettingHeader("Why VibeRouter") }
+                links
+                VStack(alignment: .leading, spacing: DS.Space.sm) {
+                    SettingHeader("Credits and terms")
+                    ForEach([Self.copyright, Self.trademarks, Self.providerTerms], id: \.self) { paragraph($0) }
+                }
             }
-            Divider().opacity(0.25)
+            Rectangle().fill(Palette.hairline).frame(height: 1)
             HStack {
                 Spacer()
                 Button("Close") { onClose?() }
+                    .buttonStyle(SoftActionButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }
-            .padding(12)
+            .padding(DS.Space.lg)
         }
-        .frame(width: 440, height: 480)
+        .frame(width: 460, height: 540)
+        .background(Palette.background)
+        .textSizeRoot()
     }
 
     private var header: some View {
-        HStack(spacing: 14) {
-            appIcon
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: DS.Space.lg) {
+            BrandMark(size: 48)
+            VStack(alignment: .leading, spacing: 2) {
                 Text("VibeRouter")
-                    .font(.title2.weight(.bold))
+                    .font(DS.Font.heading)
+                    .foregroundStyle(Palette.text)
+                    .accessibilityAddTraits(.isHeader)
                 Text(version)
                     .font(DS.Font.label.monospacedDigit())
                     .foregroundStyle(Palette.textSecondary)
-                Text("macOS menu bar · AI usage limits · local proxy")
-                    .font(DS.Font.label)
-                    .foregroundStyle(Palette.textSecondary)
+                    .textSelection(.enabled)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
-        .padding(16)
+        .padding(DS.Space.xl)
     }
 
-    @ViewBuilder
-    private var appIcon: some View {
-        if let nsimage = NSApp.applicationIconImage {
-            Image(nsImage: nsimage)
-                .resizable()
-                .frame(width: 64, height: 64)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        } else if let glyph = IconCatalog.shared.image(named: "glyph.png", resizedTo: NSSize(width: 36, height: 36)) {
-            // Stay on-brand even if the app icon is unavailable: the rocket glyph
-            // on the accent chip, matching the web BrandMark and menu bar mark.
-            Image(nsImage: glyph)
-                .foregroundStyle(.white)
-                .frame(width: 64, height: 64)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [MenuBarDesign.accent, MenuBarDesign.accent.opacity(0.82)],
-                            startPoint: .top, endPoint: .bottom
-                        ))
-                )
-        } else {
-            Image(systemName: "network")
-                .font(.system(size: 36, weight: .semibold))
-                .foregroundStyle(MenuBarDesign.accent)
-                .frame(width: 64, height: 64)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(0.06)))
-        }
+    private func paragraph(_ text: String) -> some View {
+        Text(text)
+            .font(DS.Font.label)
+            .foregroundStyle(Palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var featureBullets: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Why VibeRouter")
-                .font(DS.Font.labelStrong)
+    private func feature(_ symbol: String, _ text: String) -> some View {
+        HStack(spacing: DS.Space.md) {
+            Image(systemName: symbol)
+                .font(DS.Font.size(13))
                 .foregroundStyle(Palette.textSecondary)
-            bullet("Live usage limits & reset countdowns (Codex, Claude Code, Gemini, Kiro, Copilot, more)")
-            bullet("Tokens, credits and estimated API cost from the logs on this Mac")
-            bullet("Import several accounts and switch between them")
-            bullet("Provider status pages and incidents")
-        }
-    }
-
-    private func bullet(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(MenuBarDesign.accent)
-                .padding(.top, 1)
+                .frame(width: 20)
+                .accessibilityHidden(true)
             Text(text)
-                .font(DS.Font.label)
+                .font(DS.Font.row)
+                .foregroundStyle(Palette.text)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var disclaimer: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Credits and terms")
-                .font(DS.Font.labelStrong)
-                .foregroundStyle(Palette.textSecondary)
-            ForEach([Self.copyright, Self.trademarks, Self.providerTerms], id: \.self) { paragraph in
-                Text(paragraph)
-                    .font(DS.Font.label)
-                    .foregroundStyle(Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-    }
-
     private var links: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        SettingsGroup {
             linkRow(title: "GitHub · Releases", url: "https://github.com/Geekyshubham/VibeRouter/releases")
             linkRow(title: "Report an issue", url: "https://github.com/Geekyshubham/VibeRouter/issues")
             linkRow(title: "Source repository", url: "https://github.com/Geekyshubham/VibeRouter")
@@ -152,13 +107,15 @@ struct AboutView: View {
             Link(destination: destination) {
                 HStack {
                     Text(title)
-                        .font(DS.Font.labelStrong)
+                        .font(DS.Font.row)
                     Spacer()
                     Image(systemName: "arrow.up.right")
                         .font(DS.Font.label)
                 }
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(MenuBarDesign.accent)
+            .foregroundStyle(Palette.accent)
+            .buttonStyle(.plain)
         }
     }
 

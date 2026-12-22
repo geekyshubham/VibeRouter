@@ -144,9 +144,7 @@ private struct ForecastCard: View {
                     .font(DS.Font.row)
                     .foregroundStyle(Palette.textSecondary)
                 Spacer(minLength: DS.Space.md)
-                Text("\(100 - Int(pool.percentLeft.rounded()))% used · \(Int(pool.percentLeft.rounded()))% left")
-                    .font(DS.Font.rowStrong.monospacedDigit())
-                    .foregroundStyle(Palette.text)
+                UsedLeftText(text: "\(100 - Int(pool.percentLeft.rounded()))% used · \(Int(pool.percentLeft.rounded()))% left")
             }
             UsageProgressBarView(percent: 100 - pool.percentLeft, tint: MenuBarDesign.usageTint(remainingPercent: pool.percentLeft))
             if let reset = pool.nextReset(now: now) {

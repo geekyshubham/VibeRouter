@@ -1,5 +1,5 @@
 /* ============================================================================
-   Sidebar — the glass navigation rail. Brand + host, a ⌘K search trigger,
+   Sidebar — the navigation rail. Brand + host, a ⌘K search trigger,
    grouped destinations with live counts, and a footer with connection state,
    the theme switch, help, the version, and Lock. On narrow screens the
    same rail slides in as a drawer.

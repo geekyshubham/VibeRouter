@@ -54,4 +54,6 @@ for _ in $(seq 60); do
   sleep 0.5
 done
 curl -fs -o /dev/null "http://127.0.0.1:$PORT/management.html" || { cat "$WORK/log" >&2; exit 1; }
-node "$ROOT/management-ui/uitest/run-ui-tests.mjs" "$PORT" "$KEY"
+# Every page against the real backend, then every flow against a pretend one.
+node "$ROOT/management-ui/uitest/smoke-readonly.mjs" "$KEY" "http://127.0.0.1:$PORT"
+node "$ROOT/management-ui/uitest/run-ui-tests.mjs"

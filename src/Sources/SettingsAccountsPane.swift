@@ -31,27 +31,36 @@ struct SettingsAccountsPane: View {
         let _ = healthChanges
         let connected = connected
         let keyProviders = serverManager.customProviders
-        Form {
+        SettingsForm {
             if !found.accounts.isEmpty || AccountActions.shared.notices[AccountActions.importKey] != nil {
-                Section { FoundAccountsList(found: found) } header: { SettingHeader("Found on this Mac") }
+                SettingsGroup { FoundAccountsList(found: found) } header: { SettingHeader("Found on this Mac") }
             }
             if !connected.isEmpty || keyProviders.contains(where: hasKeys) {
-                Section {
+                SettingsGroup {
                     ForEach(connected, id: \.self) { row($0) }
                     ForEach(keyProviders.filter(hasKeys)) { KeyProviderRow(provider: $0, serverManager: serverManager) }
                 } header: { SettingHeader("Connected") }
             }
-            Section {
+            SettingsGroup {
                 ForEach(Self.common.filter { !connected.contains($0) }, id: \.self) { row($0) }
-                DisclosureGroup(isExpanded: $showsMore) {
+                Button { showsMore.toggle() } label: {
+                    HStack {
+                        SettingLabel("More providers", "These need a key, or a sign-in copied from another tool.")
+                        Spacer(minLength: DS.Space.md)
+                        Image(systemName: showsMore ? "chevron.up" : "chevron.down")
+                            .font(DS.Font.size(12, .medium))
+                            .foregroundStyle(Palette.textSecondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsMore ? "Open" : "Closed")
+                if showsMore {
                     ForEach(Self.rare.filter { !connected.contains($0) }, id: \.self) { row($0) }
                     ForEach(keyProviders.filter { !hasKeys($0) }) { KeyProviderRow(provider: $0, serverManager: serverManager) }
-                } label: {
-                    SettingLabel("More", "These need a key, or a sign-in copied from another tool.")
                 }
             } header: { SettingHeader(connected.isEmpty ? "Connect an account" : "Connect another") }
         }
-        .settingsForm()
         .searches(found, authManager: authManager, serverManager: serverManager)
         .onReceive(NotificationCenter.default.publisher(for: AccountHealth.changed)) { _ in healthChanges += 1 }
     }
@@ -85,6 +94,7 @@ struct ProviderAccountsRow: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .labelsHidden()
+                    .tint(Palette.accentFill)
                     .disabled(serverManager.isProviderToggleLocked(type.providerKey))
                     .help(isOn ? "Tools can use \(type.displayName) through VibeRouter" : "Tools cannot use \(type.displayName) through VibeRouter")
                 }
@@ -103,7 +113,6 @@ struct ProviderAccountsRow: View {
                 InlineNoticeView(notice: notice) { actions.notices[type.rawValue] = nil }
             }
         }
-        .padding(.vertical, DS.Space.xs)
     }
 }
 
@@ -115,17 +124,18 @@ struct AddAccountMenu: View {
     var body: some View {
         Group {
             if type == .kiro {
-                Menu("Add account") { kiroItems }
+                MenuButton(title: "Add account", spokenTitle: spoken) { kiroItems }
             } else if hasOtherWays {
-                Menu("Add account") { otherWays } primaryAction: { actions.addAccount(type) }
+                MenuButton(title: "Add account", spokenTitle: spoken, action: { actions.addAccount(type) }) { otherWays }
             } else {
-                Button("Add account") { actions.addAccount(type) }
+                Button("Add account") { actions.addAccount(type) }.accessibilityLabel(spoken)
             }
         }
         .fixedSize()
         .disabled(actions.isBusy(type.rawValue))
-        .accessibilityLabel("Add a \(type.displayName) account")
     }
+
+    private var spoken: String { "Add a \(type.displayName) account" }
 
     private var command: AuthCommand? {
         if case .authCommand(let command) = type.connectionAction { return command }
@@ -342,6 +352,7 @@ struct KeyProviderRow: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .labelsHidden()
+                    .tint(Palette.accentFill)
                 }
             }
             .help(provider.effectiveHelpText)
@@ -375,7 +386,6 @@ struct KeyProviderRow: View {
                 InlineNoticeView(notice: notice) { actions.notices[provider.id] = nil }
             }
         }
-        .padding(.vertical, DS.Space.xs)
         .alert("Remove \(keyToRemove?.label ?? "this key")?", isPresented: Binding(get: { keyToRemove != nil }, set: { if !$0 { keyToRemove = nil } })) {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { if let key = keyToRemove { actions.remove(key, of: provider) } }

@@ -61,15 +61,15 @@ struct SettingsGeneralPane: View {
     private var connected: [ServiceType] { ServiceType.allCases.filter { !authManager.accounts(for: $0).isEmpty } }
 
     var body: some View {
-        Form {
-            Section {
+        SettingsForm {
+            SettingsGroup {
                 LaunchAtLoginRow()
-                Picker("Appearance", selection: $settings.appearanceMode) {
+                SettingPicker("Appearance", selection: $settings.appearanceMode) {
                     Text("Match macOS").tag("system")
                     Text("Light").tag("light")
                     Text("Dark").tag("dark")
                 }
-                Picker("Text size", selection: $settings.textScale) {
+                SettingPicker("Text size", selection: $settings.textScale) {
                     Text("Standard").tag(1.0)
                     Text("Large").tag(1.15)
                     Text("Larger").tag(1.3)
@@ -79,12 +79,12 @@ struct SettingsGeneralPane: View {
                 }
             }
 
-            Section {
-                Picker("Show in menu bar", selection: $settings.menuBarStyle) {
+            SettingsGroup {
+                SettingPicker("Show in menu bar", selection: $settings.menuBarStyle) {
                     ForEach(MenuBarStyle.allCases) { Text($0.title).tag($0) }
                 }
                 if settings.menuBarStyle != .icon {
-                    Picker("Account", selection: $settings.menuBarAccountID) {
+                    SettingPicker("Account", selection: $settings.menuBarAccountID) {
                         Text("The one closest to its limit").tag("")
                         ForEach(accounts) { account in
                             Text("\(account.type.displayName), \(AccountName.text(for: account))").tag(account.id)
@@ -95,7 +95,7 @@ struct SettingsGeneralPane: View {
 
             if !connected.isEmpty { providers }
 
-            Section {
+            SettingsGroup {
                 Toggle("Show the Status tab", isOn: $settings.showStatusTab)
                 Toggle("Show the Analytics tab", isOn: $settings.showAnalyticsTab)
                 Toggle(isOn: $settings.showCostEstimates) {
@@ -104,14 +104,12 @@ struct SettingsGeneralPane: View {
                 if settings.showCostEstimates {
                     Toggle("Keep model prices up to date", isOn: $settings.autoUpdatePricing)
                 }
-                Picker(selection: $settings.analyticsHistoryDays) {
+                SettingPicker("Count usage from the last", "More days take longer to read.", selection: $settings.analyticsHistoryDays) {
                     ForEach([7, 14, 30, 60, 90, 180, 365], id: \.self) { Text("\($0) days").tag($0) }
-                } label: {
-                    SettingLabel("Count usage from the last", "More days take longer to read.")
                 }
             } header: { SettingHeader("Panel") }
 
-            Section {
+            SettingsGroup {
                 minutes("Update limits every", $settings.usageRefreshMinutes, 1...30)
                 minutes("Update service status every", $settings.statusRefreshMinutes, 2...60)
             } header: { SettingHeader("Updating") }
@@ -119,19 +117,16 @@ struct SettingsGeneralPane: View {
             switching
             wake
         }
-        .settingsForm()
     }
 
     private func minutes(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
-        Stepper(value: value, in: range, step: 1) {
-            LabeledContent(title) { Text("\(Int(value.wrappedValue)) min").foregroundStyle(Palette.textSecondary) }
-        }
+        SettingStepper(title: title, text: "\(Int(value.wrappedValue)) min", value: value, range: range, step: 1)
     }
 
     // MARK: - Order
 
     private var providers: some View {
-        Section {
+        SettingsGroup {
             Toggle(isOn: Binding(
                 get: { settings.providerOrder.isEmpty },
                 set: { settings.providerOrder = $0 ? [] : connected.map(\.rawValue) }
@@ -152,6 +147,7 @@ struct SettingsGeneralPane: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .labelsHidden()
+                    .tint(Palette.accentFill)
                 }
             }
         } header: {
@@ -187,7 +183,7 @@ struct SettingsGeneralPane: View {
     // MARK: - Switching and the 5-hour limit
 
     private var switching: some View {
-        Section {
+        SettingsGroup {
             Toggle(isOn: $settings.confirmBeforeSwitch) {
                 SettingLabel("Ask before switching", "VibeRouter always asks when switching would close something you have open.")
             }
@@ -196,17 +192,14 @@ struct SettingsGeneralPane: View {
             }
             Toggle("Suggest another Antigravity account when one runs out", isOn: $settings.antigravityAutoSwitchEnabled)
             if settings.antigravityAutoSwitchEnabled {
-                Stepper(value: $settings.antigravityExhaustionThreshold, in: 50...100, step: 5) {
-                    LabeledContent("Suggest it at") {
-                        Text("\(Int(settings.antigravityExhaustionThreshold))% used").foregroundStyle(Palette.textSecondary)
-                    }
-                }
+                SettingStepper(title: "Suggest it at", text: "\(Int(settings.antigravityExhaustionThreshold))% used",
+                               value: $settings.antigravityExhaustionThreshold, range: 50...100, step: 5)
             }
         } header: { SettingHeader("Switching accounts") }
     }
 
     private var wake: some View {
-        Section {
+        SettingsGroup {
             Toggle(isOn: $settings.autoWakeEnabled) {
                 SettingLabel("Start the 5-hour limit again as soon as it resets",
                              "Sends one very short request, so the next 5 hours start counting before you need them.")

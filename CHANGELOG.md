@@ -31,6 +31,7 @@ This release closes security problems in every earlier version. Please update. V
 - A privacy page, a security policy, and the notices of the open source software in the app.
 
 ### Changed
+- A new look, shared by the app and the management console: the same cards, buttons, switches, colors and provider marks in both, in light and dark. Settings, Welcome, About and the uninstall window use it too. In dark mode the selected tab is now the bright one.
 - Switching an account says which apps and sessions will close before it does anything. It no longer closes sessions that use another account.
 - When an Antigravity account is nearly used up, VibeRouter suggests a switch. It no longer closes and reopens Antigravity without asking.
 - Limits come first in the panel, ahead of costs. Spending has its own tab.

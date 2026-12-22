@@ -6,7 +6,8 @@ import XCTest
 /// Text has to be readable on every surface it is drawn on, in both themes.
 final class ContrastTests: XCTestCase {
     func testEveryTextColorClearsFourPointFive() throws {
-        let surfaces: [(String, Color)] = [("background", Palette.background), ("surface", Palette.surface), ("sunken", Palette.surfaceSunken)]
+        let surfaces: [(String, Color)] = [("background", Palette.background), ("surface", Palette.surface), ("sunken", Palette.surfaceSunken),
+                                          ("track", Palette.track)]
         var texts: [(String, Color)] = [
             ("text", Palette.text), ("secondary", Palette.textSecondary), ("muted", Palette.textMuted), ("accent", Palette.accent),
             ("success", MenuBarDesign.success), ("warning", MenuBarDesign.warning), ("danger", MenuBarDesign.danger), ("opencode", MenuBarDesign.openCodeTint),
@@ -19,7 +20,7 @@ final class ContrastTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(textName) on \(surfaceName), \(name.rawValue): \(ratio)")
                 }
             }
-            for fill in [Palette.accent] {
+            for fill in [Palette.accentFill, Palette.dangerFill] {
                 XCTAssertGreaterThanOrEqual(try contrast(Palette.onAccent, fill, name), 4.5)
             }
         }
@@ -32,7 +33,7 @@ final class ContrastTests: XCTestCase {
         let beside = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let folder = FileManager.default.fileExists(atPath: beside.path) ? beside : URL(fileURLWithPath: "src/Sources")
         let screens = ["MenuBarPanelView", "ProviderUsageCardView", "UsageProgressBarView", "QuotaPoolsView", "AnalyticsDashboardView",
-                       "UsageByDateView", "StatusIncidentsView", "SettingsView", "SettingsAccountsPane", "SettingsGeneralPane", "SettingsAlertsPane",
+                       "UsageByDateView", "StatusIncidentsView", "SettingsView", "SettingsForm", "SettingsAccountsPane", "SettingsGeneralPane", "SettingsAlertsPane",
                        "SettingsAdvancedPane", "AccountFormSheet", "AppInstancesView", "Welcome", "FoundAccountsSection", "AccountSwitching",
                        "ProxyControls", "DesignSystem", "UsagePromotion"]
         for screen in screens {
