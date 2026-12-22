@@ -106,6 +106,11 @@ disable-image-generation: false
 # Set true to disable background OAuth/file-based auth token refresh.
 # disable-auth-auto-refresh: false
 
+# When true, another program renews the Claude, Codex, xAI and Kimi sign-ins. This server never
+# does: when a token is about to expire or is refused, it reads the auth file again instead.
+# Other sign-ins are still renewed here.
+# disable-auth-refresh: false
+
 # Quota exceeded behavior
 quota-exceeded:
   switch-project: true # Whether to automatically switch to another project when a quota is exceeded

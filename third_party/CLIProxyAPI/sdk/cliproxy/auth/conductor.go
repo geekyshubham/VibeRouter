@@ -875,7 +875,9 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 		resultModel := m.stateModelForExecution(auth, routeModel, execModel, pooled)
 		execReq := req
 		execReq.Model = execModel
-		streamResult, errStream := executor.ExecuteStream(ctx, auth, execReq, opts)
+		streamResult, errStream := withRenewedAuth(ctx, m, &auth, func(auth *Auth) (*cliproxyexecutor.StreamResult, error) {
+			return executor.ExecuteStream(ctx, auth, execReq, opts)
+		})
 		if errStream != nil {
 			if errCtx := ctx.Err(); errCtx != nil {
 				return nil, errCtx
@@ -1135,7 +1137,8 @@ func (m *Manager) UnregisterExecutor(provider string) {
 	m.mu.Unlock()
 }
 
-// Register inserts a new auth entry into the manager.
+// Register inserts a new auth entry into the manager. The entry is in use even when an error
+// says that it could not be saved.
 func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 	if auth == nil {
 		return nil, nil
@@ -1153,16 +1156,18 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 		m.scheduler.upsertAuth(authClone)
 	}
 	m.queueRefreshReschedule(auth.ID)
-	_ = m.persist(ctx, auth)
+	errPersist := m.persist(ctx, auth)
 	m.hook.OnAuthRegistered(ctx, auth.Clone())
-	return auth.Clone(), nil
+	return auth.Clone(), errPersist
 }
 
-// Update replaces an existing auth entry and notifies hooks.
+// Update replaces an existing auth entry and notifies hooks. The entry is in use even when an
+// error says that it could not be saved; the next save tries again.
 func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 	if auth == nil || auth.ID == "" {
 		return nil, nil
 	}
+	var resumed []string
 	m.mu.Lock()
 	if existing, ok := m.auths[auth.ID]; ok && existing != nil {
 		if !auth.indexAssigned && auth.Index == "" {
@@ -1177,19 +1182,25 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 				auth.ModelStates = existing.ModelStates
 			}
 		}
+		if token := authAccessToken(auth); token != "" && token != authAccessToken(existing) {
+			resumed = forgetRefusedToken(auth, time.Now())
+		}
 	}
 	auth.EnsureIndex()
 	authClone := auth.Clone()
 	m.auths[auth.ID] = authClone
 	m.mu.Unlock()
+	for _, model := range resumed {
+		registry.GetGlobalRegistry().ResumeClientModel(auth.ID, model)
+	}
 	m.rebuildAPIKeyModelAliasFromRuntimeConfig()
 	if m.scheduler != nil {
 		m.scheduler.upsertAuth(authClone)
 	}
 	m.queueRefreshReschedule(auth.ID)
-	_ = m.persist(ctx, auth)
+	errPersist := m.persist(ctx, auth)
 	m.hook.OnAuthUpdated(ctx, auth.Clone())
-	return auth.Clone(), nil
+	return auth.Clone(), errPersist
 }
 
 // Load resets manager state from the backing store.
@@ -1391,7 +1402,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			resultModel := m.stateModelForExecution(auth, routeModel, upstreamModel, pooled)
 			execReq := req
 			execReq.Model = upstreamModel
-			resp, errExec := executor.Execute(execCtx, auth, execReq, opts)
+			resp, errExec := withRenewedAuth(execCtx, m, &auth, func(auth *Auth) (cliproxyexecutor.Response, error) {
+				return executor.Execute(execCtx, auth, execReq, opts)
+			})
 			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, Success: errExec == nil}
 			if errExec != nil {
 				if errCtx := execCtx.Err(); errCtx != nil {
@@ -1490,7 +1503,9 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			resultModel := m.stateModelForExecution(auth, routeModel, upstreamModel, pooled)
 			execReq := req
 			execReq.Model = upstreamModel
-			resp, errExec := executor.CountTokens(execCtx, auth, execReq, opts)
+			resp, errExec := withRenewedAuth(execCtx, m, &auth, func(auth *Auth) (cliproxyexecutor.Response, error) {
+				return executor.CountTokens(execCtx, auth, execReq, opts)
+			})
 			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, Success: errExec == nil}
 			if errExec != nil {
 				if errCtx := execCtx.Err(); errCtx != nil {
@@ -1734,7 +1749,7 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 
 	saved, errUpdate := m.Update(ctx, updated)
 	if errUpdate != nil {
-		return updated, errUpdate
+		logEntryWithRequestID(ctx).WithError(errUpdate).Errorf("failed to save the account %s", id)
 	}
 	if saved != nil {
 		return saved, nil
@@ -2427,7 +2442,9 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 			}
 		}
 
-		_ = m.persist(ctx, auth)
+		if errPersist := m.persist(ctx, auth); errPersist != nil {
+			logEntryWithRequestID(ctx).WithError(errPersist).Errorf("failed to save the account %s", auth.ID)
+		}
 		authSnapshot = auth.Clone()
 	}
 	m.mu.Unlock()
@@ -3959,6 +3976,10 @@ func (m *Manager) persist(ctx context.Context, auth *Auth) error {
 		return nil
 	}
 	if shouldSkipPersist(ctx) {
+		// auth was just read from its file. Stores that merge changes need to know.
+		if store, ok := m.store.(interface{ Loaded(*Auth) }); ok {
+			store.Loaded(auth)
+		}
 		return nil
 	}
 	if auth.Attributes != nil {
@@ -4004,19 +4025,26 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 	m.mu.Unlock()
 
 	loop.rebuild(time.Now())
-	go loop.run(ctx)
+	loop.start(ctx)
 }
 
-// StopAutoRefresh cancels the background refresh loop, if running.
+// stopRefreshTimeout bounds how long StopAutoRefresh waits for a provider to answer.
+const stopRefreshTimeout = 20 * time.Second
+
+// StopAutoRefresh stops the background refresh loop, if running, and waits for renewals that
+// have started: the provider has already replaced the old token, so the new one must be saved.
 // It also stops the selector if it implements StoppableSelector.
 func (m *Manager) StopAutoRefresh() {
 	m.mu.Lock()
-	cancel := m.refreshCancel
+	cancel, loop := m.refreshCancel, m.refreshLoop
 	m.refreshCancel = nil
 	m.refreshLoop = nil
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if loop != nil && !loop.wait(stopRefreshTimeout) {
+		log.Warn("a sign-in renewal did not finish before shutdown")
 	}
 	// Stop selector if it implements StoppableSelector (e.g., SessionAffinitySelector)
 	if stoppable, ok := m.selector.(StoppableSelector); ok {
@@ -4280,6 +4308,10 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 	if auth == nil || exec == nil {
 		return
 	}
+	if m.renewedElsewhere(cloned) {
+		m.reloadAuth(ctx, cloned)
+		return
+	}
 	updated, err := exec.Refresh(ctx, cloned)
 	if err != nil && errors.Is(err, context.Canceled) {
 		log.Debugf("refresh canceled for %s, %s", auth.Provider, auth.ID)
@@ -4328,7 +4360,9 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 	if m.shouldRefresh(updated, now) {
 		updated.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
 	}
-	_, _ = m.Update(ctx, updated)
+	if _, errUpdate := m.Update(ctx, updated); errUpdate != nil {
+		log.WithError(errUpdate).Errorf("failed to save the renewed sign-in of %s", id)
+	}
 }
 
 func (m *Manager) executorFor(provider string) ProviderExecutor {

@@ -424,7 +424,9 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 	if h != nil && h.authManager != nil {
 		auth.LastRefreshedAt = now
 		auth.UpdatedAt = now
-		_, _ = h.authManager.Update(ctx, auth)
+		if _, err := h.authManager.Update(ctx, auth); err != nil {
+			log.WithError(err).Errorf("failed to save the renewed sign-in of %s", auth.ID)
+		}
 	}
 
 	return strings.TrimSpace(tokenResp.AccessToken), nil

@@ -3,6 +3,7 @@
 package privatefile
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,4 +51,16 @@ func Write(path string, data []byte) (err error) {
 		return err
 	}
 	return os.Rename(file.Name(), path)
+}
+
+// WriteJSON saves value as readable JSON in a folder only this user can open.
+func WriteJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = EnsureDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return Write(path, append(data, '\n'))
 }

@@ -85,6 +85,12 @@ type Config struct {
 	// DisableAuthAutoRefresh disables the core auth auto-refresh loop.
 	DisableAuthAutoRefresh bool `yaml:"disable-auth-auto-refresh" json:"disable-auth-auto-refresh"`
 
+	// DisableAuthRefresh leaves renewing Claude, Codex, xAI and Kimi sign-ins to another program,
+	// such as the Mac app. Their refresh tokens work once, so only one program may renew them.
+	// This process then reads the auth file again when a token is about to expire or is refused.
+	// Other sign-ins are still renewed here.
+	DisableAuthRefresh bool `yaml:"disable-auth-refresh" json:"disable-auth-refresh"`
+
 	// RequestRetry defines the retry times when the request failed.
 	RequestRetry int `yaml:"request-retry" json:"request-retry"`
 	// MaxRetryCredentials defines the maximum number of credentials to try for a failed request.

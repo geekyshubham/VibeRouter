@@ -20,8 +20,9 @@ type authAutoRefreshLoop struct {
 	index map[string]*refreshHeapItem
 	dirty map[string]struct{}
 
-	wakeCh chan struct{}
-	jobs   chan string
+	wakeCh  chan struct{}
+	jobs    chan string
+	workers sync.WaitGroup
 }
 
 func newAuthAutoRefreshLoop(manager *Manager, interval time.Duration, concurrency int) *authAutoRefreshLoop {
@@ -59,20 +60,26 @@ func (l *authAutoRefreshLoop) queueReschedule(authID string) {
 	}
 }
 
-func (l *authAutoRefreshLoop) run(ctx context.Context) {
-	if l == nil || l.manager == nil {
-		return
+func (l *authAutoRefreshLoop) start(ctx context.Context) {
+	for range l.concurrency {
+		l.workers.Go(func() { l.worker(ctx) })
 	}
+	go l.loop(ctx)
+}
 
-	workers := l.concurrency
-	if workers <= 0 {
-		workers = refreshMaxConcurrency
+// wait reports whether all workers finished in time. Cancel the loop's context first.
+func (l *authAutoRefreshLoop) wait(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		l.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
-	for i := 0; i < workers; i++ {
-		go l.worker(ctx)
-	}
-
-	l.loop(ctx)
 }
 
 func (l *authAutoRefreshLoop) worker(ctx context.Context) {
@@ -81,10 +88,12 @@ func (l *authAutoRefreshLoop) worker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case authID := <-l.jobs:
-			if authID == "" {
+			if authID == "" || ctx.Err() != nil {
 				continue
 			}
-			l.manager.refreshAuth(ctx, authID)
+			// Stopping must not interrupt a renewal: the old token no longer works once the
+			// provider has answered.
+			l.manager.refreshAuth(context.WithoutCancel(ctx), authID)
 			l.queueReschedule(authID)
 		}
 	}
