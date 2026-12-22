@@ -6,7 +6,7 @@ enum LocalAPIKey {
     /// The key every install used to share. It is in the public source, so it protects nothing.
     static let legacyShared = "viberouter"
 
-    static let current: String = SecretFile.loadOrCreate(at: directory.appendingPathComponent("local-api-key.txt"), prefix: "vr-")
+    static let current: String = load(in: directory)
 
     /// Tools set up by an older version, and scripts the user wrote, still send the shared key.
     /// Upgraded installs keep accepting it until the user turns this off; new installs never do.
@@ -21,19 +21,27 @@ enum LocalAPIKey {
         }
     }
 
-    /// Call once at launch, before `current` is first read.
-    static func prepare() {
+    /// Creates the key at launch, so tools can be connected right away.
+    static func prepare() { _ = current }
+
+    /// Creating the key also decides about the shared one. The `viberouter` command can be the first
+    /// to need the key, and an upgraded install must keep its tools working then too.
+    static func load(in directory: URL) -> String {
+        let keyFile = directory.appendingPathComponent("local-api-key.txt")
         let isUpgrade = FileManager.default.fileExists(atPath: directory.appendingPathComponent("merged-config.yaml").path)
-        let isFirstUse = !FileManager.default.fileExists(atPath: directory.appendingPathComponent("local-api-key.txt").path)
-        _ = current
-        if isUpgrade && isFirstUse { acceptsLegacyShared = true }
+        let isFirstUse = !FileManager.default.fileExists(atPath: keyFile.path)
+        if isUpgrade && isFirstUse {
+            FileManager.default.createFile(atPath: marker(in: directory).path, contents: Data(), attributes: [.posixPermissions: 0o600])
+        }
+        return SecretFile.loadOrCreate(at: keyFile, prefix: "vr-")
     }
 
     static var directory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cli-proxy-api", isDirectory: true)
     }
 
-    private static var legacyMarker: URL { directory.appendingPathComponent(".accept-shared-key") }
+    private static var legacyMarker: URL { marker(in: directory) }
+    private static func marker(in directory: URL) -> URL { directory.appendingPathComponent(".accept-shared-key") }
 }
 
 /// A random secret kept in an owner-only file, shared by the app and the `viberouter` command.

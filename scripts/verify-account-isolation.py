@@ -5,6 +5,7 @@ All credentials used by these cases are synthetic and live in temporary director
 With Xcode installed, the same cases also run normally through `swift test`.
 """
 from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ objects = [str(p) for target in ["CLIProxyMenuBar", "Yams", "CYaml"]
 compiler = ["swiftc", "-parse-as-library", "-I", str(build / "Modules"),
             "-I", str(root / "src/.build/checkouts/Yams/Sources/CYaml/include"),
             "-F", str(build), "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", str(build)]
-test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests", "KiroProfileArnTests", "T3AntigravityInstancesTests", "OAuthCallbackPasteTests", "UsagePromotionTests", "LocalRequestGuardTests", "FoundationTests"]
+test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests", "KiroProfileArnTests", "T3AntigravityInstancesTests", "OAuthCallbackPasteTests", "UsagePromotionTests", "LocalRequestGuardTests", "FoundationTests", "ConfigComposerTests", "ConsoleSettingsTests"]
 test_sources = [(name, (root / f"src/Tests/{name}.swift").read_text()) for name in test_classes]
 methods = [(name, method, asynchronous, throwing) for name, source in test_sources
            for method, asynchronous, throwing in re.findall(r"func (test\w+)\(\)( async)?( throws)?\s*\{", source)]
@@ -95,14 +96,18 @@ with tempfile.TemporaryDirectory(prefix="viberouter-account-verification-") as d
         test_file.write_text(tests.replace("import XCTest\n", "import Foundation\n"))
         sources.append(str(test_file))
     subprocess.run([*compiler, *sources, *objects, "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], cwd=root, check=True)
+    # The app's folders, log and preferences go to a throwaway home, never to the real one.
+    home = Path(directory) / "home"
+    home.mkdir()
+    environment = {**os.environ, "CFFIXED_USER_HOME": str(home)}
+    subprocess.run([str(binary)], cwd=root, check=True, env=environment)
     for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec", "ClaudeLoginExpirySpec"]:
         spec_source = Path(directory) / f"{name}.swift"
         spec_binary = Path(directory) / name
         spec_source.write_text("@testable import CLIProxyMenuBar\n" + (root / f"src/Verification/{name}.swift").read_text())
         subprocess.run([*compiler, str(spec_source), *objects, "-o", str(spec_binary)], check=True)
-        subprocess.run([str(spec_binary)], cwd=root, check=True)
+        subprocess.run([str(spec_binary)], cwd=root, check=True, env=environment)
 
     reopen_binary = Path(directory) / "app-reopen"
     subprocess.run([*compiler, str(root / "src/Verification/AppReopenSpec.swift"), *objects, "-o", str(reopen_binary)], check=True)
-    subprocess.run([str(reopen_binary)], cwd=root, check=True)
+    subprocess.run([str(reopen_binary)], cwd=root, check=True, env=environment)

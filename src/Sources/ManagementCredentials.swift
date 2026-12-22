@@ -1,5 +1,23 @@
 import Foundation
 
+/// The two local ports, for the app and the `viberouter` command alike.
+enum ProxyPorts {
+    static let clientKey = "clientPort"
+    static let defaultClient = 8317
+    static let backend = 8318
+
+    /// The port tools connect to. The user can change it when another program needs 8317.
+    static var client: Int { usable(UserDefaults.standard.integer(forKey: clientKey)) }
+
+    /// `stored`, or the default when nothing usable is stored.
+    static func usable(_ stored: Int) -> Int { isValidClient(stored) ? stored : defaultClient }
+
+    /// Ports below 1024 need an administrator.
+    static func isValidClient(_ port: Int) -> Bool {
+        (1024...65_535).contains(port) && port != backend
+    }
+}
+
 /// Credentials for the CLIProxyAPI Management UI (`/management.html`).
 ///
 /// CLIProxyAPI disables all `/v0/management/*` routes when `remote-management.secret-key`
@@ -20,7 +38,7 @@ enum ManagementCredentials {
     }
 
     /// Backend that serves management.html and /v0/management/* (CLIProxyAPI process).
-    static let backendPort = 8318
+    static let backendPort = ProxyPorts.backend
 
     static var managementHTMLURL: URL {
         URL(string: "http://127.0.0.1:\(backendPort)/management.html")!
