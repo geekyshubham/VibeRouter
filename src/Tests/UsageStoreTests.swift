@@ -12,7 +12,7 @@ final class UsageStoreTests: XCTestCase {
     }
 
     func testRemovedAndDisabledAccountsStopCountingAtOnce() async {
-        let store = UsageStore(fetchUsage: { _, account in Self.full(account.id) }, scanCosts: { _ in ([], []) })
+        let store = UsageStore(fetchUsage: { _, account in Self.full(account.id) }, scanCosts: { _ in ([], []) }, recordHistory: { _ in })
         var accounts = [account("a.json"), account("b.json")]
         store.configure { [.zai: accounts] }
         await store.refreshVisibleProviders(from: [.zai], accounts: [.zai: accounts])
@@ -31,7 +31,7 @@ final class UsageStoreTests: XCTestCase {
         let store = UsageStore(fetchUsage: { _, account in Self.full(account.id) }, scanCosts: { _ in
             await gate.run()
             return ([cost], [])
-        })
+        }, recordHistory: { _ in })
         let accounts = [account("a.json")]
         store.configure { [.zai: accounts] }
         for _ in 0..<3 { await store.refreshVisibleProviders(from: [.zai], accounts: [.zai: accounts]) }

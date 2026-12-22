@@ -43,14 +43,20 @@ final class UsageStore: ObservableObject {
     typealias ScanCosts = (_ historyDays: Int) async -> (costs: [ProviderCostSnapshot], daily: [ProviderDailyScan])
     private let fetchUsage: FetchUsage
     private let scanCosts: ScanCosts?
+    private let recordHistory: @MainActor ([ProviderUsageSnapshot]) -> Void
 
-    /// Tests pass both closures; with a custom `scanCosts` nothing is written to the day store.
+    /// Tests pass all three closures; with a custom `scanCosts` nothing is written to the day store.
     init(
         fetchUsage: @escaping FetchUsage = {
             await NativeUsageFetcher.fetchUsage(for: $0, authFile: $1.filePath, authAccountID: $1.id)
         },
-        scanCosts: ScanCosts? = nil
+        scanCosts: ScanCosts? = nil,
+        recordHistory: @escaping @MainActor ([ProviderUsageSnapshot]) -> Void = {
+            QuotaHistoryStore.shared.record($0)
+            UsageForecast.shared.record($0)
+        }
     ) {
+        self.recordHistory = recordHistory
         self.fetchUsage = fetchUsage
         self.scanCosts = scanCosts
         // Days are cut in the local timezone.
@@ -483,7 +489,7 @@ final class UsageStore: ObservableObject {
         if pendingAccountIDs.isEmpty {
             isRefreshing = false
             lastRefreshAt = Date()
-            QuotaHistoryStore.shared.record(Array(usageByAccountID.values))
+            recordHistory(allSnapshots)
         }
     }
 

@@ -90,6 +90,13 @@ struct RateWindow: Codable, Equatable {
         (label ?? "").lowercased().contains("argon")
     }
 
+    /// Google's own models in a Cloud Code account, apart from Argon.
+    var isGooglePool: Bool {
+        guard !isArgonPool else { return false }
+        let name = (label ?? "").lowercased()
+        return name.contains("gemini") || name.contains("google")
+    }
+
     /// Prefer an explicit label, otherwise fall back to the window duration.
     var displayTitle: String {
         if let label, !label.isEmpty { return label }
@@ -278,11 +285,8 @@ struct ProviderUsageSnapshot: Equatable, Identifiable {
         used: (RateWindow) -> Double
     ) -> Double? {
         let weekly = windows.filter { window in
-            guard !window.isArgonPool else { return false }
-            let label = (window.label ?? "").lowercased()
-            let google = label.contains("gemini") || label.contains("google")
-            guard google else { return false }
-            return window.windowMinutes == 10_080 || label.contains("weekly")
+            window.isGooglePool
+                && (window.windowMinutes == 10_080 || (window.label ?? "").lowercased().contains("weekly"))
         }
         guard !weekly.isEmpty else { return nil }
         return weekly.map(used).max()
