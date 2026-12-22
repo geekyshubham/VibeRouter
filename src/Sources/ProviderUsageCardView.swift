@@ -62,6 +62,10 @@ struct ProviderUsageCardView: View {
         VStack(alignment: .leading, spacing: 8) {
             header
 
+            if !accounts.isEmpty {
+                UsagePromotionBanner(service: serviceType, tint: tint)
+            }
+
             if isProviderExpanded {
                 if accounts.isEmpty {
                     Text("No accounts connected")
