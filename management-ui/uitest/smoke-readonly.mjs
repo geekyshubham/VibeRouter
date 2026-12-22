@@ -1,5 +1,5 @@
 /* Read-only smoke test against the LIVE installed instance (:8318).
-   NO mutations — just load, log in if needed, visit every page in both
+   NO mutations: every request that is not a GET is aborted. Just load, log in if needed, visit every page in both
    themes, assert render + no crash. Safe to run against real user data. */
 import { chromium } from 'playwright';
 
@@ -12,25 +12,27 @@ const rec = (n, ok, d = '') => {
 };
 
 const pageErrors = [];
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+await page.route('**/*', (route) => (route.request().method() === 'GET' ? route.continue() : route.abort()));
 page.on('pageerror', (e) => pageErrors.push(String(e)));
 
-await page.goto(`${BASE}/management.html`, { waitUntil: 'networkidle', timeout: 15000 });
+await page.goto(`${BASE}/management.html`, { waitUntil: 'load', timeout: 15000 });
 rec('live page loads', true, await page.title());
 await page.waitForSelector('.gate-card, .app', { timeout: 8000 });
 if (await page.$('#mgmt-key')) {
+  await page.click('summary:has-text("Use the management key")');
   await page.fill('#mgmt-key', KEY);
-  await page.click('button:has-text("Unlock console")');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 await page.waitForSelector('.app', { timeout: 8000 });
 rec('live console reached', true);
 
 for (const theme of ['dark', 'light']) {
   await page.evaluate((t) => localStorage.setItem('vr_theme', t), theme);
-  await page.reload({ waitUntil: 'networkidle' });
+  await page.reload({ waitUntil: 'load' });
   await page.waitForSelector('.app');
-  for (const label of ['Overview', 'Playground', 'Accounts', 'Models', 'API keys', 'Logs', 'Settings']) {
+  for (const label of ['Overview', 'Playground', 'Tool setup', 'Accounts', 'Models', 'API keys', 'Logs', 'Settings']) {
     const before = pageErrors.length;
     await page.click(`.rail .nav-link:has-text("${label}")`);
     await page.waitForTimeout(600);
