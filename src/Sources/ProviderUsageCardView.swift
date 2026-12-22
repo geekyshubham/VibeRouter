@@ -287,7 +287,7 @@ private struct AccountLimitRow: View {
             note("Signed in. \(type.displayName) does not say how much is left.")
         case .ok, .stale:
             VStack(alignment: .leading, spacing: DS.Space.md) {
-                if showsEveryLimit {
+                if showsEveryLimit || (isOpen && limitCount > 1) {
                     everyLimit
                 } else if let window = row.mostUrgent {
                     limit(window, title: window.title())
@@ -360,7 +360,6 @@ private struct AccountLimitRow: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: DS.Space.md) {
-            if !showsEveryLimit, limitCount > 1 { everyLimit }
             if let resets = savedResets { resetControls(resets) }
             if canSwitch, switcher.pending?.account.id != account.id {
                 Button(switcher.switching?.account.id == account.id ? "Switching…" : "Switch to this account") { switcher.request(account) }
@@ -406,7 +405,13 @@ private struct AccountLimitRow: View {
 
     // MARK: Starting the 5-hour limit
 
-    private var canWake: Bool { works && QuotaWakeService.shouldShowWake(for: type, usage: usage) }
+    private var canWake: Bool {
+        // Once the 5 hours count, there is nothing left to start.
+        let isCounting = usage?.windows.contains {
+            ($0.windowMinutes ?? .max) <= 300 && ($0.resetsAt ?? .distantPast) > row.now && ($0.used(at: row.now) ?? 0) > 0
+        } ?? false
+        return works && !isCounting && QuotaWakeService.shouldShowWake(for: type, usage: usage)
+    }
 
     @MainActor
     private func wake() async {

@@ -23,7 +23,12 @@ struct SettingsAdvancedPane: View {
                 SecretRow(title: "Access key", detail: "Tools send this key to use the proxy.", value: LocalAPIKey.current)
                 Toggle(isOn: Binding(
                     get: { acceptsSharedKey },
-                    set: { LocalAPIKey.acceptsLegacyShared = $0; acceptsSharedKey = LocalAPIKey.acceptsLegacyShared }
+                    set: {
+                        LocalAPIKey.acceptsLegacyShared = $0
+                        acceptsSharedKey = LocalAPIKey.acceptsLegacyShared
+                        // The backend has its own list of accepted keys.
+                        serverManager.refreshAuthBackedConfiguration()
+                    }
                 )) {
                     SettingLabel("Also accept the old key “\(LocalAPIKey.legacyShared)”",
                                  "Every older install had the same key. Turn this off once your tools use the access key above.")
