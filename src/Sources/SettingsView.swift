@@ -242,7 +242,12 @@ struct ServiceRow<ExtraContent: View>: View {
                             copyToPasteboard(pendingAuthLink)
                         }
                         .controlSize(.small)
-                        .help("Open the copied link in any browser on this Mac to finish signing in")
+                        .help("Open the copied link in any browser, on this Mac or another computer")
+                        Button("Paste Address") {
+                            OAuthCallbackPaste.prompt(authLink: pendingAuthLink)
+                        }
+                        .controlSize(.small)
+                        .help("Signed in on another computer? Paste the localhost address its browser ended on")
                     }
                     ProgressView()
                         .controlSize(.small)

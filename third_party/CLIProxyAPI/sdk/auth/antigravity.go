@@ -177,14 +177,11 @@ waitForCallback:
 	if accessToken != "" {
 		fetchedProjectID, errProject := authSvc.FetchProjectID(ctx, accessToken)
 		if errProject != nil {
-			return nil, fmt.Errorf("antigravity: failed to fetch project ID: %w", errProject)
+			log.Warnf("antigravity: failed to fetch project ID, saving the login without one: %v", errProject)
 		} else {
 			projectID = fetchedProjectID
 			log.Infof("antigravity: obtained project ID %s", util.HideAPIKey(projectID))
 		}
-	}
-	if strings.TrimSpace(projectID) == "" {
-		return nil, fmt.Errorf("antigravity: project ID discovery returned empty project")
 	}
 
 	now := time.Now()

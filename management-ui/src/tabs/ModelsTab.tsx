@@ -26,12 +26,14 @@ import ProviderLogo from '../components/ProviderLogo';
 import Switch from '../components/Switch';
 import ProviderModelPicker, { providersOf } from '../components/ProviderModelPicker';
 import { useToast } from '../context/ToastContext';
+import { useConfirm } from '../context/ConfirmContext';
 
 const KEY = ['mgmt', '/routing/models'];
 
 export default function ModelsTab() {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const confirm = useConfirm();
   const q = useRouting();
   const [params, setParams] = useSearchParams();
   const [busy, setBusy] = useState(false);
@@ -107,6 +109,31 @@ export default function ModelsTab() {
       `Couldn't ${enable ? 'enable' : 'disable'} ${id}`,
     );
   };
+
+  /** Turns every model in the current view on or off in one write. Chained models are not in the view. */
+  const setShown = async (enable: boolean) => {
+    const ids = rest.filter((m) => m.disabled === enable).map((m) => m.id);
+    if (ids.length === 0) return;
+    const ok =
+      enable ||
+      (await confirm({
+        title: `Deselect ${plural(ids.length, 'model')}?`,
+        body: 'They leave every client’s model list (Claude Code, Codex, OpenCode, Gemini CLI, Factory, T3 Code) and requests for them are refused.',
+        confirmLabel: `Deselect ${ids.length}`,
+        danger: true,
+      }));
+    if (!ok) return;
+    const changed = new Set(ids);
+    const disabled = new Set(catalog.filter((m) => m.disabled).map((m) => m.id));
+    ids.forEach((id) => (enable ? disabled.delete(id) : disabled.add(id)));
+    return write(
+      (d) => ({ ...d, models: (d.models ?? []).map((m) => (changed.has(m.id) ? { ...m, disabled: !enable } : m)) }),
+      () => apiClient.put('/routing/disabled-models', { value: [...disabled] }),
+      `Couldn't ${enable ? 'select' : 'deselect'} ${plural(ids.length, 'model')}`,
+    );
+  };
+  const shownOn = rest.filter((m) => !m.disabled).length;
+  const shownOff = rest.length - shownOn;
 
   const move = (index: number, delta: number) => {
     const target = index + delta;
@@ -193,7 +220,7 @@ export default function ModelsTab() {
     <section className="view" aria-labelledby="page-title">
       <PageHeader
         title="Models"
-        sub={`${enabledCount} of ${catalog.length} models are served. Turn off the ones you never want used, and chain models across providers for when one runs out.`}
+        sub={`${enabledCount} of ${catalog.length} models are served. Models you turn off leave the model list of every connected client (Claude Code, Codex, T3 Code and the rest); new models appear there on their own.`}
       />
 
       {q.isLoading ? (
@@ -252,7 +279,32 @@ export default function ModelsTab() {
           </section>
 
           <section className="glass panel" aria-labelledby="all-title">
-            <SectionHeader id="all-title" Glyph={Icon.Boxes} title="All models" sub={plural(rest.length, 'model') + (needle || provider !== 'all' ? ' match' : '')} />
+            <SectionHeader
+              id="all-title"
+              Glyph={Icon.Boxes}
+              title="All models"
+              sub={`${plural(rest.length, 'model')}${needle || provider !== 'all' ? ' match' : ''} · ${shownOn} on`}
+              actions={
+                <>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    disabled={busy || shownOff === 0}
+                    onClick={() => void setShown(true)}
+                    aria-label={`Select all ${plural(rest.length, 'model')} shown`}
+                  >
+                    Select all
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    disabled={busy || shownOn === 0}
+                    onClick={() => void setShown(false)}
+                    aria-label={`Deselect all ${plural(rest.length, 'model')} shown`}
+                  >
+                    Deselect all
+                  </button>
+                </>
+              }
+            />
             <div className="toolbar">
               <label className="search">
                 <Icon.Search />

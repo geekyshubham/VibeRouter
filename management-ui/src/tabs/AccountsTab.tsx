@@ -25,6 +25,7 @@ import Switch from '../components/Switch';
 import CopyButton from '../components/CopyButton';
 import { useToast } from '../context/ToastContext';
 import { useConfirm } from '../context/ConfirmContext';
+import AddAccountPanel from '../components/AddAccountPanel';
 
 type Filter = 'all' | AccountState;
 const FILTERS: { id: Filter; label: string }[] = [
@@ -42,6 +43,7 @@ export default function AccountsTab() {
   const q = useAuthFiles();
   const [params, setParams] = useSearchParams();
   const [busy, setBusy] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const search = params.get('q') ?? '';
   const filter = (params.get('state') as Filter) || 'all';
@@ -128,12 +130,20 @@ export default function AccountsTab() {
         title="Accounts"
         sub="Signed-in providers VibeRouter rotates through. Turn one off to take it out of rotation without signing out."
         actions={
-          <button className="btn btn-glass" onClick={() => void q.refetch()} disabled={q.isFetching}>
-            <Icon.Refresh />
-            Refresh
-          </button>
+          <>
+            <button className="btn btn-primary" onClick={() => setAdding(true)} disabled={adding}>
+              <Icon.Plus />
+              Add account
+            </button>
+            <button className="btn btn-glass" onClick={() => void q.refetch()} disabled={q.isFetching}>
+              <Icon.Refresh />
+              Refresh
+            </button>
+          </>
         }
       />
+
+      {adding && <AddAccountPanel onClose={() => setAdding(false)} />}
 
       <div className="glass panel">
         <div className="toolbar">
