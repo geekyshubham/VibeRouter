@@ -103,7 +103,7 @@ func (w *ResponseWriterWrapper) shouldBufferResponseBody() bool {
 	if w.logger != nil && w.logger.IsEnabled() {
 		return true
 	}
-	if !w.logOnErrorOnly {
+	if !w.logOnErrorOnly || !errorLogsHaveBodies() {
 		return false
 	}
 	status := w.statusCode
@@ -326,6 +326,11 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 		}
 		w.streamWriter = nil
 		return nil
+	}
+
+	if forceLog && !errorLogsHaveBodies() {
+		cleanupFileBodySources(websocketTimelineSource, apiWebsocketTimelineSource)
+		return w.logRequest(nil, finalStatusCode, w.cloneHeaders(), nil, nil, nil, nil, nil, nil, nil, w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog)
 	}
 
 	return w.logRequest(w.extractRequestBody(c), finalStatusCode, w.cloneHeaders(), w.extractResponseBody(c), w.extractWebsocketTimeline(c), websocketTimelineSource, w.extractAPIRequest(c), w.extractAPIResponse(c), w.extractAPIWebsocketTimeline(c), apiWebsocketTimelineSource, w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog)
