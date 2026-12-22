@@ -217,24 +217,24 @@ def main() -> None:
     check(
         "fresher matching CLI token is adopted",
         should_adopt_codex_cli(
-            {"email": "a@x.com", "access_token": live, "refresh_token": "rt-new", "account_id": "acct-1"},
-            {"email": "a@x.com", "access_token": dead, "refresh_token": "rt-old", "account_id": "acct-1"},
+            {"email": "a@example.com", "access_token": live, "refresh_token": "rt-new", "account_id": "acct-1"},
+            {"email": "a@example.com", "access_token": dead, "refresh_token": "rt-old", "account_id": "acct-1"},
             now,
         ),
     )
     check(
         "older CLI token is not adopted over a live file",
         not should_adopt_codex_cli(
-            {"email": "a@x.com", "access_token": older, "refresh_token": "rt-old"},
-            {"email": "a@x.com", "access_token": live, "refresh_token": "rt-new"},
+            {"email": "a@example.com", "access_token": older, "refresh_token": "rt-old"},
+            {"email": "a@example.com", "access_token": live, "refresh_token": "rt-new"},
             now,
         ),
     )
     check(
         "same tokens are a no-op",
         not should_adopt_codex_cli(
-            {"email": "a@x.com", "access_token": live, "refresh_token": "rt"},
-            {"email": "a@x.com", "access_token": live, "refresh_token": "rt"},
+            {"email": "a@example.com", "access_token": live, "refresh_token": "rt"},
+            {"email": "a@example.com", "access_token": live, "refresh_token": "rt"},
             now,
         ),
     )
@@ -242,13 +242,13 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "codex-a.json").write_text(
-            json.dumps({"type": "codex", "email": "a@x.com", "refresh_token": "rt-old", "access_token": "old"})
+            json.dumps({"type": "codex", "email": "a@example.com", "refresh_token": "rt-old", "access_token": "old"})
         )
         (d / "codex-seat.json").write_text(
-            json.dumps({"type": "codex", "email": "a@x.com", "refresh_token": "rt-old", "access_token": "old"})
+            json.dumps({"type": "codex", "email": "a@example.com", "refresh_token": "rt-old", "access_token": "old"})
         )
         (d / "codex-other.json").write_text(
-            json.dumps({"type": "codex", "email": "b@x.com", "refresh_token": "rt-other", "access_token": "old"})
+            json.dumps({"type": "codex", "email": "b@example.com", "refresh_token": "rt-other", "access_token": "old"})
         )
         n = propagate("rt-old", {"refresh_token": "rt-new", "access_token": "new"}, d)
         check("propagate writes both siblings", n == 2, str(n))
@@ -257,7 +257,7 @@ def main() -> None:
         other = json.loads((d / "codex-other.json").read_text())
         check("sibling A got new refresh token", a["refresh_token"] == "rt-new")
         check("sibling seat got new refresh token", seat["refresh_token"] == "rt-new")
-        check("sibling email preserved", a["email"] == "a@x.com")
+        check("sibling email preserved", a["email"] == "a@example.com")
         check("unrelated file not touched", other["refresh_token"] == "rt-other")
 
     def should_network_refresh_claude(payload: dict, native: dict | None) -> bool:
@@ -274,20 +274,20 @@ def main() -> None:
     check(
         "native Claude Code session blocks proxy refresh",
         not should_network_refresh_claude(
-            {"email": "a@x.com", "refresh_token": "rt-file"},
-            {"email": "a@x.com", "access_token": "cli-at", "refresh_token": "rt-cli"},
+            {"email": "a@example.com", "refresh_token": "rt-file"},
+            {"email": "a@example.com", "access_token": "cli-at", "refresh_token": "rt-cli"},
         ),
     )
     check(
         "different Claude account can still refresh",
         should_network_refresh_claude(
-            {"email": "other@x.com", "refresh_token": "rt-file"},
-            {"email": "a@x.com", "access_token": "cli-at"},
+            {"email": "other@example.com", "refresh_token": "rt-file"},
+            {"email": "a@example.com", "access_token": "cli-at"},
         ),
     )
     check(
         "no native session still refreshes Claude",
-        should_network_refresh_claude({"email": "a@x.com", "refresh_token": "rt-file"}, None),
+        should_network_refresh_claude({"email": "a@example.com", "refresh_token": "rt-file"}, None),
     )
 
     scope = "openid email profile offline_access"

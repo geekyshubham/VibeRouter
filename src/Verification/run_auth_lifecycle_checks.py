@@ -148,8 +148,8 @@ def main() -> int:
 
     go_id = "b8490ad0-efd0-4413-a1f3-38e7e1dcb977"
     team_id = "f7268a18-b7e1-42d3-b4b1-286f67b74b4d"
-    email = "shubham.takankhar@gmail.com"
-    teammate = "shravan.k@checkred.com"
+    email = "user@example.com"
+    teammate = "teammate@example.com"
 
     with tempfile.TemporaryDirectory() as tmp:
         auth = Path(tmp)

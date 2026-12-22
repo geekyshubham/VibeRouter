@@ -51,13 +51,13 @@ final class AntigravitySwitchTests: XCTestCase {
             0x1A, 0x0C,
         ]) + Data("Aiden Pierce".utf8) + Data([
             0x22, 0x11,
-        ]) + Data("d3ds3c3@gmail.com".utf8)
+        ]) + Data("user1@example.com".utf8)
         let nestedB64 = nameEmailProto.base64EncodedString()
         // Outer is just the nested b64 as ascii text, then base64-wrapped like the IDE store.
         let outer = Data(nestedB64.utf8).base64EncodedString()
 
         let email = NativeSessionManager.extractEmailFromAntigravityUserStatus(outer)
-        XCTAssertEqual(email, "d3ds3c3@gmail.com")
+        XCTAssertEqual(email, "user1@example.com")
     }
 
     func testSupportsSwitchingIncludesAntigravity() {

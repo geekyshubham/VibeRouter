@@ -21,7 +21,7 @@ from pathlib import Path
 
 GO_ID = "b8490ad0-efd0-4413-a1f3-38e7e1dcb977"
 TEAM_ID = "f7268a18-b7e1-42d3-b4b1-286f67b74b4d"
-EMAIL = "shubham.takankhar@gmail.com"
+EMAIL = "user@example.com"
 
 
 def b64url(data: bytes) -> str:
@@ -177,8 +177,8 @@ def main() -> int:
 
     check(
         "same Team different emails: only native login is Active",
-        matches_session("shubhamt@olap.site", TEAM_ID, "shubhamt@olap.site", TEAM_ID)
-        and not matches_session("shuham@olap.site", TEAM_ID, "shubhamt@olap.site", TEAM_ID),
+        matches_session("teammate-a@example.com", TEAM_ID, "teammate-a@example.com", TEAM_ID)
+        and not matches_session("teammate-b@example.com", TEAM_ID, "teammate-a@example.com", TEAM_ID),
     )
     check(
         "same email different seats: only matching seat is Active",
@@ -186,11 +186,19 @@ def main() -> int:
         and not matches_session(EMAIL, GO_ID, EMAIL, TEAM_ID),
     )
 
-    # Materialize into temp dir from real home sources
-    home = Path.home()
-    cockpit = home / ".antigravity_cockpit/codex_accounts"
+    # Materialize from a synthetic home. Reading the real one made these checks depend on which
+    # accounts the machine running them happens to have.
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
+        home = tmp_path / "home"
+        cockpit = home / ".antigravity_cockpit/codex_accounts"
+        cockpit.mkdir(parents=True)
+        (home / ".cli-proxy-api").mkdir()
+        (cockpit / "go.json").write_text(json.dumps({"email": EMAIL, "tokens": {"access_token": go_dead, "refresh_token": "rt-go"}}))
+        (cockpit / "team.json").write_text(json.dumps({"email": EMAIL, "tokens": {"access_token": team_ancient, "refresh_token": "rt-old"}}))
+        (cockpit / "other.json").write_text(json.dumps({"email": "other@example.com", "tokens": {"access_token": go_live}}))
+        (home / ".cli-proxy-api/codex-team.json").write_text(
+            json.dumps({"type": "codex", "email": EMAIL, "access_token": team_live, "refresh_token": "rt-new"}))
         seats: dict[str, dict] = {}
         if cockpit.exists():
             for p in cockpit.glob("*.json"):
@@ -249,13 +257,10 @@ def main() -> int:
         check("materialized at least team seat", TEAM_ID.lower() in seats, str(list(seats)))
         check("materialized go seat lineage (even if expired)", GO_ID.lower() in seats)
 
-        # Do not POST real refresh tokens here. A success without persist rotates
-        # the family out from under the auth files. Switch refuses expired+dead
-        # (Swift resolveFresh); live refresh is keep-alive / switch-path only.
         team = seats.get(TEAM_ID.lower())
-        check("team seat present", team is not None)
+        check("team seat uses the newest copy", team is not None and team["refresh_token"] == "rt-new")
         go = seats.get(GO_ID.lower())
-        check("go seat lineage present for dual-seat UX", go is not None)
+        check("go seat keeps its own login", go is not None and go["refresh_token"] == "rt-go")
 
     if failures:
         print(f"\n{len(failures)} failure(s)")
