@@ -1,14 +1,93 @@
 /* ============================================================================
-   LoginGate — the locked screen. Takes the management key and validates it via
-   AuthContext.login (which probes GET /config). Errors say what to do next.
+   LoginGate — everything shown before the console itself: connecting, proxy not
+   running, and locked. Opening the console from VibeRouter signs in by itself,
+   so that comes first and pasting the management key is the second choice.
    ========================================================================== */
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { AuthError, NetworkError, hostLabel } from '../lib/apiClient';
+import { reason } from '../lib/errors';
 import { BrandMark } from './BrandMark';
 import Icon from '../lib/icons';
 
+// The backend is not available yet, so the browser is the only one to ask.
+const onWindows = /Windows/.test(navigator.userAgent);
+const openFrom = onWindows
+  ? 'Open the console with the Open console button in the VibeRouter window.'
+  : 'Open the console from the VibeRouter menu bar icon.';
+
+function GateCard({ children, busy }: { children: ReactNode; busy?: boolean }) {
+  return (
+    <main className="gate" aria-busy={busy}>
+      <div className="backdrop" aria-hidden />
+      <div className="gate-card glass">
+        <div className="brand-mark">
+          <BrandMark size={28} />
+        </div>
+        {children}
+      </div>
+    </main>
+  );
+}
+
 export default function LoginGate() {
+  const { phase, notice, retry } = useAuth();
+  const [checking, setChecking] = useState(false);
+
+  if (phase === 'connecting') {
+    return (
+      <GateCard busy>
+        <p className="lede">Connecting to the proxy…</p>
+      </GateCard>
+    );
+  }
+
+  if (phase === 'unreachable') {
+    return (
+      <GateCard>
+        <div role="alert">
+          <h1>The proxy is not running</h1>
+          <p className="lede">
+            {onWindows ? 'Start VibeRouter' : 'Start it from the VibeRouter menu bar icon'} and this page continues by itself.
+          </p>
+        </div>
+        <button
+          className={`btn btn-primary btn-block ${checking ? 'is-busy' : ''}`}
+          aria-disabled={checking}
+          onClick={async () => {
+            if (checking) return;
+            setChecking(true);
+            await retry();
+            setChecking(false);
+          }}
+        >
+          <Icon.Refresh />
+          Try again
+        </button>
+        <div className="gate-foot">
+          No answer from <span className="mono">{hostLabel()}</span>. Checking every few seconds.
+        </div>
+      </GateCard>
+    );
+  }
+
+  return (
+    <GateCard>
+      <div>
+        <h1>{notice ? 'Sign in again' : 'Sign in to the console'}</h1>
+        <p className="lede" role="status">
+          {notice} {openFrom} It signs you in.
+        </p>
+      </div>
+      <KeyForm />
+      <div className="gate-foot">
+        Connected to <span className="mono">{hostLabel()}</span>
+      </div>
+    </GateCard>
+  );
+}
+
+function KeyForm() {
   const { login } = useAuth();
   const [value, setValue] = useState('');
   const [error, setError] = useState('');
@@ -23,28 +102,20 @@ export default function LoginGate() {
     try {
       await login(value);
     } catch (err) {
-      if (err instanceof AuthError) setError('That key was rejected. Copy it again from the menu bar and retry.');
-      else if (err instanceof NetworkError) setError("Can't reach the proxy. Start it from the VibeRouter menu bar.");
-      else setError('Something went wrong. Try again.');
-    } finally {
+      if (err instanceof AuthError && err.status === 401) setError('That key was not accepted. Copy it again and retry.');
+      else if (err instanceof NetworkError) setError('The proxy stopped answering. Start VibeRouter, then retry.');
+      else setError(reason(err));
       setBusy(false);
     }
   }
 
   return (
-    <div className="gate">
-      <div className="backdrop" aria-hidden />
-      <form className="gate-card glass" onSubmit={submit}>
-        <div className="brand-mark">
-          <BrandMark size={28} />
-        </div>
-        <div>
-          <h1>Unlock VibeRouter</h1>
-          <p className="lede" style={{ marginTop: 'var(--s-1)' }}>
-            Paste the management key. The menu bar copies it for you when you open the console.
-          </p>
-        </div>
-
+    <details className="disclosure">
+      <summary>
+        <Icon.ChevronRight />
+        Use the management key instead
+      </summary>
+      <form className="stack" onSubmit={submit}>
         <div className="field">
           <label htmlFor="mgmt-key">Management key</label>
           <div className="pw-wrap">
@@ -58,7 +129,6 @@ export default function LoginGate() {
               onChange={(e) => setValue(e.target.value)}
               aria-invalid={Boolean(error)}
               aria-describedby="gate-err"
-              autoFocus
             />
             <button type="button" className="icon-btn" aria-label={show ? 'Hide key' : 'Show key'} onClick={() => setShow((s) => !s)}>
               {show ? <Icon.EyeOff /> : <Icon.Eye />}
@@ -68,16 +138,11 @@ export default function LoginGate() {
             {error}
           </div>
         </div>
-
-        <button className={`btn btn-primary btn-block ${busy ? 'is-busy' : ''}`} type="submit" disabled={busy || !value.trim()}>
+        <button className={`btn btn-glass btn-block ${busy ? 'is-busy' : ''}`} type="submit" disabled={busy || !value.trim()}>
           {busy ? <Icon.Refresh /> : <Icon.Lock />}
-          {busy ? 'Checking…' : 'Unlock console'}
+          {busy ? 'Checking…' : 'Sign in'}
         </button>
-
-        <div className="gate-foot">
-          Connected to <span className="mono">{hostLabel()}</span>
-        </div>
       </form>
-    </div>
+    </details>
   );
 }
