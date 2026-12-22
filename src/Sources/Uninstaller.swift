@@ -8,7 +8,7 @@ struct Uninstaller {
         /// `~/.cli-proxy-api` is also used by VibeProxy and CLIProxyAPI, so this is never assumed.
         var deleteAccounts = false
         /// Separate app copies, and the chats of tools started through VibeRouter.
-        var deleteChats = true
+        var deleteChats = false
     }
 
     struct Item: Identifiable, Equatable {

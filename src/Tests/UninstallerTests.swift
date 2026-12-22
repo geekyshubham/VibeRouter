@@ -61,6 +61,7 @@ final class UninstallerTests: XCTestCase {
             _ = try CLIHarnessAutoconfigure.autoconfigure(.openCode, proxyPort: 8317, home: home, catalog: [["id": "gpt-6.1-sol"]])
             var uninstaller = Uninstaller(home: home, sharesAccountFolder: false)
             uninstaller.choices.deleteAccounts = deleteAccounts
+            uninstaller.choices.deleteChats = true
             XCTAssertEqual(uninstaller.connectedTools, [.openCode])
             XCTAssertEqual(uninstaller.kept().count, deleteAccounts ? 1 : 2)
             var reclaimed = 0
@@ -81,7 +82,7 @@ final class UninstallerTests: XCTestCase {
         let home = try makeHome()
         defer { try? FileManager.default.removeItem(at: home) }
         var uninstaller = Uninstaller(home: home, sharesAccountFolder: true)
-        uninstaller.choices.deleteChats = false
+        XCTAssertFalse(uninstaller.choices.deleteChats)
         XCTAssertEqual(uninstaller.kept().count, 4)
         XCTAssertEqual(uninstaller.remove(reclaim: { _ in }, deleteKeychainItem: { _ in XCTFail("Kept copies need their sign-in") }), [])
         let left = remaining(home)

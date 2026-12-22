@@ -13,7 +13,10 @@ root = Path(__file__).resolve().parents[1]
 subprocess.run(["swift", "build"], cwd=root / "src", check=True)
 build = (root / "src/.build/debug").resolve()
 objects = [str(p) for target in ["CLIProxyMenuBar", "Yams", "CYaml"]
-           for p in (build / (target + ".build")).rglob("*.o") if p.name != "main.swift.o"]
+           for p in (build / (target + ".build")).rglob("*.o") if p.name != "main.swift.o"
+           # Swift leaves the object of a deleted source behind, and linking it fails.
+           and (target != "CLIProxyMenuBar" or p.name == "resource_bundle_accessor.swift.o"
+                or (root / "src/Sources" / p.name[:-2]).exists())]
 compiler = ["swiftc", "-parse-as-library", "-I", str(build / "Modules"),
             "-I", str(root / "src/.build/checkouts/Yams/Sources/CYaml/include"),
             "-F", str(build), "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", str(build)]
