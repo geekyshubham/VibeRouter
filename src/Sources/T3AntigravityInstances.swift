@@ -146,14 +146,18 @@ enum T3Settings {
     @discardableResult
     static func update(home: URL, ledger: inout ToolLedger, change: ([String: Any]) -> [String: Any]?) throws -> Bool {
         guard let (data, root) = read(home: home) else { return true }
-        guard let updated = change(root), !NSDictionary(dictionary: root).isEqual(to: updated) else { return true }
+        guard let updated = change(root), !NSDictionary(dictionary: root).isEqual(to: updated) else {
+            // The providers in this file carry the access key, whoever wrote it last.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: ToolFile.resolved(url(home: home)).path)
+            return true
+        }
         let output = try JSONSerialization.data(withJSONObject: updated, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let url = url(home: home)
         let backup = URL(fileURLWithPath: url.path + ".viberouter-bak")
         if !ToolFile.exists(backup) { try ToolFile.write(data, to: backup) }
         remember(before: root, after: updated, in: &ledger)
         guard (try? Data(contentsOf: url)) == data else { return false }
-        try ToolFile.write(output, to: url, mode: nil)
+        try ToolFile.write(output, to: url)
         return true
     }
 

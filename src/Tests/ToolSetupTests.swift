@@ -511,6 +511,26 @@ final class ToolSetupTests: XCTestCase {
         }
     }
 
+    func testT3SettingsWithTheAccessKeyAreOwnerOnly() throws {
+        try withHome { home in
+            func open() throws {
+                try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: home.file(t3Path).path)
+            }
+            try home.write(t3Path, t3Settings(models: "[]"))
+            try open()
+            try T3Settings.setEnabled(true, home: home.url)
+            XCTAssertTrue(refresh(home))
+            XCTAssertTrue(home.text(t3Path)?.contains(home.key) == true)
+            XCTAssertEqual(home.mode(t3Path), 0o600)
+            // Nothing left to change, but the file already holds the key.
+            try open()
+            let before = home.text(t3Path)
+            XCTAssertTrue(refresh(home))
+            XCTAssertEqual(home.text(t3Path), before)
+            XCTAssertEqual(home.mode(t3Path), 0o600)
+        }
+    }
+
     func testT3WriteIsSkippedWhenT3SavedMeanwhile() throws {
         try withHome { home in
             try home.write(t3Path, t3Settings(models: "[]"))
