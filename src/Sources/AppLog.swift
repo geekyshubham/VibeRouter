@@ -31,7 +31,9 @@ enum AppLog {
 
     private static let patterns: [(regex: NSRegularExpression, template: String)] = [
         (#"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"#, "$1 <redacted>"),
-        (#"(?i)((?:access|refresh|id)_?token|api[_-]?key|client_secret|secret|password)(["']?\s*[=:]\s*["']?)[^\s"'&,;}]{6,}"#, "$1$2<redacted>"),
+        (#"(?i)((?:access|refresh|id)_?token|api[_-]?key|client_secret|secret|password)(\\?["']?\s*[=:]\s*\\?["']?)[^\s"'\\&,;}]{6,}"#, "$1$2<redacted>"),
+        (#"(?i)([?&](?:key|token|auth|auth_token|sig|signature)=)[^\s"'&]+"#, "$1<redacted>"),
+        (#"\bAIza[A-Za-z0-9_-]{20,}"#, "<redacted>"),
         (#"(?i)\b(code|state|ticket)=[^\s"'&]{8,}"#, "$1=<redacted>"),
         (#"\b(?:sk|vr|oc_sk|xpl|gho|ghp|ya29|xai)[-_.][A-Za-z0-9._-]{12,}"#, "<redacted>"),
         (#"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.?[A-Za-z0-9_-]*"#, "<redacted>"),
