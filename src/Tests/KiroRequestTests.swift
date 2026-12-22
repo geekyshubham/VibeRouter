@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import ImageIO
 import Network
+import PDFKit
 import XCTest
 @testable import CLIProxyMenuBar
 
@@ -89,6 +90,17 @@ final class KiroRequestTests: XCTestCase {
         let text = current(attached)["content"] as? String ?? ""
         XCTAssertTrue(text.contains("Quarterly total 4711") && text.contains("report.pdf") && text.contains("Summarise it"))
         XCTAssertTrue(resultText(try translate(toolTurn([pdf("Inside a tool result")]))).contains("Inside a tool result"))
+    }
+
+    func testDocumentsLongerThanKiroTakesAreRefused() throws {
+        let source = try XCTUnwrap(pdf("Quarterly total 4711")["source"] as? Object)
+        let document = try XCTUnwrap(PDFDocument(data: Data(base64Encoded: source["data"] as? String ?? "") ?? Data()))
+        XCTAssertTrue(try KiroDocument.text(of: document).contains("4711"))
+        XCTAssertNil(try? KiroDocument.text(of: document, maxBytes: 10))
+
+        let long: Object = ["type": "document", "source": ["type": "text", "data": String(repeating: "long ", count: 200_000)]]
+        let request = try translate([user([long, ["type": "text", "text": "Read this"]])])
+        XCTAssertTrue(request.validationError?.contains("too long") == true)
     }
 
     func testUnreadableAttachmentInTheNewestMessageIsRefused() throws {
