@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Proactively refreshes OAuth access tokens before they expire.
@@ -11,20 +12,30 @@ enum TokenRefreshService {
     /// Rotate unused sessions well before that wall so idle accounts stay valid.
     static let unusedSessionRefreshAge: TimeInterval = 7 * 24 * 60 * 60
 
-    private static let openAIClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
+    static let openAIClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
     /// Must match the original authorize grant. Refreshing without `offline_access`
     /// can yield tokens that cannot be refreshed again after ~30 days.
     static let openAIRefreshScope = "openid email profile offline_access"
-    private static let anthropicClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+    static let anthropicClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
     private static let googleClientID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
     private static let googleClientSecret = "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"
-    private static let kimiClientID = "17e5f671-d194-4dfb-9706-5516cb48c098"
+    static let kimiClientID = "17e5f671-d194-4dfb-9706-5516cb48c098"
+    /// The Gemini CLI's public client, for logins made by it or by the bundled Gemini sign-in.
+    static let geminiCLIClient = AntigravityACPToken.OAuthClient(
+        id: "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com",
+        secret: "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")
     /// The agy ACP server refreshes stored logins with the client that minted them.
     static let antigravityACPClient = AntigravityACPToken.OAuthClient(id: googleClientID, secret: googleClientSecret)
     /// Public Cursor desktop OAuth client (same one Cockpit Tools uses).
-    private static let cursorClientID = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB"
+    static let cursorClientID = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB"
 
     private static var timer: Timer?
+    private static var wakeObserver: NSObjectProtocol?
+    /// Providers whose logins VibeRouter renews.
+    static let renewableKinds: Set<String> = ["codex", "claude", "antigravity", "gemini", "xai", "grok", "kiro", "kimi", "cursor"]
+    static var liveAuthDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cli-proxy-api")
+    }
     private static let isoFormatters: [ISO8601DateFormatter] = {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -41,182 +52,212 @@ enum TokenRefreshService {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        Task { await refreshAllNearExpiry() }
+        // Timers do not fire while the Mac sleeps, and tokens expire meanwhile.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in Task { await refreshAllNearExpiry() } }
+        Task {
+            AuthAccountLifecycle.removeOrphanedBackups()
+            await refreshAllNearExpiry()
+        }
         return timer
     }
 
     static func stopAutoRefresh() {
         timer?.invalidate()
         timer = nil
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        wakeObserver = nil
     }
 
     /// Refresh every refreshable auth file whose access token is within the grace period (or already past).
-    ///
-    /// OpenAI rotates the refresh token on every success and immediately invalidates the previous one.
-    /// Duplicate Codex files (email-named + `codex-seat-*.json`) share that token — refresh once
-    /// per token and write the new one to every sibling, or the leftover file's next refresh
-    /// sends `refresh_token_reused` and OpenAI revokes the whole family.
+    /// Paused accounts are included: a paused login that is never renewed is lost.
     @discardableResult
     static func refreshAllNearExpiry(force: Bool = false) async -> Int {
-        let authDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".cli-proxy-api")
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: authDir,
-            includingPropertiesForKeys: nil
-        ) else { return 0 }
+        let directory = liveAuthDirectory
+        await ClaudeAccountIdentity.identifyFiles(in: directory, native: NativeUsageFetcher.readClaudeAppPayload())
+        let refreshed = await refreshAll(in: directory, force: force)
+        pushAntigravityTokensToCLIIfFresher(authDirectory: directory)
+        pushAntigravityTokensToACPIfFresher(authDirectory: directory)
+        if refreshed > 0 { await announceChange() }
+        return refreshed
+    }
 
-        var jobs: [AuthRefreshJob] = []
-        for file in files where file.pathExtension == "json" {
-            guard var payload = NativeUsageFetcher.readAuthPayload(at: file),
-                  let type = payload["type"] as? String
-            else { continue }
-            if payload["disabled"] as? Bool == true { continue }
-            let kind = type.lowercased()
-            if kind == "codex" {
-                // Adopt the live CLI/desktop session before considering a network refresh.
-                // Posting a leftover RT is `refresh_token_reused` and kills the family.
-                _ = NativeUsageFetcher.overlayCodexCLICredentialsIfFresher(onto: file)
-                payload = NativeUsageFetcher.readAuthPayload(at: file) ?? payload
-            } else if kind == "claude" {
-                _ = await refreshNativeClaudeSessionIfNeeded(account: payload, force: force)
-                _ = NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(onto: file)
-                payload = NativeUsageFetcher.readAuthPayload(at: file) ?? payload
-            }
-            payload = flattenedAuth(payload)
-            if kind == "claude", refreshToken(from: payload) == nil { continue }
-            if force || shouldRefresh(payload: payload) {
-                jobs.append(
-                    AuthRefreshJob(
-                        file: file,
-                        payload: payload,
-                        type: kind,
-                        refresh: refreshToken(from: payload)
-                    )
-                )
-            } else if kind == "codex" {
-                _ = pushCodexTokensToCLIIfFresher(payload)
-            }
+    /// Files that share a refresh token are renewed once and all receive the new one, or the
+    /// leftover file's next refresh sends `refresh_token_reused` and OpenAI revokes the whole family.
+    static func refreshAll(in directory: URL, force: Bool = false,
+                           send: @escaping GrantSender = { await sendGrant(kind: $0, payload: $1) }) async -> Int {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        let jobs = files.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }.compactMap { file -> AuthRefreshJob? in
+            guard let payload = NativeUsageFetcher.readAuthPayload(at: file).map(flattenedAuth),
+                  let kind = (payload["type"] as? String)?.lowercased(), renewableKinds.contains(kind) else { return nil }
+            return AuthRefreshJob(file: file, payload: payload, type: kind, refresh: refreshToken(from: payload))
         }
-
         var refreshed = 0
-        for group in groupedByRefreshToken(jobs) {
-            guard let first = group.first else { continue }
-            // Re-read: Codex CLI / the Go proxy may have rotated while we scanned.
-            var livePayload = NativeUsageFetcher.readAuthPayload(at: first.file).map(flattenedAuth)
-                ?? first.payload
-            if first.type == "codex" {
-                _ = NativeUsageFetcher.overlayCodexCLICredentialsIfFresher(onto: first.file)
-                livePayload = NativeUsageFetcher.readAuthPayload(at: first.file).map(flattenedAuth)
-                    ?? livePayload
-                // Overlay wrote a newer RT onto this file — fan it out before anyone
-                // POSTs a leftover sibling copy.
-                if let old = first.refresh, !old.isEmpty,
-                   let liveRT = refreshToken(from: livePayload),
-                   liveRT != old
-                {
-                    _ = propagateRotatedTokens(
-                        oldRefresh: old,
-                        updated: livePayload,
-                        authDirectory: authDir,
-                        skipping: [first.file.path]
-                    )
-                }
-            } else if first.type == "claude" {
-                _ = NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(onto: first.file)
-                livePayload = NativeUsageFetcher.readAuthPayload(at: first.file).map(flattenedAuth)
-                    ?? livePayload
-            }
-            if !force && !shouldRefresh(payload: livePayload) {
-                if first.type == "codex" { _ = pushCodexTokensToCLIIfFresher(livePayload) }
-                continue
-            }
-            let oldRefresh = refreshToken(from: livePayload) ?? first.refresh
-            guard let updated = await refreshPayload(livePayload, type: first.type, forceOAuth: force) else { continue }
-
-            var skipped = Set<String>()
-            for job in group {
-                let current = NativeUsageFetcher.readAuthPayload(at: job.file) ?? job.payload
-                guard canCopyTokens(from: updated, onto: current) else { continue }
-                let merged = copyTokenFields(from: updated, onto: current)
-                if writeAuthFile(merged, to: job.file) {
-                    refreshed += 1
-                    skipped.insert(job.file.path)
-                    NSLog("[TokenRefresh] Refreshed %@", job.file.lastPathComponent)
-                }
-            }
-            if let oldRefresh, !oldRefresh.isEmpty {
-                refreshed += propagateRotatedTokens(
-                    oldRefresh: oldRefresh,
-                    updated: updated,
-                    authDirectory: authDir,
-                    skipping: skipped
-                )
-                syncNativeCredentialStores(type: first.type, oldRefresh: oldRefresh, updated: updated)
-            }
-        }
-
-        pushAntigravityTokensToCLIIfFresher(authDirectory: authDir)
-        pushAntigravityTokensToACPIfFresher(authDirectory: authDir)
-
-        if refreshed > 0 {
-            await MainActor.run {
-                NotificationCenter.default.post(name: .authDirectoryChanged, object: nil)
-            }
+        for job in groupedByRefreshToken(jobs).compactMap(\.first) {
+            if case .renewed = await renew(job.file, force: force, send: send) { refreshed += 1 }
         }
         return refreshed
     }
 
+    /// True when the account has a working login afterwards.
     static func refreshAccountFile(_ file: URL, force: Bool = false) async -> Bool {
-        guard var payload = NativeUsageFetcher.readAuthPayload(at: file),
-              let type = payload["type"] as? String
-        else { return false }
-        let kind = type.lowercased()
-        if kind == "codex" {
-            _ = NativeUsageFetcher.overlayCodexCLICredentialsIfFresher(onto: file)
-            payload = NativeUsageFetcher.readAuthPayload(at: file) ?? payload
-        } else if kind == "claude" {
-            _ = await refreshNativeClaudeSessionIfNeeded(account: payload, force: force)
-            _ = NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(onto: file)
-            payload = NativeUsageFetcher.readAuthPayload(at: file) ?? payload
-            if refreshToken(from: payload) == nil,
-               let expiry = accessTokenExpiry(from: payload), expiry <= Date() {
-                // An unchanged expired access-only file is not a successful
-                // renewal, even if the native CLI could not run or was throttled.
-                return false
+        switch await renew(file, force: force) {
+        case .renewed:
+            if isLive(file), (NativeUsageFetcher.readAuthPayload(at: file)?["type"] as? String)?.lowercased() == "antigravity" {
+                pushAntigravityTokensToCLIIfFresher(authDirectory: liveAuthDirectory)
+                pushAntigravityTokensToACPIfFresher(authDirectory: liveAuthDirectory)
             }
-        }
-        payload = flattenedAuth(payload)
-        if !force && !shouldRefresh(payload: payload) {
-            if kind == "codex" {
-                _ = pushCodexTokensToCLIIfFresher(payload)
-            }
+            await announceChange()
             return true
+        case .stillValid: return true
+        case .refused, .failed: return false
         }
-        let oldRefresh = refreshToken(from: payload)
-        guard let updated = await refreshPayload(payload, type: kind, forceOAuth: force) else { return false }
-        guard canCopyTokens(from: updated, onto: payload) else { return false }
-        let ok = writeAuthFile(updated, to: file)
-        if ok {
-            if let oldRefresh, !oldRefresh.isEmpty {
-                _ = propagateRotatedTokens(
-                    oldRefresh: oldRefresh,
-                    updated: updated,
-                    skipping: [file.path]
-                )
-                syncNativeCredentialStores(type: kind, oldRefresh: oldRefresh, updated: updated)
+    }
+
+    private static func announceChange() async {
+        await MainActor.run { NotificationCenter.default.post(name: .authDirectoryChanged, object: nil) }
+    }
+
+    // MARK: - Renewing one account
+
+    enum RenewalOutcome: Equatable {
+        case renewed, stillValid, refused, failed
+    }
+
+    /// Other tools' logins are only involved for VibeRouter's real accounts, never for a test folder.
+    private static func isLive(_ file: URL) -> Bool {
+        file.deletingLastPathComponent().standardizedFileURL == liveAuthDirectory.standardizedFileURL
+    }
+
+    /// Two organisations on one address share a lock, which costs nothing and survives a login
+    /// learning its user ID halfway through.
+    static func lockKey(kind: String, payload: [String: Any]) -> String {
+        kind + ":" + (AccountCredentialIdentity.email(payload) ?? AccountCredentialIdentity.key(payload))
+    }
+
+    /// The only place that exchanges a saved account's refresh token.
+    static func renew(_ file: URL, force: Bool = false,
+                      send: @escaping GrantSender = { await sendGrant(kind: $0, payload: $1) }) async -> RenewalOutcome {
+        guard let seen = NativeUsageFetcher.readAuthPayload(at: file).map(flattenedAuth),
+              let kind = (seen["type"] as? String)?.lowercased(), renewableKinds.contains(kind) else { return .failed }
+        let live = isLive(file)
+        if live, kind == "claude" {
+            _ = await refreshNativeClaudeSessionIfNeeded(account: seen, force: force)
+        }
+        let outcome = await AccountRenewal.withLock(lockKey(kind: kind, payload: seen)) {
+            await renewLocked(file, kind: kind, seen: seen, force: force, live: live, send: send)
+        }
+        if outcome == nil { NSLog("[TokenRefresh] %@ is being renewed by another process", file.lastPathComponent) }
+        return outcome ?? .failed
+    }
+
+    private static func renewLocked(_ file: URL, kind: String, seen: [String: Any], force: Bool, live: Bool,
+                                    send: @escaping GrantSender) async -> RenewalOutcome {
+        let copies = live ? ToolLoginSync.copies(kind: kind) : []
+        if live {
+            // Adopt a newer session from the tool that shares this login before considering a
+            // network refresh. Posting a leftover token ends the login for both.
+            switch kind {
+            case "codex": _ = NativeUsageFetcher.overlayCodexCLICredentialsIfFresher(onto: file)
+            case "claude": _ = NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(onto: file)
+            default: break
             }
-            let realAuthDir = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".cli-proxy-api")
-            if kind == "antigravity",
-               file.deletingLastPathComponent().standardizedFileURL == realAuthDir.standardizedFileURL {
-                pushAntigravityTokensToCLIIfFresher(authDirectory: realAuthDir)
-                pushAntigravityTokensToACPIfFresher(authDirectory: realAuthDir)
+            if force || shouldRefresh(payload: seen) { await ToolLoginSync.pull(onto: file, kind: kind, copies: copies) }
+        }
+        guard let payload = NativeUsageFetcher.readAuthPayload(at: file).map(flattenedAuth) else { return .failed }
+        let isUsable = (accessTokenExpiry(from: payload) ?? .distantFuture) > Date()
+        let id = file.lastPathComponent
+        let held = refreshToken(from: payload) ?? AccountCredentialIdentity.value(payload, [parkedRefreshTokenKey])
+        if let held, let reason = AccountHealth.needsSignInReason(id), Refusal(rawValue: reason) != nil,
+           !AccountRenewal.isConsumed(kind: kind, token: held) {
+            // The refused login was replaced since, by a sign-in or by the tool that shares it.
+            AccountHealth.clear(id)
+        }
+        guard let refresh = refreshToken(from: payload) else { return isUsable ? .stillValid : .failed }
+        // Whoever held the lock before may have done this already.
+        let renewedMeanwhile = refresh != refreshToken(from: seen) && isUsable
+        guard shouldRefresh(payload: payload) || (force && !renewedMeanwhile) else {
+            if live, kind == "codex" { _ = pushCodexTokensToCLIIfFresher(payload) }
+            return .stillValid
+        }
+        if live, kind == "claude", claudeCodeHolds(payload) { return isUsable ? .stillValid : .failed }
+        guard AccountCredentialIdentity.isConsistent(payload) else { return .failed }
+
+        switch await grant(kind: kind, payload: payload, send: send) {
+        case .failed:
+            return .failed
+        case .reuseRevoked:
+            markSignedOut(kind: kind, refresh: refresh, refusal: .signedOut, in: file.deletingLastPathComponent())
+            return .refused
+        case .refused(let refusal):
+            markSignedOut(kind: kind, refresh: refresh, refusal: refusal, in: file.deletingLastPathComponent())
+            return .refused
+        case .success(let json):
+            guard var updated = applyGrant(json, kind: kind, to: payload) else { return .failed }
+            if kind == "kiro", KiroAWSAuth.isAWSSession(updated) { updated = await KiroAWSAuth.withProfileArn(updated) }
+            guard store(updated, kind: kind, replacing: refresh, in: file) else { return .failed }
+            AccountRenewal.saved(kind: kind, token: refresh)
+            AccountHealth.clear(id)
+            _ = propagateRotatedTokens(oldRefresh: refresh, updated: updated,
+                                       authDirectory: live ? nil : file.deletingLastPathComponent(), skipping: [file.path])
+            if live {
+                syncNativeCredentialStores(type: kind, oldRefresh: refresh, updated: updated)
+                ToolLoginSync.push(kind: kind, oldRefresh: refresh, updated: updated, copies: copies)
             }
-            await MainActor.run {
-                NotificationCenter.default.post(name: .authDirectoryChanged, object: nil)
+            NSLog("[TokenRefresh] Refreshed %@", id)
+            return .renewed
+        }
+    }
+
+    /// Put renewed tokens into the account's file as it is now. False keeps them in `AccountRenewal`
+    /// for the next attempt, because the provider has already dropped the old ones.
+    private static func store(_ updated: [String: Any], kind: String, replacing refresh: String, in file: URL) -> Bool {
+        let directory = file.deletingLastPathComponent()
+        enum Result { case written, removed, otherAccount, failed }
+        let result: Result = AccountCredentialStore.locked(directory) {
+            guard FileManager.default.fileExists(atPath: file.path) else { return .removed }
+            guard let current = NativeUsageFetcher.readAuthPayload(at: file) else { return .failed }
+            // A new sign-in landed while the request ran; it is newer than this answer.
+            if let now = refreshToken(from: current), now != refresh { return .removed }
+            guard canCopyTokens(from: updated, onto: current) else { return .otherAccount }
+            return AccountFile.write(mergeTokens(from: updated, onto: current), to: file) ? .written : .failed
+        } ?? .failed
+        switch result {
+        case .written: return true
+        case .failed: return false
+        case .removed:
+            AccountRenewal.saved(kind: kind, token: refresh)
+            return false
+        case .otherAccount:
+            // The provider says this login is someone else's. Keep it under its own name.
+            var record = updated
+            for key in ["viberouter_account_key", ClaudeAccountIdentity.oauthAccountKey] { record[key] = nil }
+            if (try? AccountCredentialStore.save(record, in: directory)) != nil { AccountRenewal.saved(kind: kind, token: refresh) }
+            AccountHealth.markNeedsSignIn(file.lastPathComponent,
+                                          reason: "The saved login belongs to a different account. Sign in to this account again.")
+            return false
+        }
+    }
+
+    /// Every copy of the refused login needs a new sign-in, not only the file that was renewed.
+    private static func markSignedOut(kind: String, refresh: String, refusal: Refusal, in directory: URL) {
+        for file in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        where file.pathExtension == "json" {
+            guard let payload = NativeUsageFetcher.readAuthPayload(at: file),
+                  (payload["type"] as? String)?.lowercased() == kind, refreshToken(from: payload) == refresh else { continue }
+            // The first answer says why; later checks only know that the login is used up.
+            if AccountHealth.needsSignInReason(file.lastPathComponent) == nil {
+                AccountHealth.markNeedsSignIn(file.lastPathComponent, reason: refusal.reason)
             }
         }
-        return ok
+    }
+
+    private static func claudeCodeHolds(_ payload: [String: Any]) -> Bool {
+        let held = InstanceSessions.claudeOwner(of: payload) != nil
+            || !shouldNetworkRefreshClaude(payload: payload, native: NativeUsageFetcher.readClaudeAppPayload())
+        if held { NSLog("[TokenRefresh] Skipping Anthropic refresh; Claude Code owns this login") }
+        return held
     }
 
     // MARK: - Decision
@@ -235,7 +276,7 @@ enum TokenRefreshService {
                 }.value
             }
             guard case .signedIn(let native) = InstanceSessions.claudeSession(home: owned.home, fresh: true),
-                  AccountCredentialIdentity.sameAccount(account, native),
+                  ClaudeAccountIdentity.isSameLogin(file: account, native: native),
                   let expiry = accessTokenExpiry(from: native), expiry > Date() else { return false }
             return true
         }
@@ -253,7 +294,7 @@ enum TokenRefreshService {
             completed: completed, before: before, after: native
         )
         guard let native,
-              AccountCredentialIdentity.sameAccount(account, native),
+              ClaudeAccountIdentity.mayHold(file: account, native: native),
               let expiry = accessTokenExpiry(from: native), expiry > Date() else { return false }
         return true
     }
@@ -346,8 +387,8 @@ enum TokenRefreshService {
                 if seatsConflict(payload, updated: updated) { continue }
                 if hasNewerAccessToken(payload, than: updated) { continue }
             }
-            let merged = copyTokenFields(from: updated, onto: payload)
-            if writeAuthFile(merged, to: file) {
+            if AccountFile.replace(payload, with: mergeTokens(from: updated, onto: payload), at: file) {
+                AccountHealth.clear(file.lastPathComponent)
                 wrote += 1
                 NSLog("[TokenRefresh] Synced rotated refresh token to %@", file.lastPathComponent)
             }
@@ -474,38 +515,12 @@ enum TokenRefreshService {
 
     private static func syncCodexAuthJSON(oldRefresh: String, updated: [String: Any], codexHome: URL) -> Bool {
         let url = codexHome.appendingPathComponent("auth.json")
-        guard let data = try? Data(contentsOf: url),
-              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return false }
-
-        var tokens = (root["tokens"] as? [String: Any]) ?? [:]
-        guard canCopyTokens(from: updated, onto: root) else { return false }
-        let stored = stringValue(tokens, keys: ["refresh_token"])
-            ?? stringValue(root, keys: ["refresh_token"])
-        let matchesRefresh = stored == oldRefresh
-        let matchesSeat = sameCodexSeat(root, as: updated)
-        guard matchesRefresh || matchesSeat else { return false }
-        if !matchesRefresh {
-            if seatsConflict(root, updated: updated) { return false }
-            if hasNewerAccessToken(root, than: updated) { return false }
-        }
-
-        if let access = updated["access_token"] {
-            tokens["access_token"] = access
-            root["access_token"] = access
-        }
-        if let refresh = updated["refresh_token"] {
-            tokens["refresh_token"] = refresh
-            root["refresh_token"] = refresh
-        }
-        if let idToken = updated["id_token"] {
-            tokens["id_token"] = idToken
-            root["id_token"] = idToken
-        }
-        root["tokens"] = tokens
-        root["last_refresh"] = isoString(Date())
-        guard writeAuthFile(root, to: url) else { return false }
-        _ = CodexWorkspaceCredentials.writeKeychain(authFileJSON: root, codexHome: codexHome)
+        // A damaged file is Codex's to repair; writing over it would drop whatever it still holds.
+        guard let root = try? PrivateFile.readJSON(at: url), canCopyTokens(from: updated, onto: root) else { return false }
+        let matchesRefresh = refreshToken(from: root) == oldRefresh
+        guard matchesRefresh || sameCodexSeat(root, as: updated) else { return false }
+        if !matchesRefresh, seatsConflict(root, updated: updated) || hasNewerAccessToken(root, than: updated) { return false }
+        guard writeCodexCLITokens(from: updated, to: url, codexHome: codexHome) else { return false }
         NSLog("[TokenRefresh] Synced rotated refresh token to %@", url.path)
         return true
     }
@@ -631,10 +646,10 @@ enum TokenRefreshService {
 
     static func flattenedAuth(_ json: [String: Any]) -> [String: Any] {
         var out = json
-        if let tokens = json["tokens"] as? [String: Any] {
-            for (key, value) in tokens where out[key] == nil {
-                out[key] = value
-            }
+        // `tokens` is Codex's layout, `token` the one the bundled Gemini sign-in saves.
+        for wrapper in ["tokens", "token"] {
+            guard let nested = json[wrapper] as? [String: Any] else { continue }
+            for (key, value) in nested where out[key] == nil { out[key] = value }
         }
         return out
     }
@@ -650,6 +665,34 @@ enum TokenRefreshService {
         JWTEmailExtractor.email(from: stringValue(json, keys: ["access_token"]))
             ?? JWTEmailExtractor.email(from: stringValue(json, keys: ["id_token"]))
             ?? stringValue(json, keys: ["email"])
+    }
+
+    /// Put renewed tokens where this file keeps them.
+    static func mergeTokens(from updated: [String: Any], onto original: [String: Any]) -> [String: Any] {
+        var out = original
+        if var nested = original["token"] as? [String: Any] {
+            // The bundled Gemini sign-in reads only this object, so a second copy beside it would go stale.
+            for key in ["access_token", "refresh_token", "id_token", "expires_in"] where updated[key] != nil && (nested[key] != nil || key == "access_token") {
+                nested[key] = updated[key]
+            }
+            nested["expiry"] = updated["expired"] ?? updated["expires_at"]
+            out["token"] = nested
+            for key in ["access_token", "refresh_token", "id_token", "expired", "expires_at", "expires_in"] where original[key] != nil {
+                out[key] = updated[key]
+            }
+            out["last_refresh"] = updated["last_refresh"]
+            return out
+        }
+        out = copyTokenFields(from: updated, onto: original)
+        // Other spellings of the same token must not keep the old one.
+        for (alias, key) in [("accessToken", "access_token"), ("refreshToken", "refresh_token"), ("key", "access_token"), ("expiresAt", "expires_at")]
+        where original[alias] != nil { out[alias] = updated[key] ?? updated[alias] ?? original[alias] }
+        for key in ["oidc_client_id", "client_id", "client_secret", "profile_arn", "auth_method", "provider", "email",
+                    ClaudeAccountIdentity.accountKey, ClaudeAccountIdentity.organizationKey, ClaudeAccountIdentity.sessionKey]
+        where AccountCredentialIdentity.value(original, [key]) == nil || key == ClaudeAccountIdentity.sessionKey {
+            if let value = updated[key] { out[key] = value }
+        }
+        return out
     }
 
     static func copyTokenFields(from updated: [String: Any], onto original: [String: Any]) -> [String: Any] {
@@ -668,92 +711,21 @@ enum TokenRefreshService {
     }
 
     /// Keep native CLI/desktop copies in lockstep after a rotating refresh.
-    /// Stale ~/.claude, ~/.gemini, ~/.grok, or Cursor state.vscdb copies reuse the old token and kill the family.
+    /// Stale copies reuse the old token and kill the family. Codex is handled by
+    /// `propagateRotatedTokens`; Grok, Kiro, Cursor and OpenCode by `ToolLoginSync`.
     static func syncNativeCredentialStores(type: String, oldRefresh: String, updated: [String: Any]) {
-        let trimmed = oldRefresh.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
         switch type {
-        case "codex":
-            break // handled by syncCodexAuthJSON inside propagateRotatedTokens
         case "claude":
-            syncClaudeCredentials(oldRefresh: trimmed, updated: updated)
-        case "gemini", "antigravity":
-            syncGeminiCredentials(oldRefresh: trimmed, updated: updated)
-        case "cursor":
-            syncCursorState(oldRefresh: trimmed, updated: updated)
-        case "kiro":
-            if let native = KiroCLISession.currentPayload(),
-               refreshToken(from: native) == trimmed,
-               KiroAccountIdentity.sameAccount(native, updated) {
-                var session = native
-                session.merge(updated) { _, fresh in fresh }
-                try? KiroCLISession.apply(session)
-            }
-        case "xai", "grok":
-            syncGrokCLICredentials(oldRefresh: trimmed, updated: updated)
+            // Only while Claude Code still holds the exchanged token; it may have moved on by itself.
+            guard let native = NativeUsageFetcher.readClaudeAppPayload(), refreshToken(from: native) == oldRefresh,
+                  canCopyTokens(from: updated, onto: native) else { return }
+            do { try ClaudeCodeStore.live().updateTokens(from: oldRefresh, to: updated) }
+            catch { NSLog("[TokenRefresh] Could not give Claude Code the renewed login: %@", error.localizedDescription) }
+        case "gemini":
+            syncGeminiCredentials(oldRefresh: oldRefresh, updated: updated)
         default:
             break
         }
-    }
-
-    private static func syncClaudeCredentials(oldRefresh: String, updated: [String: Any]) {
-        // A stale plaintext file can belong to a different account from the
-        // Keychain. It must never authorize overwriting Claude Code's session.
-        guard let native = NativeUsageFetcher.readClaudeAppPayload(),
-              AccountCredentialIdentity.sameAccount(updated, native),
-              refreshToken(from: native) == oldRefresh else { return }
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/.credentials.json")
-        var root: [String: Any] = (try? Data(contentsOf: url)).flatMap {
-            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
-        } ?? [:]
-
-        if let kcData = readClaudeKeychainData(),
-           let kcJSON = try? JSONSerialization.jsonObject(with: kcData) as? [String: Any] {
-            if root.isEmpty { root = kcJSON }
-        }
-
-        // Check if this account corresponds to the local CLI/Keychain session before overwriting.
-        // Never clobber the primary account's keychain with tokens from a secondary account!
-        let oauthObj = (root["claudeAiOauth"] as? [String: Any]) ?? root
-        let existingRefresh = stringValue(oauthObj, keys: ["refreshToken", "refresh_token"])
-
-        if existingRefresh != oldRefresh || !canCopyTokens(from: updated, onto: oauthObj) {
-            // Native Claude Code already rotated. Writing our leftover family into
-            // the keychain is what logs `claude` out every other refresh.
-            NSLog("[TokenRefresh] Skipping Keychain sync; Claude Code refresh token already moved on")
-            return
-        }
-
-        var oauth = (root["claudeAiOauth"] as? [String: Any]) ?? [:]
-        if let access = stringValue(updated, keys: ["access_token"]) {
-            oauth["accessToken"] = access
-            root["access_token"] = access
-        }
-        if let refresh = stringValue(updated, keys: ["refresh_token"]) {
-            oauth["refreshToken"] = refresh
-            root["refresh_token"] = refresh
-        }
-        if let exp = parseDateAny(updated["expired"]) ?? parseDateAny(updated["expires_at"]) {
-            oauth["expiresAt"] = exp.timeIntervalSince1970 * 1000
-        }
-        root["claudeAiOauth"] = oauth
-
-        _ = writeAuthFile(root, to: url)
-        if let data = try? JSONSerialization.data(withJSONObject: root),
-           let json = String(data: data, encoding: .utf8) {
-            if writeClaudeKeychain(json) {
-                NSLog("[TokenRefresh] Synced rotated tokens to Claude Code-credentials keychain")
-            }
-        }
-    }
-
-    private static func readClaudeKeychainData() -> Data? {
-        NativeKeychain.read(service: "Claude Code-credentials").data
-    }
-
-    private static func writeClaudeKeychain(_ json: String) -> Bool {
-        NativeKeychain.write(Data(json.utf8), service: "Claude Code-credentials", account: NSUserName())
     }
 
     private static func syncGeminiCredentials(oldRefresh: String, updated: [String: Any]) {
@@ -763,54 +735,23 @@ enum TokenRefreshService {
               stringValue(root, keys: ["refresh_token", "refreshToken"]) == oldRefresh,
               canCopyTokens(from: updated, onto: root)
         else { return }
-        if let access = stringValue(updated, keys: ["access_token"]) {
-            root["access_token"] = access
-        }
-        if let refresh = stringValue(updated, keys: ["refresh_token"]) {
-            root["refresh_token"] = refresh
-        }
-        if let idToken = stringValue(updated, keys: ["id_token"]) {
-            root["id_token"] = idToken
-        }
+        for key in ["access_token", "refresh_token", "id_token"] { root[key] = stringValue(updated, keys: [key]) ?? root[key] }
+        if let expiry = accessTokenExpiry(from: updated) { root["expiry_date"] = Int64(expiry.timeIntervalSince1970 * 1000) }
         if writeAuthFile(root, to: url) {
-            NSLog("[TokenRefresh] Synced rotated refresh token to ~/.gemini/oauth_creds.json")
+            NSLog("[TokenRefresh] Synced renewed token to ~/.gemini/oauth_creds.json")
         }
-    }
-
-    private static func syncCursorState(oldRefresh: String, updated: [String: Any]) {
-        let db = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/state.vscdb")
-        let stored = VscdbStore.readString(dbURL: db, key: "cursorAuth/refreshToken")
-        guard stored == oldRefresh else { return }
-        let native: [String: Any] = [
-            "type": "cursor",
-            "email": VscdbStore.readString(dbURL: db, key: "cursorAuth/cachedEmail") ?? "",
-            "access_token": VscdbStore.readString(dbURL: db, key: "cursorAuth/accessToken") ?? "",
-            "refresh_token": stored ?? "",
-        ]
-        guard canCopyTokens(from: updated, onto: native) else { return }
-        if let access = stringValue(updated, keys: ["access_token", "accessToken"]) {
-            try? VscdbStore.writeString(dbURL: db, key: "cursorAuth/accessToken", value: access)
-            try? VscdbStore.writeString(dbURL: db, key: "cursor.accessToken", value: access)
-        }
-        if let refresh = stringValue(updated, keys: ["refresh_token", "refreshToken"]) {
-            try? VscdbStore.writeString(dbURL: db, key: "cursorAuth/refreshToken", value: refresh)
-        }
-        NSLog("[TokenRefresh] Synced rotated refresh token to Cursor state.vscdb")
     }
 
     static func canRefresh(file: URL) -> Bool {
         guard let payload = NativeUsageFetcher.readAuthPayload(at: file),
               let type = payload["type"] as? String else { return false }
         let kind = type.lowercased()
-        guard ["codex", "claude", "antigravity", "gemini", "xai", "grok", "kiro", "kimi", "cursor"].contains(kind) else {
-            return false
-        }
+        guard renewableKinds.contains(kind) else { return false }
         let flat = flattenedAuth(payload)
         if kind == "claude", stringValue(flat, keys: [parkedRefreshTokenKey]) != nil { return true }
         if (flat["type"] as? String)?.lowercased() == "claude",
            let native = NativeUsageFetcher.readClaudeAppPayload(),
-           AccountCredentialIdentity.sameAccount(flat, native),
+           ClaudeAccountIdentity.mayHold(file: flat, native: native),
            refreshToken(from: native) != nil { return true }
         return refreshToken(from: flat) != nil
     }
@@ -876,61 +817,14 @@ enum TokenRefreshService {
         to url: URL,
         codexHome: URL
     ) -> Bool {
-        var root = NativeUsageFetcher.readAuthPayload(at: url) ?? [:]
-        var tokens = (root["tokens"] as? [String: Any]) ?? [:]
-        if let access = stringValue(updated, keys: ["access_token"]) {
-            tokens["access_token"] = access
-            root["access_token"] = access
-        }
-        if let refresh = stringValue(updated, keys: ["refresh_token"]) {
-            tokens["refresh_token"] = refresh
-            root["refresh_token"] = refresh
-        }
-        if let idToken = stringValue(updated, keys: ["id_token"]) {
-            tokens["id_token"] = idToken
-            root["id_token"] = idToken
-        }
-        if let accountID = stringValue(updated, keys: ["account_id"]) {
-            tokens["account_id"] = accountID
-            root["account_id"] = accountID
-        }
-        root["tokens"] = tokens
-        root["last_refresh"] = isoString(Date())
+        guard let existing = try? PrivateFile.readJSON(at: url) else { return false }
+        let root = CodexWorkspaceCredentials.authFile(existing: existing, tokens: updated)
         guard writeAuthFile(root, to: url) else { return false }
         _ = CodexWorkspaceCredentials.writeKeychain(authFileJSON: root, codexHome: codexHome)
         return true
     }
 
     // MARK: - Provider refresh
-
-    private static func refreshPayload(_ payload: [String: Any], type: String, forceOAuth: Bool = false) async -> [String: Any]? {
-        guard AccountCredentialIdentity.isConsistent(payload) else { return nil }
-        switch type {
-        case "codex":
-            return await refreshOpenAI(payload)
-        case "claude":
-            return await refreshAnthropic(payload, forceOAuth: forceOAuth)
-        case "antigravity", "gemini":
-            return await refreshGoogle(payload)
-        case "xai", "grok":
-            return await refreshXAI(payload)
-        case "kiro":
-            return await refreshKiro(payload)
-        case "kimi":
-            return await refreshKimi(payload)
-        case "cursor":
-            return await refreshCursor(payload)
-        default:
-            return nil
-        }
-    }
-
-    enum OAuthGrantResult {
-        case success([String: Any])
-        /// OpenAI saw a previously rotated RT. The family may already be revoked — do not try older copies.
-        case reuseRevoked
-        case failed
-    }
 
     static func openAIRefreshFields(refreshToken: String) -> [String: String] {
         [
@@ -941,23 +835,9 @@ enum TokenRefreshService {
         ]
     }
 
-    /// Single-flight OpenAI refresh so switch + keep-alive cannot rotate the same RT twice.
+    /// The switch path's exchange. The caller holds the account's renewal lock and saves the answer.
     static func refreshOpenAIGrant(refreshToken: String) async -> OAuthGrantResult {
-        let trimmed = refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .failed }
-        return await OAuthRefreshFlight.shared.run(token: "codex:" + trimmed) {
-            await postOpenAIRefresh(refreshToken: trimmed)
-        }
-    }
-
-    private static func refreshOpenAI(_ payload: [String: Any]) async -> [String: Any]? {
-        guard let refresh = refreshToken(from: payload) else { return nil }
-        switch await refreshOpenAIGrant(refreshToken: refresh) {
-        case .success(let json):
-            return applyOAuthTokenResponse(json, to: payload, preferRefreshFromResponse: true)
-        case .reuseRevoked, .failed:
-            return nil
-        }
+        await grant(kind: "codex", payload: ["type": "codex", "refresh_token": refreshToken])
     }
 
     /// Claude Code and VibeRouter cannot both POST the same rotating refresh token.
@@ -972,14 +852,14 @@ enum TokenRefreshService {
         // names its account, and that account's family stays Claude Code's.
         guard let native else {
             guard let owner = claudeCodeOwner() else { return true }
-            return !AccountCredentialIdentity.sameAccount(payload, owner)
+            return !AccountCredentialIdentity.mayBeSameAccount(payload, owner)
         }
         let local = flattenedAuth(native)
         let file = flattenedAuth(payload)
         guard stringValue(local, keys: ["access_token", "refresh_token"]) != nil else {
             return true
         }
-        return !AccountCredentialIdentity.sameAccount(file, local)
+        return !ClaudeAccountIdentity.mayHold(file: file, native: local)
     }
 
     /// Where a native client's refresh token is kept while that client owns the
@@ -1013,113 +893,6 @@ enum TokenRefreshService {
         return true
     }
 
-    private static func refreshAnthropic(_ payload: [String: Any], forceOAuth: Bool = false) async -> [String: Any]? {
-        if let owned = InstanceSessions.claudeOwner(of: payload) {
-            guard let session = owned.session else {
-                NSLog("[TokenRefresh] Skipping Anthropic refresh; a Claude Code instance is signed into this account")
-                return nil
-            }
-            var adopted = copyTokenFields(from: session, onto: payload)
-            parkRefreshToken(refreshToken(from: session), in: &adopted)
-            NSLog("[TokenRefresh] Skipping Anthropic refresh; a Claude Code instance owns this token family")
-            return adopted
-        }
-        let local = NativeUsageFetcher.readClaudeAppPayload()
-        // Native Claude Code owns this token family. Overlay the live access token
-        // and never POST the refresh token — even on force, even if the file looks newer.
-        if !shouldNetworkRefreshClaude(payload: payload, native: local) {
-            guard let local else {
-                NSLog("[TokenRefresh] Skipping Anthropic refresh; Claude Code is signed into this account")
-                return nil
-            }
-            var adopted = copyTokenFields(from: local, onto: payload)
-            parkRefreshToken(refreshToken(from: local), in: &adopted)
-            NSLog("[TokenRefresh] Skipping Anthropic refresh; Claude Code owns this token family")
-            return adopted
-        }
-        if !forceOAuth,
-           let local,
-           NativeUsageFetcher.shouldAdoptClaudeCLITokens(local: local, file: payload)
-        {
-            var adopted = copyTokenFields(from: local, onto: payload)
-            parkRefreshToken(refreshToken(from: local), in: &adopted)
-            return adopted
-        }
-
-        guard let refresh = refreshToken(from: payload) else { return nil }
-        // Usage polling, the keep-alive timer and manual refresh may overlap.
-        // Only one of them may rotate a given Claude refresh token.
-        switch await OAuthRefreshFlight.shared.run(token: "claude:" + refresh, work: {
-            await postAnthropicRefresh(refreshToken: refresh)
-        }) {
-        case .success(let json):
-            return applyOAuthTokenResponse(json, to: payload, preferRefreshFromResponse: true)
-        case .reuseRevoked, .failed:
-            return nil
-        }
-    }
-
-    private static func postAnthropicRefresh(refreshToken refresh: String) async -> OAuthGrantResult {
-        // Match the bundled proxy's token endpoint and preserve the grant's scopes.
-        let endpoint = "https://api.anthropic.com/v1/oauth/token"
-        let body: [String: Any] = [
-            "grant_type": "refresh_token",
-            "refresh_token": refresh,
-            "client_id": anthropicClientID,
-        ]
-        guard let postURL = URL(string: endpoint),
-              let bodyData = try? JSONSerialization.data(withJSONObject: body)
-        else { return .failed }
-
-        var request = URLRequest(url: postURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = bodyData
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("claude-code/2.1.271", forHTTPHeaderField: "User-Agent")
-
-        do {
-            let (responseData, response) = try await AppHTTP.session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return .failed }
-            guard (200...299).contains(http.statusCode) else {
-                NSLog("[TokenRefresh] Anthropic OAuth renewal failed (HTTP %d)", http.statusCode)
-                let now = Date()
-                let json = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
-                if json?["error"] as? String == "invalid_grant" {
-                    await OAuthRefreshFlight.shared.block(token: "claude:" + refresh, until: .distantFuture)
-                    NSLog("[TokenRefresh] Claude refresh grant is no longer valid; reconnect this account")
-                } else {
-                    let delay = max(5 * 60, ClaudeUsagePoller.retryDelay(
-                        http.value(forHTTPHeaderField: "Retry-After"), now: now))
-                    await OAuthRefreshFlight.shared.block(token: "claude:" + refresh, until: now.addingTimeInterval(delay))
-                }
-                return .failed
-            }
-            guard let json = try JSONSerialization.jsonObject(with: responseData) as? [String: Any]
-            else { return .failed }
-            return .success(json)
-        } catch {
-            return .failed
-        }
-    }
-
-    private static func refreshGoogle(_ payload: [String: Any]) async -> [String: Any]? {
-        guard let refresh = refreshToken(from: payload) else { return nil }
-        let body = formBody([
-            "client_id": googleClientID,
-            "client_secret": googleClientSecret,
-            "grant_type": "refresh_token",
-            "refresh_token": refresh,
-        ])
-        guard let json = await postForm(
-            url: "https://oauth2.googleapis.com/token",
-            body: body
-        ) else { return nil }
-        // Google does not always return a new refresh_token.
-        return applyOAuthTokenResponse(json, to: payload, preferRefreshFromResponse: false)
-    }
-
     /// Public Grok CLI OIDC client (same id Grok Build stores under `oidc_client_id`).
     static let xAIGrokClientID = "b1a00492-073a-47ea-816f-4c329264a828"
     /// OIDC discovery (`/.well-known/openid-configuration`) lists `/oauth2/token`.
@@ -1140,239 +913,7 @@ enum TokenRefreshService {
         return xAIGrokClientID
     }
 
-    private static func refreshXAI(_ payload: [String: Any]) async -> [String: Any]? {
-        guard let refresh = refreshToken(from: payload) else { return nil }
-        let clientID = xAIClientID(from: payload)
-        let body = formBody([
-            "grant_type": "refresh_token",
-            "refresh_token": refresh,
-            "client_id": clientID,
-        ])
-        for endpoint in xAITokenEndpoints {
-            if let json = await postForm(url: endpoint, body: body) {
-                guard var updated = applyOAuthTokenResponse(
-                    json,
-                    to: payload,
-                    preferRefreshFromResponse: true
-                ) else { continue }
-                updated["oidc_client_id"] = clientID
-                updated["client_id"] = clientID
-                return updated
-            }
-        }
-        return nil
-    }
-
-    private static func syncGrokCLICredentials(oldRefresh: String, updated: [String: Any]) {
-        guard let access = stringValue(updated, keys: ["access_token", "key"]) else { return }
-        if NativeUsageFetcher.updateGrokAppPayload(
-            oldRefresh: oldRefresh,
-            accessToken: access,
-            refreshToken: stringValue(updated, keys: ["refresh_token"]),
-            expiresAt: stringValue(updated, keys: ["expired", "expires_at", "expiresAt"])
-        ) {
-            NSLog("[TokenRefresh] Synced rotated refresh token to ~/.grok/auth.json")
-        }
-    }
-
-    private static func refreshKiro(_ payload: [String: Any]) async -> [String: Any]? {
-        if KiroAWSAuth.isAWSSession(payload) {
-            return await KiroAWSAuth.refresh(payload)
-        }
-        guard let refresh = stringValue(payload, keys: ["refreshToken", "refresh_token"]) else {
-            return nil
-        }
-        let region = stringValue(payload, keys: ["region"]) ?? "us-east-1"
-        let endpoints = [
-            "https://prod.\(region).auth.desktop.kiro.dev/refreshToken",
-            "https://prod.us-east-1.auth.desktop.kiro.dev/refreshToken",
-        ]
-        let jsonBody: [String: Any] = ["refreshToken": refresh]
-        for endpoint in endpoints {
-            if let json = await postJSON(url: endpoint, body: jsonBody) {
-                var updated = payload
-                if let access = stringValue(json, keys: ["accessToken", "access_token"]) {
-                    updated["access_token"] = access
-                    updated["accessToken"] = access
-                }
-                if let newRefresh = stringValue(json, keys: ["refreshToken", "refresh_token"]) {
-                    updated["refresh_token"] = newRefresh
-                    updated["refreshToken"] = newRefresh
-                }
-                if let arn = stringValue(json, keys: ["profileArn", "profile_arn"]) { updated["profile_arn"] = arn }
-                if let idToken = stringValue(json, keys: ["idToken", "id_token"]) { updated["id_token"] = idToken }
-                if let expiresAt = stringValue(json, keys: ["expiresAt", "expires_at"]) {
-                    updated["expires_at"] = expiresAt
-                    updated["expired"] = expiresAt
-                } else if let expiresIn = json["expiresIn"] as? Int ?? json["expires_in"] as? Int {
-                    let exp = Date().addingTimeInterval(TimeInterval(expiresIn))
-                    updated["expired"] = isoString(exp)
-                    updated["expires_at"] = isoString(exp)
-                    updated["expires_in"] = expiresIn
-                }
-                updated["last_refresh"] = isoString(Date())
-                return updated
-            }
-        }
-        return nil
-    }
-
-    private static func refreshKimi(_ payload: [String: Any]) async -> [String: Any]? {
-        guard let refresh = refreshToken(from: payload) else { return nil }
-        let body = formBody([
-            "client_id": kimiClientID,
-            "grant_type": "refresh_token",
-            "refresh_token": refresh,
-        ])
-        guard let json = await postForm(
-            url: "https://auth.kimi.com/api/oauth/token",
-            body: body
-        ) else { return nil }
-        return applyOAuthTokenResponse(json, to: payload, preferRefreshFromResponse: true)
-    }
-
-    private static func refreshCursor(_ payload: [String: Any]) async -> [String: Any]? {
-        guard let refresh = refreshToken(from: payload) else { return nil }
-        let jsonBody: [String: Any] = [
-            "grant_type": "refresh_token",
-            "client_id": cursorClientID,
-            "refresh_token": refresh,
-        ]
-        guard let json = await postJSON(url: "https://api2.cursor.sh/oauth/token", body: jsonBody),
-              json["shouldLogout"] as? Bool != true
-        else { return nil }
-        guard let updated = applyOAuthTokenResponse(json, to: payload, preferRefreshFromResponse: true) else {
-            return nil
-        }
-        var out = updated
-        if let access = stringValue(out, keys: ["access_token"]) {
-            out["accessToken"] = access
-        }
-        if let newRefresh = stringValue(out, keys: ["refresh_token"]) {
-            out["refreshToken"] = newRefresh
-        }
-        return out
-    }
-
-    private static func applyOAuthTokenResponse(
-        _ json: [String: Any],
-        to payload: [String: Any],
-        preferRefreshFromResponse: Bool
-    ) -> [String: Any]? {
-        guard let access = stringValue(json, keys: ["access_token", "accessToken"]) else { return nil }
-        var updated = payload
-        updated["access_token"] = access
-        if let idToken = stringValue(json, keys: ["id_token", "idToken"]) {
-            updated["id_token"] = idToken
-        }
-        if preferRefreshFromResponse, let newRefresh = stringValue(json, keys: ["refresh_token", "refreshToken"]) {
-            updated["refresh_token"] = newRefresh
-        }
-        let expiresIn = (json["expires_in"] as? Int)
-            ?? (json["expires_in"] as? Double).map { Int($0) }
-            ?? 3600
-        updated["expires_in"] = expiresIn
-        let expDate = Date().addingTimeInterval(TimeInterval(expiresIn))
-        updated["expired"] = isoString(expDate)
-        updated["last_refresh"] = isoString(Date())
-        return updated
-    }
-
-    // MARK: - HTTP helpers
-
-    private static func formBody(_ fields: [String: String]) -> Data {
-        var components = URLComponents()
-        components.queryItems = fields.map { URLQueryItem(name: $0.key, value: $0.value) }
-        // URLComponents adds a leading "?" — strip it for form bodies.
-        let encoded = components.percentEncodedQuery ?? ""
-        return Data(encoded.utf8)
-    }
-
-    private static func postOpenAIRefresh(refreshToken: String) async -> OAuthGrantResult {
-        guard let endpoint = URL(string: "https://auth.openai.com/oauth/token") else { return .failed }
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = formBody(openAIRefreshFields(refreshToken: refreshToken))
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        do {
-            let (data, response) = try await AppHTTP.session.data(for: request)
-            let bodyText = String(data: data, encoding: .utf8) ?? ""
-            if bodyText.lowercased().contains("refresh_token_reused") {
-                NSLog("[TokenRefresh] OpenAI refresh_token_reused — stopping sibling attempts")
-                return .reuseRevoked
-            }
-            guard let http = response as? HTTPURLResponse else { return .failed }
-            guard (200...299).contains(http.statusCode),
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  json["error"] == nil,
-                  stringValue(json, keys: ["access_token"]) != nil
-            else {
-                NSLog("[TokenRefresh] OpenAI refresh failed status %d", (response as? HTTPURLResponse)?.statusCode ?? -1)
-                return .failed
-            }
-            return .success(json)
-        } catch {
-            NSLog("[TokenRefresh] OpenAI refresh request error: %@", error.localizedDescription)
-            return .failed
-        }
-    }
-
-    private static func postForm(url: String, body: Data) async -> [String: Any]? {
-        guard let endpoint = URL(string: url) else { return nil }
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = body
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        do {
-            let (data, response) = try await AppHTTP.session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  json["error"] == nil
-            else { return nil }
-            return json
-        } catch {
-            return nil
-        }
-    }
-
-    private static func postJSON(url: String, body: [String: Any]) async -> [String: Any]? {
-        guard let endpoint = URL(string: url),
-              let data = try? JSONSerialization.data(withJSONObject: body)
-        else { return nil }
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = data
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        do {
-            let (responseData, response) = try await AppHTTP.session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let json = try JSONSerialization.jsonObject(with: responseData) as? [String: Any]
-            else { return nil }
-            return json
-        } catch {
-            return nil
-        }
-    }
-
-    private static func writeAuthFile(_ payload: [String: Any], to file: URL) -> Bool {
-        guard AccountCredentialIdentity.isConsistent(payload) else { return false }
-        if let original = NativeUsageFetcher.readAuthPayload(at: file), AccountCredentialIdentity.hasConflict(original, payload) { return false }
-        do {
-            let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: file, options: [.atomic])
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            return true
-        } catch {
-            NSLog("[TokenRefresh] Failed to write %@: %@", file.lastPathComponent, error.localizedDescription)
-            return false
-        }
-    }
+    private static func writeAuthFile(_ payload: [String: Any], to file: URL) -> Bool { AccountFile.write(payload, to: file) }
 
     private static func stringValue(_ json: [String: Any], keys: [String]) -> String? {
         for key in keys {
@@ -1461,7 +1002,7 @@ enum TokenRefreshService {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    private static func isoString(_ date: Date) -> String {
+    static func isoString(_ date: Date) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.string(from: date)

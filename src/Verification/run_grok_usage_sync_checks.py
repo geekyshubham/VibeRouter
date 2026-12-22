@@ -17,6 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "src/Sources/NativeUsageFetcher.swift"
 REFRESH = ROOT / "src/Sources/TokenRefreshService.swift"
+GRANTS = REFRESH.with_name("OAuthGrants.swift")
+SYNC = REFRESH.with_name("ToolLoginSync.swift")
 
 # Live GetGrokCreditsConfig body captured 2026-08-29 (73% weekly pool).
 BILLING_HEX = (
@@ -211,9 +213,9 @@ def candidates(account: dict, local: dict | None, now: datetime) -> list[tuple[s
 def main() -> None:
     check("NativeUsageFetcher overlays live ~/.grok onto cli-proxy", source_contains(NATIVE, "overlayGrokCLICredentialsIfFresher"))
     check("billing prefers grok-cli token source", source_contains(NATIVE, 'source: "grok-cli"'))
-    check("rotated tokens write back to ~/.grok/auth.json", source_contains(REFRESH, "updateGrokAppPayload"))
+    check("rotated tokens write back to ~/.grok/auth.json", source_contains(SYNC, "updateGrokAppPayload"))
     check("xAI refresh uses OIDC /oauth2/token", source_contains(REFRESH, "https://auth.x.ai/oauth2/token"))
-    check("xAI refresh sends client_id", source_contains(REFRESH, '"client_id": clientID'))
+    check("xAI refresh sends client_id", source_contains(GRANTS, '"client_id": xAIClientID(from: payload)'))
     check("legacy /oauth/token is not the only endpoint", source_contains(REFRESH, "https://auth.x.ai/oauth/token"))
     check(
         "api.x.ai/oauth/token is not a refresh target",
