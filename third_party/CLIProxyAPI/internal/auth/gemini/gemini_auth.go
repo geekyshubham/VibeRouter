@@ -210,18 +210,28 @@ func (g *GeminiAuth) getTokenFromWeb(ctx context.Context, config *oauth2.Config,
 	}
 	callbackURL := fmt.Sprintf("http://localhost:%d/oauth2callback", callbackPort)
 
+	state, err := misc.GenerateRandomState()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate state: %w", err)
+	}
+
 	// Use a channel to pass the authorization code from the HTTP handler to the main function.
 	codeChan := make(chan string, 1)
 	errChan := make(chan error, 1)
 
 	// Create a new HTTP server with its own multiplexer.
 	mux := http.NewServeMux()
-	server := &http.Server{Addr: fmt.Sprintf(":%d", callbackPort), Handler: mux}
+	server := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", callbackPort), Handler: mux}
 	config.RedirectURL = callbackURL
 
 	mux.HandleFunc("/oauth2callback", func(w http.ResponseWriter, r *http.Request) {
+		// Another page or program may open this address; keep waiting for the real callback.
+		if r.URL.Query().Get("state") != state {
+			http.Error(w, "This sign-in link is out of date. Start the sign-in again.", http.StatusBadRequest)
+			return
+		}
 		if err := r.URL.Query().Get("error"); err != "" {
-			_, _ = fmt.Fprintf(w, "Authentication failed: %s", err)
+			_, _ = fmt.Fprint(w, "The sign-in was not completed. Start it again.")
 			select {
 			case errChan <- fmt.Errorf("authentication failed via callback: %s", err):
 			default:
@@ -256,7 +266,7 @@ func (g *GeminiAuth) getTokenFromWeb(ctx context.Context, config *oauth2.Config,
 	}()
 
 	// Open the authorization URL in the user's browser.
-	authURL := config.AuthCodeURL("state-token", oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
+	authURL := config.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
 
 	noBrowser := false
 	if opts != nil {
@@ -343,6 +353,9 @@ waitForCallback:
 			}
 			if parsed.Error != "" {
 				return nil, fmt.Errorf("authentication failed via callback: %s", parsed.Error)
+			}
+			if parsed.State != "" && parsed.State != state {
+				return nil, fmt.Errorf("the pasted link belongs to another sign-in")
 			}
 			if parsed.Code == "" {
 				return nil, fmt.Errorf("code not found in callback")

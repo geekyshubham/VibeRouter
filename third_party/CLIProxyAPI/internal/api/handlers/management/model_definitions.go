@@ -16,13 +16,13 @@ func (h *Handler) GetStaticModelDefinitions(c *gin.Context) {
 		channel = strings.TrimSpace(c.Query("channel"))
 	}
 	if channel == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "channel is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose a provider first."})
 		return
 	}
 
 	models := registry.GetStaticModelDefinitionsByChannel(channel)
 	if models == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown channel", "channel": channel})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "VibeRouter does not know that provider."})
 		return
 	}
 

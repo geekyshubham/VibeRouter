@@ -339,12 +339,7 @@ func (m configTabModel) parseConfig(cfg map[string]any) []configField {
 	fields = append(fields, configField{"Logging to File", "logging-to-file", "bool", fmt.Sprintf("%v", getBool(cfg, "logging-to-file")), nil})
 	fields = append(fields, configField{"Logs Max Total Size (MB)", "logs-max-total-size-mb", "int", fmt.Sprintf("%.0f", getFloat(cfg, "logs-max-total-size-mb")), nil})
 	fields = append(fields, configField{"Error Logs Max Files", "error-logs-max-files", "int", fmt.Sprintf("%.0f", getFloat(cfg, "error-logs-max-files")), nil})
-	fields = append(fields, configField{"Usage Stats Enabled", "usage-statistics-enabled", "bool", fmt.Sprintf("%v", getBool(cfg, "usage-statistics-enabled")), nil})
 	fields = append(fields, configField{"Request Log", "request-log", "bool", fmt.Sprintf("%v", getBool(cfg, "request-log")), nil})
-
-	// Quota exceeded
-	fields = append(fields, configField{"Switch Project on Quota", "quota-exceeded/switch-project", "bool", fmt.Sprintf("%v", getBoolNested(cfg, "quota-exceeded", "switch-project")), nil})
-	fields = append(fields, configField{"Switch Preview Model", "quota-exceeded/switch-preview-model", "bool", fmt.Sprintf("%v", getBoolNested(cfg, "quota-exceeded", "switch-preview-model")), nil})
 
 	// Routing
 	if routing, ok := cfg["routing"].(map[string]any); ok {
@@ -372,37 +367,19 @@ func fieldSection(apiPath string) string {
 	if strings.HasPrefix(apiPath, "ampcode/") {
 		return T("section_ampcode")
 	}
-	if strings.HasPrefix(apiPath, "quota-exceeded/") {
-		return T("section_quota")
-	}
 	if strings.HasPrefix(apiPath, "routing/") {
 		return T("section_routing")
 	}
 	switch apiPath {
 	case "port", "host", "debug", "proxy-url", "request-retry", "max-retry-interval", "force-model-prefix":
 		return T("section_server")
-	case "logging-to-file", "logs-max-total-size-mb", "error-logs-max-files", "usage-statistics-enabled", "request-log":
+	case "logging-to-file", "logs-max-total-size-mb", "error-logs-max-files", "request-log":
 		return T("section_logging")
 	case "ws-auth":
 		return T("section_websocket")
 	default:
 		return T("section_other")
 	}
-}
-
-func getBoolNested(m map[string]any, keys ...string) bool {
-	current := m
-	for i, key := range keys {
-		if i == len(keys)-1 {
-			return getBool(current, key)
-		}
-		if nested, ok := current[key].(map[string]any); ok {
-			current = nested
-		} else {
-			return false
-		}
-	}
-	return false
 }
 
 func maskIfNotEmpty(s string) string {

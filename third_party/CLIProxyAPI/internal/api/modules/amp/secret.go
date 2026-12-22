@@ -19,6 +19,18 @@ type SecretSource interface {
 	Get(ctx context.Context) (string, error)
 }
 
+type ampUpstreamContextKey struct{}
+
+// withAmpUpstream marks a request that goes to ampcode.com.
+func withAmpUpstream(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ampUpstreamContextKey{}, true)
+}
+
+func isAmpUpstream(ctx context.Context) bool {
+	marked, _ := ctx.Value(ampUpstreamContextKey{}).(bool)
+	return marked
+}
+
 // cachedSecret holds a secret value with expiration
 type cachedSecret struct {
 	value     string
@@ -76,6 +88,11 @@ func (s *MultiSourceSecret) Get(ctx context.Context) (string, error) {
 	// Precedence 1: Explicit config key (highest priority, no caching needed)
 	if s.explicitKey != "" {
 		return s.explicitKey, nil
+	}
+
+	// The other two belong to Amp itself. Never send them to a different address.
+	if !isAmpUpstream(ctx) {
+		return "", nil
 	}
 
 	// Precedence 2: Environment variable

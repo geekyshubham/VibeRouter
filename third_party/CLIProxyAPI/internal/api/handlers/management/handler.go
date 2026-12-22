@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -38,7 +39,10 @@ type Handler struct {
 	configFilePath      string
 	mu                  sync.Mutex
 	attemptsMu          sync.Mutex
-	failedAttempts      map[string]*attemptInfo // keyed by client IP
+	failedAttempts      map[string]*attemptInfo // keyed by client IP, see also ticketFailures
+	loginTickets        expiringSecrets
+	consoleSessions     expiringSecrets
+	ticketKey           string // configured key that last created a ticket, see endStaleSessionsLocked
 	authManager         *coreauth.Manager
 	tokenStore          coreauth.Store
 	localPassword       string
@@ -108,7 +112,22 @@ func (h *Handler) SetConfig(cfg *config.Config) {
 	}
 	h.mu.Lock()
 	h.cfg = cfg
+	h.endStaleSessionsLocked()
 	h.mu.Unlock()
+}
+
+// endStaleSessionsLocked signs every console out once the key that let it in no longer works.
+// The stored hash alone cannot tell: the same key gets a new hash each time it is saved.
+func (h *Handler) endStaleSessionsLocked() {
+	if h.ticketKey == "" || h.cfg == nil {
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(h.cfg.RemoteManagement.SecretKey), []byte(h.ticketKey)) == nil {
+		return
+	}
+	h.ticketKey = ""
+	h.loginTickets.clear()
+	h.consoleSessions.clear()
 }
 
 // SetAuthManager updates the auth manager reference used by management endpoints.
@@ -143,7 +162,7 @@ func (h *Handler) SetPostAuthHook(hook coreauth.PostAuthHook) {
 }
 
 // Middleware enforces access control for management endpoints.
-// All requests (local and remote) require a valid management key.
+// All requests (local and remote) require a valid management key or console session.
 // Additionally, remote access requires allow-remote-management=true.
 func (h *Handler) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -160,21 +179,18 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		clientIP := requestRemoteIP(c)
 		localClient := requestIsLoopback(c)
 
-		// Accept either Authorization: Bearer <key> or X-Management-Key
-		var provided string
-		if ah := c.GetHeader("Authorization"); ah != "" {
-			parts := strings.SplitN(ah, " ", 2)
-			if len(parts) == 2 && strings.ToLower(parts[0]) == "bearer" {
-				provided = parts[1]
-			} else {
-				provided = ah
-			}
+		provided := providedKey(c)
+		var (
+			allowed    bool
+			statusCode int
+			errMsg     string
+		)
+		if strings.HasPrefix(provided, consoleSessionPrefix) {
+			allowed, statusCode, errMsg = h.authenticateSession(clientIP, localClient, provided)
+			c.Set(consoleSessionContextKey, allowed)
+		} else {
+			allowed, statusCode, errMsg = h.AuthenticateManagementKey(clientIP, localClient, provided)
 		}
-		if provided == "" {
-			provided = c.GetHeader("X-Management-Key")
-		}
-
-		allowed, statusCode, errMsg := h.AuthenticateManagementKey(clientIP, localClient, provided)
 		if !allowed {
 			c.AbortWithStatusJSON(statusCode, gin.H{"error": errMsg})
 			return
@@ -183,121 +199,112 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 	}
 }
 
+// providedKey accepts either Authorization: Bearer <key> or X-Management-Key.
+func providedKey(c *gin.Context) string {
+	if ah := c.GetHeader("Authorization"); ah != "" {
+		if scheme, key, ok := strings.Cut(ah, " "); ok && strings.EqualFold(scheme, "bearer") {
+			return key
+		}
+		return ah
+	}
+	return c.GetHeader("X-Management-Key")
+}
+
+const (
+	maxFailedAttempts = 5
+	lockDuration      = 30 * time.Minute
+
+	remoteDisabledMessage = "The console is only available on this computer."
+	lockedMessagePrefix   = "Too many failed sign-ins."
+)
+
+func lockedMessage(remaining time.Duration) string {
+	minutes := int((remaining + time.Minute - 1) / time.Minute)
+	if minutes <= 1 {
+		return lockedMessagePrefix + " Try again in a minute."
+	}
+	return fmt.Sprintf("%s Try again in %d minutes.", lockedMessagePrefix, minutes)
+}
+
+// IsLockedMessage reports whether an AuthenticateManagementKey message means the caller is locked out.
+func IsLockedMessage(message string) bool { return strings.HasPrefix(message, lockedMessagePrefix) }
+
+// lockedFor returns how long the bucket stays locked, or zero.
+func (h *Handler) lockedFor(bucket string) time.Duration {
+	h.attemptsMu.Lock()
+	defer h.attemptsMu.Unlock()
+	ai := h.failedAttempts[bucket]
+	if ai == nil || ai.blockedUntil.IsZero() {
+		return 0
+	}
+	if remaining := time.Until(ai.blockedUntil); remaining > 0 {
+		return remaining
+	}
+	ai.blockedUntil = time.Time{}
+	ai.count = 0
+	return 0
+}
+
+func (h *Handler) recordFailure(bucket string) {
+	h.attemptsMu.Lock()
+	defer h.attemptsMu.Unlock()
+	ai := h.failedAttempts[bucket]
+	if ai == nil {
+		ai = &attemptInfo{}
+		h.failedAttempts[bucket] = ai
+	}
+	ai.count++
+	ai.lastActivity = time.Now()
+	if ai.count >= maxFailedAttempts {
+		ai.blockedUntil = time.Now().Add(lockDuration)
+		ai.count = 0
+	}
+}
+
+func (h *Handler) clearFailures(bucket string) {
+	h.attemptsMu.Lock()
+	defer h.attemptsMu.Unlock()
+	delete(h.failedAttempts, bucket)
+}
+
+func (h *Handler) remoteAllowed() bool {
+	return h.allowRemoteOverride || (h.cfg != nil && h.cfg.RemoteManagement.AllowRemote)
+}
+
 // AuthenticateManagementKey verifies the provided management key for the given client.
 // It mirrors the behaviour of Middleware() so non-HTTP callers can reuse the same logic.
 func (h *Handler) AuthenticateManagementKey(clientIP string, localClient bool, provided string) (bool, int, string) {
-	const maxFailures = 5
-	const banDuration = 30 * time.Minute
-
 	if h == nil {
-		return false, http.StatusForbidden, "remote management disabled"
+		return false, http.StatusForbidden, remoteDisabledMessage
+	}
+	if remaining := h.lockedFor(clientIP); remaining > 0 {
+		return false, http.StatusForbidden, lockedMessage(remaining)
+	}
+	if !localClient && !h.remoteAllowed() {
+		return false, http.StatusForbidden, remoteDisabledMessage
 	}
 
-	cfg := h.cfg
-	var (
-		allowRemote bool
-		secretHash  string
-		disableAuth bool
-	)
-	if cfg != nil {
-		allowRemote = cfg.RemoteManagement.AllowRemote
-		secretHash = cfg.RemoteManagement.SecretKey
-		disableAuth = cfg.RemoteManagement.DisableAuth
+	secretHash := ""
+	if h.cfg != nil {
+		secretHash = h.cfg.RemoteManagement.SecretKey
 	}
-	if h.allowRemoteOverride {
-		allowRemote = true
-	}
-	envSecret := h.envSecret
-
-	// Auth disabled: local callers skip the key entirely, remote callers are refused
-	// regardless of AllowRemote. This is the guard that makes the toggle safe — an
-	// unauthenticated management API reachable off-box would hand out plaintext API
-	// keys and linked accounts to anyone who can reach the port.
-	//
-	// Checked BEFORE the failed-attempt ban below on purpose: a user who mistyped the
-	// key five times and then switched auth off would otherwise stay locked out of
-	// their own localhost console for the full ban window.
-	if disableAuth {
-		if !localClient {
-			return false, http.StatusForbidden, "management authentication is disabled, so remote access is refused"
-		}
-		return true, 0, ""
+	if secretHash == "" && h.envSecret == "" && h.localPassword == "" {
+		return false, http.StatusForbidden, "No management key is set. Open the console from VibeRouter."
 	}
 
-	now := time.Now()
-	h.attemptsMu.Lock()
-	ai := h.failedAttempts[clientIP]
-	if ai != nil && !ai.blockedUntil.IsZero() {
-		if now.Before(ai.blockedUntil) {
-			remaining := ai.blockedUntil.Sub(now).Round(time.Second)
-			h.attemptsMu.Unlock()
-			return false, http.StatusForbidden, fmt.Sprintf("IP banned due to too many failed attempts. Try again in %s", remaining)
-		}
-		// Ban expired, reset state
-		ai.blockedUntil = time.Time{}
-		ai.count = 0
-	}
-	h.attemptsMu.Unlock()
-
-	if !localClient && !allowRemote {
-		return false, http.StatusForbidden, "remote management disabled"
-	}
-
-	fail := func() {
-		h.attemptsMu.Lock()
-		aip := h.failedAttempts[clientIP]
-		if aip == nil {
-			aip = &attemptInfo{}
-			h.failedAttempts[clientIP] = aip
-		}
-		aip.count++
-		aip.lastActivity = time.Now()
-		if aip.count >= maxFailures {
-			aip.blockedUntil = time.Now().Add(banDuration)
-			aip.count = 0
-		}
-		h.attemptsMu.Unlock()
-	}
-
-	reset := func() {
-		h.attemptsMu.Lock()
-		if ai := h.failedAttempts[clientIP]; ai != nil {
-			ai.count = 0
-			ai.blockedUntil = time.Time{}
-		}
-		h.attemptsMu.Unlock()
-	}
-
-	if secretHash == "" && envSecret == "" {
-		return false, http.StatusForbidden, "remote management key not set"
-	}
-
+	// Sending no key is not a guess. Counting it would let an old browser tab lock the key.
 	if provided == "" {
-		fail()
-		return false, http.StatusUnauthorized, "missing management key"
+		return false, http.StatusUnauthorized, "Enter the management key."
 	}
 
-	if localClient {
-		if lp := h.localPassword; lp != "" {
-			if subtle.ConstantTimeCompare([]byte(provided), []byte(lp)) == 1 {
-				reset()
-				return true, 0, ""
-			}
-		}
+	valid := (localClient && h.localPassword != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(h.localPassword)) == 1) ||
+		(h.envSecret != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(h.envSecret)) == 1) ||
+		(secretHash != "" && bcrypt.CompareHashAndPassword([]byte(secretHash), []byte(provided)) == nil)
+	if !valid {
+		h.recordFailure(clientIP)
+		return false, http.StatusUnauthorized, "That management key is not correct."
 	}
-
-	if envSecret != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(envSecret)) == 1 {
-		reset()
-		return true, 0, ""
-	}
-
-	if secretHash == "" || bcrypt.CompareHashAndPassword([]byte(secretHash), []byte(provided)) != nil {
-		fail()
-		return false, http.StatusUnauthorized, "invalid management key"
-	}
-
-	reset()
-
+	h.clearFailures(clientIP)
 	return true, 0, ""
 }
 
@@ -313,7 +320,8 @@ func (h *Handler) persist(c *gin.Context) bool {
 func (h *Handler) persistLocked(c *gin.Context) bool {
 	// Preserve comments when writing
 	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})
+		log.WithError(err).Error("failed to save config")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": saveFailedMessage})
 		return false
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -326,7 +334,7 @@ func (h *Handler) updateBoolField(c *gin.Context, set func(bool)) {
 		Value *bool `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	set(*body.Value)
@@ -338,7 +346,7 @@ func (h *Handler) updateIntField(c *gin.Context, set func(int)) {
 		Value *int `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	set(*body.Value)
@@ -350,7 +358,7 @@ func (h *Handler) updateStringField(c *gin.Context, set func(string)) {
 		Value *string `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	set(*body.Value)

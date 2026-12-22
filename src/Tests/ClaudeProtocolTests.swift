@@ -254,5 +254,6 @@ final class ClaudeProtocolTests: XCTestCase {
             disabledOAuthProviderKeys: [], zaiAPIKeys: [], customProviderAuthRecords: [], includeManagedZAIProvider: false
         )
         XCTAssertEqual(config["passthrough-headers"] as? Bool, true)
+        XCTAssertEqual(config["disable-auth-refresh"] as? Bool, true, "only the app renews logins")
     }
 }

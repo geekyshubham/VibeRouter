@@ -15,6 +15,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/privatefile"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/diff"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
@@ -296,6 +297,41 @@ func TestStartAndStopSuccess(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&reloads); got != 1 {
 		t.Fatalf("expected one reload callback, got %d", got)
+	}
+}
+
+func TestConfigIsReloadedEveryTimeItIsReplaced(t *testing.T) {
+	configPath, authDir := filepath.Join(t.TempDir(), "config.yaml"), t.TempDir()
+	write := func(port int) {
+		t.Helper()
+		if err := privatefile.Write(configPath, fmt.Appendf(nil, "port: %d\nauth-dir: %q\n", port, authDir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(1)
+	ports := make(chan int, 16)
+	w, err := NewWatcher(configPath, authDir, func(cfg *config.Config) { ports <- cfg.Port })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+	w.SetConfig(&config.Config{AuthDir: authDir})
+	if err = w.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, port := range []int{2, 3, 4} {
+		write(port)
+		for deadline := time.After(5 * time.Second); ; {
+			select {
+			case got := <-ports:
+				if got != port {
+					continue
+				}
+			case <-deadline:
+				t.Fatalf("the change to port %d was missed", port)
+			}
+			break
+		}
 	}
 }
 

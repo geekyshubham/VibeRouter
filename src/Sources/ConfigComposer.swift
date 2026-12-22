@@ -26,7 +26,9 @@ enum ConfigComposer {
     static func settingAccessKeys(in root: [String: Any], own: [String]) -> [String: Any] {
         var root = root
         var seen = Set<String>()
-        root["api-keys"] = (own + stringArray(root["api-keys"])).filter { !$0.isEmpty && seen.insert($0).inserted }
+        // The old key that every copy of VibeRouter shared may still be listed in the user's config.yaml.
+        root["api-keys"] = (own + stringArray(root["api-keys"]).filter { $0 != LocalAPIKey.legacyShared })
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
         return root
     }
 
@@ -170,6 +172,8 @@ enum ConfigComposer {
         // Claude Code needs upstream retry and quota headers, including future
         // protocol headers. The backend still filters hop-by-hop headers/cookies.
         mergedRoot["passthrough-headers"] = true
+        // The app renews logins. Two programs doing it would each spend the other's one-time token.
+        mergedRoot["disable-auth-refresh"] = true
         
         let oauthExcludedModels = buildOAuthExcludedModels(
             from: mergedRoot["oauth-excluded-models"],

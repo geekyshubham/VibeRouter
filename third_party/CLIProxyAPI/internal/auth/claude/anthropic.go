@@ -17,6 +17,9 @@ type ClaudeTokenData struct {
 	RefreshToken string `json:"refresh_token"`
 	// Email is the Anthropic account email
 	Email string `json:"email"`
+	// AccountUUID and OrganizationUUID tell apart logins that share an email
+	AccountUUID      string `json:"account_uuid,omitempty"`
+	OrganizationUUID string `json:"organization_uuid,omitempty"`
 	// Expire is the timestamp of the token expire
 	Expire string `json:"expired"`
 }

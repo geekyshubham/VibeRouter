@@ -14,9 +14,7 @@ import (
 // full config read/write. The global corsMiddleware answers every route with
 // Access-Control-Allow-Origin: *, which is fine for the inference endpoints (they
 // require a per-request API key that a browser would not possess) but not for these:
-// the management API can be authorised purely by *where the request came from* —
-// localhost, when auth is disabled — and a browser attaches that ambient authority
-// automatically to requests any site can trigger.
+// no website has any business calling them.
 //
 // Suppressing the response headers alone would not be enough. gin's ShouldBindJSON
 // ignores Content-Type, so a cross-origin
@@ -142,7 +140,7 @@ func applyManagementCORS(c *gin.Context) bool {
 	if !allowed {
 		// No CORS headers on the way out, and the request never reaches the handler —
 		// which is what stops a no-preflight cross-origin write.
-		c.AbortWithStatus(http.StatusForbidden)
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Web pages may not use the console."})
 		return false
 	}
 

@@ -23,7 +23,7 @@ func (r usageQueueRecord) MarshalJSON() ([]byte, error) {
 // GetUsageQueue pops queued usage records from the usage queue.
 func (h *Handler) GetUsageQueue(c *gin.Context) {
 	if h == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": notReadyMessage})
 		return
 	}
 
@@ -49,7 +49,7 @@ func parseUsageQueueCount(value string) (int, error) {
 	}
 	count, errCount := strconv.Atoi(value)
 	if errCount != nil || count <= 0 {
-		return 0, errors.New("count must be a positive integer")
+		return 0, errors.New("Set how many records to read, for example 10.")
 	}
 	return count, nil
 }

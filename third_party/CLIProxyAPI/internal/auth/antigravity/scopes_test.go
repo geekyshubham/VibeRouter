@@ -7,7 +7,7 @@ import (
 )
 
 func TestBuildAuthURLRequestsScopesTheACPServerRenewsWith(t *testing.T) {
-	parsed, err := url.Parse(NewAntigravityAuth(nil, nil).BuildAuthURL("state", ""))
+	parsed, err := url.Parse(NewAntigravityAuth(nil, nil).BuildAuthURL("state", "", "verifier"))
 	if err != nil {
 		t.Fatalf("parse auth URL: %v", err)
 	}

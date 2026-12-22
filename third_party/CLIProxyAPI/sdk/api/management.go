@@ -76,11 +76,6 @@ func (m *managementTokenRequester) PostOAuthCallback(c *gin.Context) {
 	m.handler.PostOAuthCallback(c)
 }
 
-// WriteConfig persists management configuration to disk.
-func WriteConfig(path string, data []byte) error {
-	return internalmanagement.WriteConfig(path, data)
-}
-
 // RegisterOAuthSession records a pending OAuth callback state.
 func RegisterOAuthSession(state, provider string) {
 	internalmanagement.RegisterOAuthSession(state, provider)

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/privatefile"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
@@ -84,6 +85,12 @@ type Config struct {
 	// DisableAuthAutoRefresh disables the core auth auto-refresh loop.
 	DisableAuthAutoRefresh bool `yaml:"disable-auth-auto-refresh" json:"disable-auth-auto-refresh"`
 
+	// DisableAuthRefresh leaves renewing Claude, Codex, xAI and Kimi sign-ins to another program,
+	// such as the Mac app. Their refresh tokens work once, so only one program may renew them.
+	// This process then reads the auth file again when a token is about to expire or is refused.
+	// Other sign-ins are still renewed here.
+	DisableAuthRefresh bool `yaml:"disable-auth-refresh" json:"disable-auth-refresh"`
+
 	// RequestRetry defines the retry times when the request failed.
 	RequestRetry int `yaml:"request-retry" json:"request-retry"`
 	// MaxRetryCredentials defines the maximum number of credentials to try for a failed request.
@@ -124,8 +131,7 @@ type Config struct {
 	// ClaudeKey defines a list of Claude API key configurations as specified in the YAML configuration file.
 	ClaudeKey []ClaudeKey `yaml:"claude-api-key" json:"claude-api-key"`
 
-	// ClaudeHeaderDefaults configures default header values for Claude API requests.
-	// These are used as fallbacks when the client does not send its own headers.
+	// ClaudeHeaderDefaults configures the Claude Code headers of keys with cloaking on.
 	ClaudeHeaderDefaults ClaudeHeaderDefaults `yaml:"claude-header-defaults" json:"claude-header-defaults"`
 
 	// OpenAICompatibility defines OpenAI API compatibility configurations for external providers.
@@ -155,7 +161,8 @@ type Config struct {
 	legacyMigrationPending bool `yaml:"-" json:"-"`
 }
 
-// ClaudeHeaderDefaults configures default header values injected into Claude API requests.
+// ClaudeHeaderDefaults configures the Claude Code header values of cloaked requests. Other
+// requests keep the client's own headers.
 // In legacy mode, UserAgent/PackageVersion/RuntimeVersion/Timeout act as fallbacks when
 // the client omits them, while OS/Arch remain runtime-derived. When stabilized device
 // profiles are enabled, OS/Arch become the pinned platform baseline, while
@@ -207,18 +214,6 @@ type RemoteManagement struct {
 	AllowRemote bool `yaml:"allow-remote"`
 	// SecretKey is the management key (plaintext or bcrypt hashed). YAML key intentionally 'secret-key'.
 	SecretKey string `yaml:"secret-key"`
-	// DisableAuth turns off the management key requirement for LOCAL requests only.
-	// VibeRouter: the console is a localhost tool, so a login prompt adds friction
-	// without adding protection. Remote requests are still rejected while this is true,
-	// even when AllowRemote is set, because the management API hands out plaintext API
-	// keys and linked accounts.
-	//
-	// "Local" means the TCP peer address is loopback (see management/client_ip.go) — not a
-	// forwarding header, which any caller can set. Two limits worth knowing: anything
-	// already running on the machine counts as local, and so does a reverse proxy on the
-	// same host, which forwards a remote caller from a loopback socket. Terminating a
-	// tunnel locally therefore does expose the API; keep auth on in that setup.
-	DisableAuth bool `yaml:"disable-auth"`
 	// DisableControlPanel skips serving and syncing the bundled management UI when true.
 	DisableControlPanel bool `yaml:"disable-control-panel"`
 	// DisableAutoUpdatePanel disables automatic periodic background updates of the management panel asset from GitHub.
@@ -397,22 +392,15 @@ type PayloadModelRule struct {
 	NotExist []string `yaml:"not-exist" json:"not-exist"`
 }
 
-// CloakConfig configures request cloaking for non-Claude-Code clients.
-// Cloaking disguises API requests to appear as originating from the official Claude Code CLI.
+// CloakConfig makes requests from other tools look like Claude Code. It is off unless Mode asks
+// for it. Anthropic's usage policy forbids presenting another tool as Claude Code, so use it only
+// with an endpoint whose owner allows it.
 type CloakConfig struct {
-	// Mode controls cloaking behavior: "auto" (default), "always", or "never".
-	// - "auto": cloak only when client is not Claude Code (based on User-Agent)
-	// - "always": always apply cloaking regardless of client
-	// - "never": never apply cloaking
+	// Mode turns cloaking on: "auto" for every client except Claude Code, "always" for all.
+	// Empty or "never" leaves requests as they are.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 
-	// StrictMode controls how system prompts are handled when cloaking.
-	// - false (default): prepend Claude Code prompt to user system messages
-	// - true: strip all user system messages, keep only Claude Code prompt
-	StrictMode bool `yaml:"strict-mode,omitempty" json:"strict-mode,omitempty"`
-
 	// SensitiveWords is a list of words to obfuscate with zero-width characters.
-	// This can help bypass certain content filters.
 	SensitiveWords []string `yaml:"sensitive-words,omitempty" json:"sensitive-words,omitempty"`
 
 	// CacheUserID controls whether Claude user_id values are cached per API key.
@@ -452,7 +440,7 @@ type ClaudeKey struct {
 	// DisableCooling disables auth/model cooldown scheduling for this credential when true.
 	DisableCooling bool `yaml:"disable-cooling,omitempty" json:"disable-cooling,omitempty"`
 
-	// Cloak configures request cloaking for non-Claude-Code clients.
+	// Cloak makes other tools look like Claude Code. Off unless its mode asks for it.
 	Cloak *CloakConfig `yaml:"cloak,omitempty" json:"cloak,omitempty"`
 
 	// ExperimentalCCHSigning enables opt-in final-body cch signing for cloaked
@@ -941,8 +929,11 @@ func (cfg *Config) SanitizeOpenAICompatibility() {
 	cfg.OpenAICompatibility = out
 }
 
-// SanitizeCodexKeys removes Codex API key entries missing a BaseURL.
-// It trims whitespace and preserves order for remaining entries.
+// DefaultCodexKeyBaseURL is where a Codex API key without a base-url is used.
+const DefaultCodexKeyBaseURL = "https://api.openai.com/v1"
+
+// SanitizeCodexKeys trims Codex API key entries and points those without a BaseURL at
+// OpenAI. Entries with neither a key nor a BaseURL are removed.
 func (cfg *Config) SanitizeCodexKeys() {
 	if cfg == nil || len(cfg.CodexKey) == 0 {
 		return
@@ -955,7 +946,10 @@ func (cfg *Config) SanitizeCodexKeys() {
 		e.Headers = NormalizeHeaders(e.Headers)
 		e.ExcludedModels = NormalizeExcludedModels(e.ExcludedModels)
 		if e.BaseURL == "" {
-			continue
+			if strings.TrimSpace(e.APIKey) == "" {
+				continue
+			}
+			e.BaseURL = DefaultCodexKeyBaseURL
 		}
 		out = append(out, e)
 	}
@@ -1159,26 +1153,26 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	for _, key := range []string{"model-priority", "disabled-models", "model-failover"} {
 		syncNodeToGenerated(original.Content[0], generated.Content[0], key, "routing")
 	}
+	// Likewise, keys removed from Amp must not stay on disk and be loaded again.
+	syncNodeToGenerated(original.Content[0], generated.Content[0], "upstream-api-keys", "ampcode")
 
 	// Write back.
-	f, err := os.Create(configFile)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
+	return writeConfigNode(configFile, &original)
+}
+
+// writeConfigNode replaces the config file in one step, so a crash or a full disk leaves the
+// old settings in place. The file holds keys, so only this user can read it.
+func writeConfigNode(configFile string, node *yaml.Node) error {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err = enc.Encode(&original); err != nil {
-		_ = enc.Close()
+	if err := enc.Encode(node); err != nil {
 		return err
 	}
-	if err = enc.Close(); err != nil {
+	if err := enc.Close(); err != nil {
 		return err
 	}
-	data = NormalizeCommentIndentation(buf.Bytes())
-	_, err = f.Write(data)
-	return err
+	return privatefile.Write(configFile, NormalizeCommentIndentation(buf.Bytes()))
 }
 
 // SaveConfigPreserveCommentsUpdateNestedScalar updates a nested scalar key path like ["a","b"]
@@ -1213,24 +1207,7 @@ func SaveConfigPreserveCommentsUpdateNestedScalar(configFile string, path []stri
 			node = next
 		}
 	}
-	f, err := os.Create(configFile)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err = enc.Encode(&root); err != nil {
-		_ = enc.Close()
-		return err
-	}
-	if err = enc.Close(); err != nil {
-		return err
-	}
-	data = NormalizeCommentIndentation(buf.Bytes())
-	_, err = f.Write(data)
-	return err
+	return writeConfigNode(configFile, &root)
 }
 
 // NormalizeCommentIndentation removes indentation from standalone YAML comment lines to keep them left aligned.
@@ -1822,7 +1799,7 @@ func pruneMissingMapKeys(dstMap, srcMap *yaml.Node) {
 	if dstMap == nil || srcMap == nil || dstMap.Kind != yaml.MappingNode || srcMap.Kind != yaml.MappingNode {
 		return
 	}
-	keep := make(map[string]struct{}, len(srcMap.Content)/2)
+	keep := make(map[string]*yaml.Node, len(srcMap.Content)/2)
 	for i := 0; i+1 < len(srcMap.Content); i += 2 {
 		keyNode := srcMap.Content[i]
 		if keyNode == nil {
@@ -1832,7 +1809,7 @@ func pruneMissingMapKeys(dstMap, srcMap *yaml.Node) {
 		if key == "" {
 			continue
 		}
-		keep[key] = struct{}{}
+		keep[key] = srcMap.Content[i+1]
 	}
 	for i := 0; i+1 < len(dstMap.Content); {
 		keyNode := dstMap.Content[i]
@@ -1841,10 +1818,12 @@ func pruneMissingMapKeys(dstMap, srcMap *yaml.Node) {
 			continue
 		}
 		key := strings.TrimSpace(keyNode.Value)
-		if _, ok := keep[key]; !ok {
+		value, ok := keep[key]
+		if !ok {
 			dstMap.Content = append(dstMap.Content[:i], dstMap.Content[i+2:]...)
 			continue
 		}
+		pruneMissingMapKeys(dstMap.Content[i+1], value) // such as one removed header
 		i += 2
 	}
 }

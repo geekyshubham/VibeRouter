@@ -36,17 +36,16 @@ func IsValidUserID(userID string) bool {
 	return isValidUserID(userID)
 }
 
-// ShouldCloak determines if request should be cloaked based on config and client User-Agent.
-// Returns true if cloaking should be applied.
+// ShouldCloak reports whether a key's cloak mode asks for this client to be cloaked. Anything but
+// an explicit "auto" or "always" leaves the request as the client sent it.
 func ShouldCloak(cloakMode string, userAgent string) bool {
-	switch strings.ToLower(cloakMode) {
+	switch strings.ToLower(strings.TrimSpace(cloakMode)) {
 	case "always":
 		return true
-	case "never":
+	case "auto":
+		return !isClaudeCodeClient(userAgent)
+	default:
 		return false
-	default: // "auto" or empty
-		// If client is Claude Code, don't cloak
-		return !strings.HasPrefix(userAgent, "claude-cli")
 	}
 }
 

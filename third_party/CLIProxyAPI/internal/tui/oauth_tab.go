@@ -328,6 +328,8 @@ func (m oauthTabModel) pollOAuthStatus(state string) tea.Cmd {
 					done: false,
 					err:  fmt.Errorf("%s: %s", T("oauth_failed"), errMsg),
 				}
+			case "unknown":
+				return oauthPollMsg{done: false, err: fmt.Errorf("%s", T("oauth_failed"))}
 			case "wait":
 				continue
 			default:

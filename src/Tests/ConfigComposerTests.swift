@@ -8,6 +8,11 @@ final class ConfigComposerTests: XCTestCase {
         XCTAssertEqual(ConfigComposer.stringArray(result["api-keys"]).count, 3)
     }
 
+    func testTheOldSharedKeyIsDroppedOnceItIsTurnedOff() {
+        let result = ConfigComposer.settingAccessKeys(in: ["api-keys": ["viberouter", "user-key"]], own: ["local-key"])
+        XCTAssertEqual(result["api-keys"] as? [String], ["local-key", "user-key"])
+    }
+
     func testKiroBridgeIsFoundByAddressAndUsesTheLocalKey() throws {
         let user: [String: Any] = ["api-key": "sk-user", "base-url": "https://api.example.com"]
         let old: [String: Any] = ["api-key": "earlier-key", "base-url": "http://127.0.0.1:8317", "models": [["name": "kiro/auto", "alias": "kiro/auto"]]]

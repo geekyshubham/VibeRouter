@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
@@ -42,15 +43,16 @@ func TestRefreshTokensIncludesOfflineAccess(t *testing.T) {
 }
 
 func TestRefreshTokens_ConcurrentSingleFlight(t *testing.T) {
+	synctest.Test(t, testRefreshTokensConcurrentSingleFlight)
+}
+
+func testRefreshTokensConcurrentSingleFlight(t *testing.T) {
 	var calls int32
-	started := make(chan struct{})
 	release := make(chan struct{})
 	auth := &CodexAuth{
 		httpClient: &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				if atomic.AddInt32(&calls, 1) == 1 {
-					close(started)
-				}
+				atomic.AddInt32(&calls, 1)
 				<-release
 				return &http.Response{
 					StatusCode: http.StatusOK,
@@ -70,7 +72,7 @@ func TestRefreshTokens_ConcurrentSingleFlight(t *testing.T) {
 			errCh <- err
 		}()
 	}
-	<-started
+	synctest.Wait() // every caller is waiting for the one request
 	close(release)
 	for i := 0; i < n; i++ {
 		if err := <-errCh; err != nil {

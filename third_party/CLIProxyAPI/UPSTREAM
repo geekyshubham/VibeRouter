@@ -1,0 +1,12 @@
+Fork of https://github.com/router-for-me/CLIProxyAPI
+
+Closest upstream release: v7.1.41 (2026-06-02)
+Upstream commit:          35ab084fc35c7a77fab82791a3ddc653f1ca0cf3
+
+Worked out on 2026-12-23 by comparing the first vendored tree (commit c2a8f5f)
+with the published module versions. Of the Go files, 456 are identical to
+v7.1.41, 92 differ, 2 exist only here and 15 exist only upstream. The go.mod
+files are identical. No record of the original import exists, so this is the
+closest match and not a certain one.
+
+Update this file whenever the fork is synced with upstream.

@@ -47,7 +47,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Authentication successful</title><script>setTimeout(function(){window.close();},5000);</script></head><body><h1>Authentication successful!</h1><p>You can close this window.</p><p>This window will close automatically in 5 seconds.</p></body></html>`
+const (
+	oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Sign-in received</title><script>setTimeout(function(){window.close();},5000);</script></head><body><h1>Sign-in received</h1><p>You can close this window and go back to VibeRouter.</p></body></html>`
+	oauthCallbackFailedHTML  = `<html><head><meta charset="utf-8"><title>Sign-in not completed</title></head><body><h1>Sign-in not completed</h1><p>Go back to VibeRouter and start it again.</p></body></html>`
+	oauthCallbackExpiredHTML = `<html><head><meta charset="utf-8"><title>Sign-in link out of date</title></head><body><h1>This sign-in link is out of date</h1><p>Go back to VibeRouter and start the sign-in again.</p></body></html>`
+)
 
 type serverOptionConfig struct {
 	extraMiddleware      []gin.HandlerFunc
@@ -362,6 +366,7 @@ func (s *Server) homeHeartbeatMiddleware() gin.HandlerFunc {
 // It defines the endpoints and associates them with their respective handlers.
 func (s *Server) setupRoutes() {
 	healthzHandler := func(c *gin.Context) {
+		c.Header(managementHandlers.InstanceHeader, managementHandlers.InstanceID)
 		if c.Request.Method == http.MethodHead {
 			c.Status(http.StatusOK)
 			return
@@ -434,77 +439,31 @@ func (s *Server) setupRoutes() {
 	// OAuth callback endpoints (reuse main server port)
 	// These endpoints receive provider redirects and persist
 	// the short-lived code/state for the waiting goroutine.
-	s.engine.GET("/anthropic/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "anthropic", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
-
-	s.engine.GET("/codex/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "codex", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
-
-	s.engine.GET("/google/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "gemini", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
-
-	s.engine.GET("/antigravity/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "antigravity", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
-
-	s.engine.GET("/xai/callback", func(c *gin.Context) {
-		code := c.Query("code")
-		state := c.Query("state")
-		errStr := c.Query("error")
-		if errStr == "" {
-			errStr = c.Query("error_description")
-		}
-		if state != "" {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, "xai", state, code, errStr)
-		}
-		c.Header("Content-Type", "text/html; charset=utf-8")
-		c.String(http.StatusOK, oauthCallbackSuccessHTML)
-	})
+	for path, provider := range map[string]string{
+		"/anthropic/callback":   "anthropic",
+		"/codex/callback":       "codex",
+		"/google/callback":      "gemini",
+		"/antigravity/callback": "antigravity",
+		"/xai/callback":         "xai",
+	} {
+		s.engine.GET(path, func(c *gin.Context) { s.handleOAuthCallback(c, provider) })
+	}
 
 	// Management routes are registered lazily by registerManagementRoutes when a secret is configured.
+}
+
+// handleOAuthCallback hands the browser's answer to the sign-in that waits for it. A callback
+// that belongs to no waiting sign-in changes nothing.
+func (s *Server) handleOAuthCallback(c *gin.Context, provider string) {
+	status, page := http.StatusOK, oauthCallbackSuccessHTML
+	errStr := c.Query("error")
+	if _, err := managementHandlers.WriteOAuthCallbackFileForPendingSession(s.cfg.AuthDir, provider, c.Query("state"), c.Query("code"), errStr); err != nil {
+		log.WithError(err).Warnf("ignored a %s sign-in callback", provider)
+		status, page = http.StatusBadRequest, oauthCallbackExpiredHTML
+	} else if errStr != "" {
+		page = oauthCallbackFailedHTML
+	}
+	c.Data(status, "text/html; charset=utf-8", []byte(page))
 }
 
 // AttachWebsocketRoute registers a websocket upgrade handler on the primary Gin engine.
@@ -554,20 +513,21 @@ func (s *Server) registerManagementRoutes() {
 
 	log.Info("management routes registered after secret key configuration")
 
-	// Auth-mode discovery sits deliberately OUTSIDE s.mgmt.Middleware(): the console
-	// must learn whether a key is required before it can ask for one, and probing an
-	// authenticated route with an empty key would count as a failed attempt and
-	// self-ban the caller after five page loads. See handlers/management/auth_mode.go.
-	probe := s.engine.Group("/v0/management")
-	probe.Use(s.managementAvailabilityMiddleware())
-	probe.GET("/auth-mode", s.mgmt.GetAuthMode)
+	// A page that is signing in has no key or session to show yet, so these two sit outside
+	// s.mgmt.Middleware(). PostSession checks its ticket itself.
+	signIn := s.engine.Group("/v0/management")
+	signIn.Use(s.managementAvailabilityMiddleware())
+	signIn.GET("/auth-mode", s.mgmt.GetAuthMode)
+	signIn.POST("/session", s.mgmt.PostSession)
 
 	mgmt := s.engine.Group("/v0/management")
 	mgmt.Use(s.managementAvailabilityMiddleware(), s.mgmt.Middleware())
 	{
+		mgmt.POST("/login-ticket", s.mgmt.PostLoginTicket)
+		mgmt.DELETE("/session", s.mgmt.DeleteSession)
+		mgmt.GET("/client-info", s.mgmt.GetClientInfo)
+
 		mgmt.GET("/config", s.mgmt.GetConfig)
-		mgmt.GET("/config.yaml", s.mgmt.GetConfigYAML)
-		mgmt.PUT("/config.yaml", s.mgmt.PutConfigYAML)
 		mgmt.GET("/latest-version", s.mgmt.GetLatestVersion)
 
 		mgmt.GET("/debug", s.mgmt.GetDebug)
@@ -590,24 +550,12 @@ func (s *Server) registerManagementRoutes() {
 		// handlers/management/usage_daily.go for why this is not rescanned here.
 		mgmt.GET("/usage-daily", s.mgmt.GetUsageDaily)
 
-		mgmt.GET("/usage-statistics-enabled", s.mgmt.GetUsageStatisticsEnabled)
-		mgmt.PUT("/usage-statistics-enabled", s.mgmt.PutUsageStatisticsEnabled)
-		mgmt.PATCH("/usage-statistics-enabled", s.mgmt.PutUsageStatisticsEnabled)
-
 		mgmt.GET("/proxy-url", s.mgmt.GetProxyURL)
 		mgmt.PUT("/proxy-url", s.mgmt.PutProxyURL)
 		mgmt.PATCH("/proxy-url", s.mgmt.PutProxyURL)
 		mgmt.DELETE("/proxy-url", s.mgmt.DeleteProxyURL)
 
 		mgmt.POST("/api-call", s.mgmt.APICall)
-
-		mgmt.GET("/quota-exceeded/switch-project", s.mgmt.GetSwitchProject)
-		mgmt.PUT("/quota-exceeded/switch-project", s.mgmt.PutSwitchProject)
-		mgmt.PATCH("/quota-exceeded/switch-project", s.mgmt.PutSwitchProject)
-
-		mgmt.GET("/quota-exceeded/switch-preview-model", s.mgmt.GetSwitchPreviewModel)
-		mgmt.PUT("/quota-exceeded/switch-preview-model", s.mgmt.PutSwitchPreviewModel)
-		mgmt.PATCH("/quota-exceeded/switch-preview-model", s.mgmt.PutSwitchPreviewModel)
 
 		mgmt.GET("/api-keys", s.mgmt.GetAPIKeys)
 		mgmt.PUT("/api-keys", s.mgmt.PutAPIKeys)
@@ -618,6 +566,7 @@ func (s *Server) registerManagementRoutes() {
 
 		mgmt.GET("/gemini-api-key", s.mgmt.GetGeminiKeys)
 		mgmt.PUT("/gemini-api-key", s.mgmt.PutGeminiKeys)
+		mgmt.POST("/gemini-api-key", s.mgmt.PostGeminiKey)
 		mgmt.PATCH("/gemini-api-key", s.mgmt.PatchGeminiKey)
 		mgmt.DELETE("/gemini-api-key", s.mgmt.DeleteGeminiKey)
 
@@ -674,11 +623,13 @@ func (s *Server) registerManagementRoutes() {
 
 		mgmt.GET("/claude-api-key", s.mgmt.GetClaudeKeys)
 		mgmt.PUT("/claude-api-key", s.mgmt.PutClaudeKeys)
+		mgmt.POST("/claude-api-key", s.mgmt.PostClaudeKey)
 		mgmt.PATCH("/claude-api-key", s.mgmt.PatchClaudeKey)
 		mgmt.DELETE("/claude-api-key", s.mgmt.DeleteClaudeKey)
 
 		mgmt.GET("/codex-api-key", s.mgmt.GetCodexKeys)
 		mgmt.PUT("/codex-api-key", s.mgmt.PutCodexKeys)
+		mgmt.POST("/codex-api-key", s.mgmt.PostCodexKey)
 		mgmt.PATCH("/codex-api-key", s.mgmt.PatchCodexKey)
 		mgmt.DELETE("/codex-api-key", s.mgmt.DeleteCodexKey)
 
@@ -689,6 +640,7 @@ func (s *Server) registerManagementRoutes() {
 
 		mgmt.GET("/vertex-api-key", s.mgmt.GetVertexCompatKeys)
 		mgmt.PUT("/vertex-api-key", s.mgmt.PutVertexCompatKeys)
+		mgmt.POST("/vertex-api-key", s.mgmt.PostVertexCompatKey)
 		mgmt.PATCH("/vertex-api-key", s.mgmt.PatchVertexCompatKey)
 		mgmt.DELETE("/vertex-api-key", s.mgmt.DeleteVertexCompatKey)
 
@@ -713,12 +665,11 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PATCH("/routing/model-priority", s.mgmt.PutModelPriority)
 		mgmt.GET("/routing/disabled-models", s.mgmt.GetDisabledModels)
 		mgmt.PUT("/routing/disabled-models", s.mgmt.PutDisabledModels)
-		mgmt.PATCH("/routing/disabled-models", s.mgmt.PutDisabledModels)
+		mgmt.PATCH("/routing/disabled-models", s.mgmt.PatchDisabledModels)
 		mgmt.GET("/routing/model-failover", s.mgmt.GetModelFailover)
 		mgmt.PUT("/routing/model-failover", s.mgmt.PutModelFailover)
 		mgmt.PATCH("/routing/model-failover", s.mgmt.PutModelFailover)
 
-		mgmt.GET("/auth-files/download", s.mgmt.DownloadAuthFile)
 		mgmt.POST("/auth-files", s.mgmt.UploadAuthFile)
 		mgmt.DELETE("/auth-files", s.mgmt.DeleteAuthFile)
 		mgmt.PATCH("/auth-files/status", s.mgmt.PatchAuthFileStatus)
@@ -733,21 +684,22 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/xai-auth-url", s.mgmt.RequestXAIToken)
 		mgmt.POST("/oauth-callback", s.mgmt.PostOAuthCallback)
 		mgmt.GET("/get-auth-status", s.mgmt.GetAuthStatus)
+		mgmt.DELETE("/oauth-session", s.mgmt.DeleteOAuthSession)
 	}
 }
 
 func (s *Server) managementAvailabilityMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if s == nil || s.cfg == nil {
-			c.AbortWithStatus(http.StatusNotFound)
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The console is turned off. Set a management key to use it."})
 			return
 		}
 		if s.cfg.Home.Enabled {
-			c.AbortWithStatus(http.StatusNotFound)
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The console is turned off. Set a management key to use it."})
 			return
 		}
 		if !s.managementRoutesEnabled.Load() {
-			c.AbortWithStatus(http.StatusNotFound)
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The console is turned off. Set a management key to use it."})
 			return
 		}
 		c.Next()
@@ -783,7 +735,14 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 		return
 	}
 
-	c.File(filePath)
+	page, err := os.ReadFile(filePath)
+	if err != nil {
+		log.WithError(err).Error("failed to read management control panel asset")
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
+	setConsolePageHeaders(c, page, s.mgmt.ClientPort())
+	c.Data(http.StatusOK, "text/html; charset=utf-8", page)
 }
 
 func (s *Server) enableKeepAlive(timeout time.Duration, onTimeout func()) {

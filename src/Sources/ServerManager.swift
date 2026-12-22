@@ -74,6 +74,9 @@ class ServerManager: ObservableObject {
 
     private enum Timing {
         /// Longest wait for the backend's first answer. A Mac that just booted can be slow.
+        /// The backend finishes renewals that are under way, for up to 20 seconds. Ending it sooner can
+        /// lose a login whose old token has already been replaced.
+        static let backendStopGrace: TimeInterval = 22
         static let readinessTimeout: TimeInterval = 30
         /// Delay before sending newline to accept Gemini's default project choice
         static let geminiDefaultProjectAcceptDelay: TimeInterval = 3.0
@@ -247,6 +250,8 @@ class ServerManager: ObservableObject {
         let process = Process()
         process.executableURL = executable
         process.arguments = ["-config", configPath]
+        // The console shows this address, and its Playground sends requests there.
+        process.environment = ProcessInfo.processInfo.environment.merging(["VIBEROUTER_CLIENT_PORT": "\(ProxyPorts.client)"]) { $1 }
         let output = Pipe()
         process.standardOutput = output
         process.standardError = output
@@ -319,7 +324,7 @@ class ServerManager: ObservableObject {
     private func stopProcess() {
         guard let process else { return }
         self.process = nil
-        if process.isRunning { LocalProcess.stop(process.processIdentifier) { process.isRunning } }
+        if process.isRunning { LocalProcess.stop(process.processIdentifier, grace: Timing.backendStopGrace) { process.isRunning } }
         try? FileManager.default.removeItem(at: backendPIDFile)
     }
 

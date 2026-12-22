@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/privatefile"
 )
 
 // ClaudeTokenStorage stores OAuth2 token information for Anthropic Claude API authentication.
@@ -31,6 +32,10 @@ type ClaudeTokenStorage struct {
 	// Email is the Anthropic account email address associated with this token.
 	Email string `json:"email"`
 
+	// AccountUUID and OrganizationUUID tell apart logins that share an email.
+	AccountUUID      string `json:"account_uuid,omitempty"`
+	OrganizationUUID string `json:"organization_uuid,omitempty"`
+
 	// Type indicates the authentication provider type, always "claude" for this storage.
 	Type string `json:"type"`
 
@@ -47,6 +52,39 @@ func (ts *ClaudeTokenStorage) SetMetadata(meta map[string]any) {
 	ts.Metadata = meta
 }
 
+// FileName returns the file in authDir that this login belongs in: the one that already holds it,
+// or a new one when the usual name holds another organization of the same person.
+func (ts *ClaudeTokenStorage) FileName(authDir string) string {
+	usual := fmt.Sprintf("claude-%s.json", ts.Email)
+	if ts.OrganizationUUID == "" {
+		return usual
+	}
+	files, _ := filepath.Glob(filepath.Join(authDir, "claude-*.json"))
+	taken := false
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		var saved struct {
+			Email            string `json:"email"`
+			OrganizationUUID string `json:"organization_uuid"`
+		}
+		if json.Unmarshal(data, &saved) != nil {
+			continue
+		}
+		if saved.Email == ts.Email && saved.OrganizationUUID == ts.OrganizationUUID {
+			return filepath.Base(file)
+		}
+		// A file from before organizations were saved is taken over by the next sign-in, as always.
+		taken = taken || filepath.Base(file) == usual && saved.OrganizationUUID != ""
+	}
+	if taken {
+		return fmt.Sprintf("claude-%s-%.8s.json", ts.Email, ts.OrganizationUUID)
+	}
+	return usual
+}
+
 // SaveTokenToFile serializes the Claude token storage to a JSON file.
 // This method creates the necessary directory structure and writes the token
 // data in JSON format to the specified file path for persistent storage.
@@ -61,28 +99,12 @@ func (ts *ClaudeTokenStorage) SaveTokenToFile(authFilePath string) error {
 	misc.LogSavingCredentials(authFilePath)
 	ts.Type = "claude"
 
-	// Create directory structure if it doesn't exist
-	if err := os.MkdirAll(filepath.Dir(authFilePath), 0700); err != nil {
-		return fmt.Errorf("failed to create directory: %v", err)
-	}
-
-	// Create the token file
-	f, err := os.Create(authFilePath)
-	if err != nil {
-		return fmt.Errorf("failed to create token file: %w", err)
-	}
-	defer func() {
-		_ = f.Close()
-	}()
-
 	// Merge metadata using helper
 	data, errMerge := misc.MergeMetadata(ts, ts.Metadata)
 	if errMerge != nil {
 		return fmt.Errorf("failed to merge metadata: %w", errMerge)
 	}
-
-	// Encode and write the token data as JSON
-	if err = json.NewEncoder(f).Encode(data); err != nil {
+	if err := privatefile.WriteJSON(authFilePath, data); err != nil {
 		return fmt.Errorf("failed to write token to file: %w", err)
 	}
 	return nil

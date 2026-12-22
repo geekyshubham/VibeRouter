@@ -1,8 +1,8 @@
 package management
 
 import (
-	"bufio"
-	"fmt"
+	"errors"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -14,104 +14,84 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
+	log "github.com/sirupsen/logrus"
 )
 
 const (
-	defaultLogFileName      = "main.log"
-	logScannerInitialBuffer = 64 * 1024
-	logScannerMaxBuffer     = 8 * 1024 * 1024
+	defaultLogFileName = "main.log"
+	logTailBytes       = 256 * 1024
 )
 
-// GetLogs returns log lines with optional incremental loading.
-func (h *Handler) GetLogs(c *gin.Context) {
-	if h == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
-		return
+// defaultLogLines is how many lines GetLogs returns when the caller sets no limit.
+const defaultLogLines = 1000
+
+// logFolder returns the log folder, or answers the request itself when logs are unavailable.
+func (h *Handler) logFolder(c *gin.Context) (string, bool) {
+	if h == nil || h.cfg == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": notReadyMessage})
+		return "", false
 	}
-	if h.cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+	dir := strings.TrimSpace(h.logDirectory())
+	if dir == "" {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": logsUnreadableMessage})
+		return "", false
+	}
+	return dir, true
+}
+
+func logsUnreadable(c *gin.Context, err error) {
+	log.WithError(err).Error("failed to read the log files")
+	c.JSON(http.StatusInternalServerError, gin.H{"error": logsUnreadableMessage})
+}
+
+// GetLogs returns the newest log lines, oldest first. "limit" caps how many, and "after" (a
+// Unix time) leaves out older ones. The console polls this, so it reads the files from the end
+// and stops as soon as it has enough.
+func (h *Handler) GetLogs(c *gin.Context) {
+	dir, ok := h.logFolder(c)
+	if !ok {
 		return
 	}
 	if !h.cfg.LoggingToFile {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "logging to file disabled"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Logging to a file is off. Turn it on to see logs here."})
 		return
 	}
-
-	logDir := h.logDirectory()
-	if strings.TrimSpace(logDir) == "" {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
-		return
-	}
-
-	files, err := h.collectLogFiles(logDir)
+	limit, err := parseLimit(c.Query("limit"))
 	if err != nil {
-		if os.IsNotExist(err) {
-			cutoff := parseCutoff(c.Query("after"))
-			c.JSON(http.StatusOK, gin.H{
-				"lines":            []string{},
-				"line-count":       0,
-				"latest-timestamp": cutoff,
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to list log files: %v", err)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
-	limit, errLimit := parseLimit(c.Query("limit"))
-	if errLimit != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid limit: %v", errLimit)})
-		return
-	}
-
 	cutoff := parseCutoff(c.Query("after"))
-	acc := newLogAccumulator(cutoff, limit)
-	for i := range files {
-		if errProcess := acc.consumeFile(files[i]); errProcess != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to read log file %s: %v", files[i], errProcess)})
-			return
-		}
+	if limit == 0 && cutoff == 0 {
+		limit = defaultLogLines
 	}
 
-	lines, total, latest := acc.result()
-	if latest == 0 || latest < cutoff {
-		latest = cutoff
+	files, err := h.collectLogFiles(dir)
+	if err != nil && !os.IsNotExist(err) {
+		logsUnreadable(c, err)
+		return
+	}
+	lines, latest, err := newestLogLines(files, limit, cutoff)
+	if err != nil {
+		logsUnreadable(c, err)
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"lines":            lines,
-		"line-count":       total,
-		"latest-timestamp": latest,
+		"line-count":       len(lines),
+		"latest-timestamp": max(latest, cutoff),
 	})
 }
 
 // DeleteLogs removes all rotated log files and truncates the active log.
 func (h *Handler) DeleteLogs(c *gin.Context) {
-	if h == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
+	dir, ok := h.logFolder(c)
+	if !ok {
 		return
 	}
-	if h.cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	if !h.cfg.LoggingToFile {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "logging to file disabled"})
-		return
-	}
-
-	dir := h.logDirectory()
-	if strings.TrimSpace(dir) == "" {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
-		return
-	}
-
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "log directory not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to list log directory: %v", err)})
+	if err != nil && !os.IsNotExist(err) {
+		logsUnreadable(c, err)
 		return
 	}
 
@@ -120,60 +100,39 @@ func (h *Handler) DeleteLogs(c *gin.Context) {
 		if entry.IsDir() {
 			continue
 		}
-		name := entry.Name()
-		fullPath := filepath.Join(dir, name)
-		if name == defaultLogFileName {
-			if errTrunc := os.Truncate(fullPath, 0); errTrunc != nil && !os.IsNotExist(errTrunc) {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to truncate log file: %v", errTrunc)})
-				return
-			}
+		path := filepath.Join(dir, entry.Name())
+		if entry.Name() == defaultLogFileName {
+			err = os.Truncate(path, 0)
+		} else if isRotatedLogFile(entry.Name()) {
+			err = os.Remove(path)
+			removed++
+		} else {
 			continue
 		}
-		if isRotatedLogFile(name) {
-			if errRemove := os.Remove(fullPath); errRemove != nil && !os.IsNotExist(errRemove) {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to remove %s: %v", name, errRemove)})
-				return
-			}
-			removed++
+		if err != nil && !os.IsNotExist(err) {
+			log.WithError(err).Error("failed to clear the log files")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Some log files could not be cleared. Check that VibeRouter can change its logs folder."})
+			return
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "Logs cleared successfully",
-		"removed": removed,
-	})
+	c.JSON(http.StatusOK, gin.H{"success": true, "removed": removed})
 }
 
 // GetRequestErrorLogs lists error request log files when RequestLog is disabled.
 // It returns an empty list when RequestLog is enabled.
 func (h *Handler) GetRequestErrorLogs(c *gin.Context) {
-	if h == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
-		return
-	}
-	if h.cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+	dir, ok := h.logFolder(c)
+	if !ok {
 		return
 	}
 	if h.cfg.RequestLog {
 		c.JSON(http.StatusOK, gin.H{"files": []any{}})
 		return
 	}
-
-	dir := h.logDirectory()
-	if strings.TrimSpace(dir) == "" {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
-		return
-	}
-
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			c.JSON(http.StatusOK, gin.H{"files": []any{}})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to list request error logs: %v", err)})
+	if err != nil && !os.IsNotExist(err) {
+		logsUnreadable(c, err)
 		return
 	}
 
@@ -185,20 +144,15 @@ func (h *Handler) GetRequestErrorLogs(c *gin.Context) {
 
 	files := make([]errorLog, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if !strings.HasPrefix(name, "error-") || !strings.HasSuffix(name, ".log") {
+		if entry.IsDir() || !isErrorLogFile(entry.Name()) {
 			continue
 		}
 		info, errInfo := entry.Info()
 		if errInfo != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to read log info for %s: %v", name, errInfo)})
-			return
+			continue // removed by the cleaner since the listing
 		}
 		files = append(files, errorLog{
-			Name:     name,
+			Name:     entry.Name(),
 			Size:     info.Size(),
 			Modified: info.ModTime().Unix(),
 		})
@@ -212,145 +166,46 @@ func (h *Handler) GetRequestErrorLogs(c *gin.Context) {
 // GetRequestLogByID finds and downloads a request log file by its request ID.
 // The ID is matched against the suffix of log file names (format: *-{requestID}.log).
 func (h *Handler) GetRequestLogByID(c *gin.Context) {
-	if h == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
-		return
-	}
-	if h.cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-
-	dir := h.logDirectory()
-	if strings.TrimSpace(dir) == "" {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
-		return
-	}
-
 	requestID := strings.TrimSpace(c.Param("id"))
 	if requestID == "" {
 		requestID = strings.TrimSpace(c.Query("id"))
 	}
 	if requestID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing request ID"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Say which request to show."})
 		return
 	}
-	if strings.ContainsAny(requestID, "/\\") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request ID"})
-		return
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "log directory not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to list log directory: %v", err)})
-		return
-	}
-
-	suffix := "-" + requestID + ".log"
-	var matchedFile string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasSuffix(name, suffix) {
-			matchedFile = name
-			break
-		}
-	}
-
-	if matchedFile == "" {
-		c.JSON(http.StatusNotFound, gin.H{"error": "log file not found for the given request ID"})
-		return
-	}
-
-	dirAbs, errAbs := filepath.Abs(dir)
-	if errAbs != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to resolve log directory: %v", errAbs)})
-		return
-	}
-	fullPath := filepath.Clean(filepath.Join(dirAbs, matchedFile))
-	prefix := dirAbs + string(os.PathSeparator)
-	if !strings.HasPrefix(fullPath, prefix) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log file path"})
-		return
-	}
-
-	info, errStat := os.Stat(fullPath)
-	if errStat != nil {
-		if os.IsNotExist(errStat) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "log file not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to read log file: %v", errStat)})
-		return
-	}
-	if info.IsDir() {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log file"})
-		return
-	}
-
-	c.FileAttachment(fullPath, matchedFile)
+	h.sendLogFile(c, func(name string) bool { return strings.HasSuffix(name, "-"+requestID+".log") })
 }
 
 // DownloadRequestErrorLog downloads a specific error request log file by name.
 func (h *Handler) DownloadRequestErrorLog(c *gin.Context) {
-	if h == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
-		return
-	}
-	if h.cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
+	wanted := strings.TrimSpace(c.Param("name"))
+	h.sendLogFile(c, func(name string) bool { return name == wanted && isErrorLogFile(name) })
+}
 
-	dir := h.logDirectory()
-	if strings.TrimSpace(dir) == "" {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
+// sendLogFile sends the first file in the log folder that matches. Only listed names are
+// opened, so a request cannot name a path outside the folder.
+func (h *Handler) sendLogFile(c *gin.Context, match func(name string) bool) {
+	dir, ok := h.logFolder(c)
+	if !ok {
 		return
 	}
-
-	name := strings.TrimSpace(c.Param("name"))
-	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "\\") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log file name"})
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		logsUnreadable(c, err)
 		return
 	}
-	if !strings.HasPrefix(name, "error-") || !strings.HasSuffix(name, ".log") {
-		c.JSON(http.StatusNotFound, gin.H{"error": "log file not found"})
-		return
-	}
-
-	dirAbs, errAbs := filepath.Abs(dir)
-	if errAbs != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to resolve log directory: %v", errAbs)})
-		return
-	}
-	fullPath := filepath.Clean(filepath.Join(dirAbs, name))
-	prefix := dirAbs + string(os.PathSeparator)
-	if !strings.HasPrefix(fullPath, prefix) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log file path"})
-		return
-	}
-
-	info, errStat := os.Stat(fullPath)
-	if errStat != nil {
-		if os.IsNotExist(errStat) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "log file not found"})
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && match(entry.Name()) {
+			c.FileAttachment(filepath.Join(dir, entry.Name()), entry.Name())
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to read log file: %v", errStat)})
-		return
 	}
-	if info.IsDir() {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log file"})
-		return
-	}
+	c.JSON(http.StatusNotFound, gin.H{"error": logNotFoundMessage})
+}
 
-	c.FileAttachment(fullPath, name)
+func isErrorLogFile(name string) bool {
+	return strings.HasPrefix(name, "error-") && strings.HasSuffix(name, ".log")
 }
 
 func (h *Handler) logDirectory() string {
@@ -363,6 +218,7 @@ func (h *Handler) logDirectory() string {
 	return logging.ResolveLogDirectory(h.cfg)
 }
 
+// collectLogFiles lists the log files, newest first.
 func (h *Handler) collectLogFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -382,97 +238,87 @@ func (h *Handler) collectLogFiles(dir string) ([]string, error) {
 			cands = append(cands, candidate{path: filepath.Join(dir, name), order: 0})
 			continue
 		}
-		if order, ok := rotationOrder(name); ok {
+		if order, ok := rotationOrder(name); ok && !strings.HasSuffix(name, ".gz") {
 			cands = append(cands, candidate{path: filepath.Join(dir, name), order: order})
 		}
 	}
-	if len(cands) == 0 {
-		return []string{}, nil
-	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].order < cands[j].order })
 	paths := make([]string, 0, len(cands))
-	for i := len(cands) - 1; i >= 0; i-- {
+	for i := range cands {
 		paths = append(paths, cands[i].path)
 	}
 	return paths, nil
 }
 
-type logAccumulator struct {
-	cutoff  int64
-	limit   int
-	lines   []string
-	total   int
-	latest  int64
-	include bool
+// newestLogLines returns up to limit lines newer than cutoff, oldest first, and the time of
+// the newest line. Files are given newest first. Zero means no limit or no cutoff.
+func newestLogLines(files []string, limit int, cutoff int64) ([]string, int64, error) {
+	lines, latest := []string{}, int64(0)
+	for _, path := range files {
+		found, newest, more, err := logFileTail(path, limit-len(lines), cutoff)
+		if err != nil {
+			return nil, 0, err
+		}
+		lines = append(found, lines...)
+		latest = max(latest, newest)
+		if !more || (limit > 0 && len(lines) >= limit) {
+			break
+		}
+	}
+	return lines, latest, nil
 }
 
-func newLogAccumulator(cutoff int64, limit int) *logAccumulator {
-	capacity := 256
-	if limit > 0 && limit < capacity {
-		capacity = limit
-	}
-	return &logAccumulator{
-		cutoff: cutoff,
-		limit:  limit,
-		lines:  make([]string, 0, capacity),
-	}
-}
-
-func (acc *logAccumulator) consumeFile(path string) error {
+// logFileTail reads the end of one file: at most want lines (when positive) that are newer
+// than cutoff. more is false once it has met a line that is not newer.
+func logFileTail(path string, want int, cutoff int64) (lines []string, newest int64, more bool, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return nil, 0, true, nil // rotated away since the listing
 		}
-		return err
+		return nil, 0, false, err
 	}
-	defer func() {
-		_ = file.Close()
-	}()
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, 0, false, err
+	}
 
-	scanner := bufio.NewScanner(file)
-	buf := make([]byte, 0, logScannerInitialBuffer)
-	scanner.Buffer(buf, logScannerMaxBuffer)
-	for scanner.Scan() {
-		acc.addLine(scanner.Text())
-	}
-	if errScan := scanner.Err(); errScan != nil {
-		return errScan
-	}
-	return nil
-}
-
-func (acc *logAccumulator) addLine(raw string) {
-	line := strings.TrimRight(raw, "\r")
-	acc.total++
-	ts := parseTimestamp(line)
-	if ts > acc.latest {
-		acc.latest = ts
-	}
-	if ts > 0 {
-		acc.include = acc.cutoff == 0 || ts > acc.cutoff
-		if acc.cutoff == 0 || acc.include {
-			acc.append(line)
+	for length := int64(logTailBytes); ; length *= 2 {
+		length = min(length, info.Size())
+		data := make([]byte, length)
+		n, errRead := file.ReadAt(data, info.Size()-length)
+		if errRead != nil && errRead != io.EOF {
+			return nil, 0, false, errRead
 		}
-		return
-	}
-	if acc.cutoff == 0 || acc.include {
-		acc.append(line)
-	}
-}
+		text := string(data[:n])
+		whole := length == info.Size()
+		if !whole {
+			// The first line is cut off unless the read happened to start on one.
+			_, text, _ = strings.Cut(text, "\n")
+		}
 
-func (acc *logAccumulator) append(line string) {
-	acc.lines = append(acc.lines, line)
-	if acc.limit > 0 && len(acc.lines) > acc.limit {
-		acc.lines = acc.lines[len(acc.lines)-acc.limit:]
+		lines, newest, more = nil, 0, true
+		for line := range strings.Lines(text) {
+			line = strings.TrimRight(line, "\r\n")
+			if at := parseTimestamp(line); at > 0 {
+				newest = max(newest, at)
+				if cutoff > 0 && at <= cutoff {
+					lines, more = nil, false
+					continue
+				}
+			} else if cutoff > 0 && len(lines) == 0 {
+				continue // continues a line that was left out
+			}
+			lines = append(lines, line)
+		}
+		if whole || !more || (want > 0 && len(lines) >= want) {
+			if want > 0 && len(lines) > want {
+				lines = lines[len(lines)-want:]
+			}
+			return lines, newest, more, nil
+		}
 	}
-}
-
-func (acc *logAccumulator) result() ([]string, int, int64) {
-	if acc.lines == nil {
-		acc.lines = []string{}
-	}
-	return acc.lines, acc.total, acc.latest
 }
 
 func parseCutoff(raw string) int64 {
@@ -493,11 +339,8 @@ func parseLimit(raw string) (int, error) {
 		return 0, nil
 	}
 	limit, err := strconv.Atoi(value)
-	if err != nil {
-		return 0, fmt.Errorf("must be a positive integer")
-	}
-	if limit <= 0 {
-		return 0, fmt.Errorf("must be greater than zero")
+	if err != nil || limit <= 0 {
+		return 0, errors.New("Set how many log lines to show, for example 200.")
 	}
 	return limit, nil
 }

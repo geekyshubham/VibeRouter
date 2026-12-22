@@ -164,7 +164,8 @@ final class ProxyExchange {
             break
         }
         // What goes to ampcode.com uses no account of VibeRouter's, and Amp signs it with its own key.
-        if case .backend = destination, !access.allows(head.headers) { return fail(401, CallerAccess.refusal) }
+        // The health check only says that the server is there, and the console asks it without a key.
+        if case .backend = destination, head.path != "/healthz", !access.allows(head.headers) { return fail(401, CallerAccess.refusal) }
 
         if head.isWebSocketUpgrade {
             body = leftover

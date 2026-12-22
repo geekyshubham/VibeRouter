@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,12 +16,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/privatefile"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
 )
 
 // FileTokenStore persists token records and auth metadata using the filesystem as backing storage.
 type FileTokenStore struct {
 	mu      sync.Mutex
+	known   map[string]map[string]any // each file as this process last saw or saved it
 	dirLock sync.RWMutex
 	baseDir string
 }
@@ -38,10 +42,14 @@ func (s *FileTokenStore) SetBaseDir(dir string) {
 	s.dirLock.Unlock()
 }
 
-// Save persists token storage and metadata to the resolved auth file path.
+// Save writes an account to its file. The app may have changed the file since this process
+// read it, so changes are merged and a file it deleted stays deleted.
 func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (string, error) {
 	if auth == nil {
 		return "", fmt.Errorf("auth filestore: auth is nil")
+	}
+	if auth.Storage == nil && auth.Metadata == nil {
+		return "", fmt.Errorf("auth filestore: nothing to persist for %s", auth.ID)
 	}
 
 	path, err := s.resolveAuthPath(auth)
@@ -52,66 +60,29 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 		return "", fmt.Errorf("auth filestore: missing file path attribute for %s", auth.ID)
 	}
 
-	if auth.Disabled {
-		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
-			return "", nil
-		}
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("auth filestore: create dir failed: %w", err)
+	disk, err := readJSONFile(path)
+	if err != nil {
+		return "", fmt.Errorf("auth filestore: read existing failed: %w", err)
+	}
+	if auth.Disabled && disk == nil {
+		return "", nil
 	}
 
-	// metadataSetter is a private interface for TokenStorage implementations that support metadata injection.
-	type metadataSetter interface {
-		SetMetadata(map[string]any)
+	if auth.Metadata == nil {
+		auth.Metadata = make(map[string]any)
 	}
+	auth.Metadata["disabled"] = auth.Disabled
 
-	switch {
-	case auth.Storage != nil:
-		if auth.Metadata == nil {
-			auth.Metadata = make(map[string]any)
-		}
-		auth.Metadata["disabled"] = auth.Disabled
-		if setter, ok := auth.Storage.(metadataSetter); ok {
-			setter.SetMetadata(auth.Metadata)
-		}
-		if err = auth.Storage.SaveTokenToFile(path); err != nil {
+	// An account that was loaded from a file knows its path. A new sign-in does not.
+	if auth.Storage != nil || auth.Attributes["path"] == "" {
+		if err = s.saveSignIn(path, auth); err != nil {
 			return "", err
 		}
-	case auth.Metadata != nil:
-		auth.Metadata["disabled"] = auth.Disabled
-		raw, errMarshal := json.Marshal(auth.Metadata)
-		if errMarshal != nil {
-			return "", fmt.Errorf("auth filestore: marshal metadata failed: %w", errMarshal)
-		}
-		if existing, errRead := os.ReadFile(path); errRead == nil {
-			if jsonEqual(existing, raw) {
-				return path, nil
-			}
-			file, errOpen := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
-			if errOpen != nil {
-				return "", fmt.Errorf("auth filestore: open existing failed: %w", errOpen)
-			}
-			if _, errWrite := file.Write(raw); errWrite != nil {
-				_ = file.Close()
-				return "", fmt.Errorf("auth filestore: write existing failed: %w", errWrite)
-			}
-			if errClose := file.Close(); errClose != nil {
-				return "", fmt.Errorf("auth filestore: close existing failed: %w", errClose)
-			}
-			return path, nil
-		} else if !os.IsNotExist(errRead) {
-			return "", fmt.Errorf("auth filestore: read existing failed: %w", errRead)
-		}
-		if errWrite := os.WriteFile(path, raw, 0o600); errWrite != nil {
-			return "", fmt.Errorf("auth filestore: write file failed: %w", errWrite)
-		}
-	default:
-		return "", fmt.Errorf("auth filestore: nothing to persist for %s", auth.ID)
+	} else if err = s.saveChanges(path, auth.Metadata, disk); err != nil {
+		return "", err
 	}
 
 	if auth.Attributes == nil {
@@ -124,6 +95,125 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	}
 
 	return path, nil
+}
+
+// saveSignIn writes a new sign-in, keeping only the settings of the one it replaces.
+func (s *FileTokenStore) saveSignIn(path string, auth *cliproxyauth.Auth) error {
+	unlock, err := lockFolderOf(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	disk, err := readJSONFile(path)
+	if err != nil {
+		return fmt.Errorf("auth filestore: read existing failed: %w", err)
+	}
+	for _, field := range settingFields {
+		if _, set := auth.Metadata[field]; !set && disk[field] != nil {
+			auth.Metadata[field] = disk[field]
+		}
+	}
+
+	if auth.Storage == nil {
+		err = privatefile.WriteJSON(path, auth.Metadata)
+	} else {
+		// metadataSetter is implemented by the storages that keep extra fields.
+		if setter, ok := auth.Storage.(interface{ SetMetadata(map[string]any) }); ok {
+			setter.SetMetadata(auth.Metadata)
+		}
+		err = auth.Storage.SaveTokenToFile(path)
+	}
+	if err != nil {
+		return fmt.Errorf("auth filestore: write file failed: %w", err)
+	}
+	if disk, err = readJSONFile(path); err != nil {
+		return fmt.Errorf("auth filestore: read back failed: %w", err)
+	}
+	s.remember(path, disk)
+	return nil
+}
+
+// saveChanges writes the fields this process changed. This runs after every request, so it
+// takes the lock only when there is something to write.
+func (s *FileTokenStore) saveChanges(path string, mine, disk map[string]any) error {
+	base := s.known[path]
+	merge := func() (map[string]any, bool) {
+		if disk == nil {
+			return mine, base == nil // deleted by someone else, unless it was never there
+		}
+		if len(disk) == 0 {
+			return mine, true
+		}
+		merged := mergeAuthFile(base, mine, disk)
+		return merged, !sameFields(merged, disk)
+	}
+	if _, changed := merge(); !changed {
+		return nil
+	}
+
+	unlock, err := lockFolderOf(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if disk, err = readJSONFile(path); err != nil {
+		return fmt.Errorf("auth filestore: read existing failed: %w", err)
+	}
+	merged, changed := merge()
+	if !changed {
+		return nil
+	}
+	if err = privatefile.WriteJSON(path, merged); err != nil {
+		return fmt.Errorf("auth filestore: write file failed: %w", err)
+	}
+	// Not merged: what came from the file reaches this process when the watcher loads it.
+	s.remember(path, mine)
+	return nil
+}
+
+// Loaded tells the store that auth holds exactly what its file held just now.
+func (s *FileTokenStore) Loaded(auth *cliproxyauth.Auth) {
+	if auth == nil || auth.Attributes["path"] == "" || auth.Metadata == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.remember(auth.Attributes["path"], auth.Metadata)
+}
+
+func (s *FileTokenStore) remember(path string, content map[string]any) {
+	if s.known == nil {
+		s.known = make(map[string]map[string]any)
+	}
+	s.known[path] = maps.Clone(content)
+}
+
+func lockFolderOf(path string) (unlock func(), err error) {
+	dir := filepath.Dir(path)
+	if err = privatefile.EnsureDir(dir); err != nil {
+		return nil, fmt.Errorf("auth filestore: create dir failed: %w", err)
+	}
+	if unlock, err = privatefile.LockAccounts(dir); err != nil {
+		return nil, fmt.Errorf("auth filestore: lock failed: %w", err)
+	}
+	return unlock, nil
+}
+
+// readJSONFile returns nil without an error when the file does not exist. A file that is
+// empty or damaged counts as empty, so saving repairs it.
+func readJSONFile(path string) (map[string]any, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	content := map[string]any{}
+	if err = json.Unmarshal(data, &content); err != nil || content == nil {
+		return map[string]any{}, nil
+	}
+	return content, nil
 }
 
 // List enumerates all auth JSON files under the configured directory.
@@ -145,8 +235,10 @@ func (s *FileTokenStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error)
 		}
 		auth, err := s.readAuthFile(path, dir)
 		if err != nil {
+			log.WithError(err).Errorf("skipping the account file %s", filepath.Base(path))
 			return nil
 		}
+		s.Loaded(auth)
 		if auth != nil {
 			entries = append(entries, auth)
 		}
@@ -171,6 +263,9 @@ func (s *FileTokenStore) Delete(ctx context.Context, id string) error {
 	if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("auth filestore: delete failed: %w", err)
 	}
+	s.mu.Lock()
+	s.remember(path, map[string]any{}) // known to be gone, so a late save does not bring it back
+	s.mu.Unlock()
 	return nil
 }
 
@@ -225,11 +320,8 @@ func (s *FileTokenStore) readAuthFile(path, baseDir string) (*cliproxyauth.Auth,
 				fetchedProjectID, errFetch := FetchAntigravityProjectID(context.Background(), accessToken, http.DefaultClient)
 				if errFetch == nil && strings.TrimSpace(fetchedProjectID) != "" {
 					metadata["project_id"] = strings.TrimSpace(fetchedProjectID)
-					if raw, errMarshal := json.Marshal(metadata); errMarshal == nil {
-						if file, errOpen := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600); errOpen == nil {
-							_, _ = file.Write(raw)
-							_ = file.Close()
-						}
+					if errWrite := privatefile.WriteJSON(path, metadata); errWrite != nil {
+						log.WithError(errWrite).Warnf("failed to save the project of %s", filepath.Base(path))
 					}
 				}
 			}
@@ -392,67 +484,4 @@ func refreshGeminiAccessToken(tokenMap map[string]any, httpClient *http.Client) 
 
 	tokenMap["access_token"] = newAccessToken
 	return newAccessToken, nil
-}
-
-// jsonEqual compares two JSON blobs by parsing them into Go objects and deep comparing.
-func jsonEqual(a, b []byte) bool {
-	var objA any
-	var objB any
-	if err := json.Unmarshal(a, &objA); err != nil {
-		return false
-	}
-	if err := json.Unmarshal(b, &objB); err != nil {
-		return false
-	}
-	return deepEqualJSON(objA, objB)
-}
-
-func deepEqualJSON(a, b any) bool {
-	switch valA := a.(type) {
-	case map[string]any:
-		valB, ok := b.(map[string]any)
-		if !ok || len(valA) != len(valB) {
-			return false
-		}
-		for key, subA := range valA {
-			subB, ok1 := valB[key]
-			if !ok1 || !deepEqualJSON(subA, subB) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		sliceB, ok := b.([]any)
-		if !ok || len(valA) != len(sliceB) {
-			return false
-		}
-		for i := range valA {
-			if !deepEqualJSON(valA[i], sliceB[i]) {
-				return false
-			}
-		}
-		return true
-	case float64:
-		valB, ok := b.(float64)
-		if !ok {
-			return false
-		}
-		return valA == valB
-	case string:
-		valB, ok := b.(string)
-		if !ok {
-			return false
-		}
-		return valA == valB
-	case bool:
-		valB, ok := b.(bool)
-		if !ok {
-			return false
-		}
-		return valA == valB
-	case nil:
-		return b == nil
-	default:
-		return false
-	}
 }

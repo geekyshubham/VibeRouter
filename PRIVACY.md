@@ -69,8 +69,6 @@ These get the login or key for that account. When a tool uses the proxy, they al
 
 If you turn on **keep sessions warm**, VibeRouter sends a very short request to the providers you choose, about every five hours. It is off by default.
 
-If you copy a sign-in link instead of opening it, the sign-in helper asks `api.ipify.org`, or `ifconfig.me`, `icanhazip.com` or `ipinfo.io` if that fails, for your public IP address. It uses the answer only in instructions for signing in from another computer.
-
 ### Regardless of your accounts
 
 None of these get a login, a prompt or an email address.

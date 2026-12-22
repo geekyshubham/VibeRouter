@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	log "github.com/sirupsen/logrus"
 )
 
 // Per-date usage reporting for the VibeRouter management console.
@@ -106,18 +107,19 @@ type usageDailyResponse struct {
 // GET /v0/management/usage-daily?date=YYYY-MM-DD → that day's totals and breakdown
 func (h *Handler) GetUsageDaily(c *gin.Context) {
 	if h == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": notReadyMessage})
 		return
 	}
 	date := strings.TrimSpace(c.Query("date"))
 	if date != "" && !isUsageDayKey(date) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "date must be formatted YYYY-MM-DD"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Write the date as year-month-day, for example 2026-01-31."})
 		return
 	}
 
 	parsed, err := loadUsageDailyFile()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "usage history unreadable"})
+		log.WithError(err).Error("failed to read the usage history")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "The usage history could not be read. Open VibeRouter to rebuild it."})
 		return
 	}
 

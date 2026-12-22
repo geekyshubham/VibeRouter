@@ -39,12 +39,9 @@ streaming:
   keepalive-seconds: 15
 
 # Quota management
-# switch-project / switch-preview-model: try another project/model on 429.
 # antigravity-credits: when all free-tier Antigravity auths are exhausted, retry
 # Claude models with an auth that still has Google One AI credits (last resort).
 quota-exceeded:
-  switch-project: true
-  switch-preview-model: true
   antigravity-credits: true
 
 # Credential selection when several accounts match a request.
