@@ -65,7 +65,6 @@ export interface BackendConfig {
   debug: boolean;
   'request-log': boolean;
   'logging-to-file': boolean;
-  'usage-statistics-enabled': boolean;
   'request-retry': number;
   'logs-max-total-size-mb'?: number;
   'api-keys': string[] | null;
@@ -74,7 +73,6 @@ export interface BackendConfig {
   'codex-api-key': string[] | null;
   'vertex-api-key': string[] | null;
   'openai-compatibility': CompatProvider[] | null;
-  'quota-exceeded'?: { 'switch-project'?: boolean; 'switch-preview-model'?: boolean };
   routing?: { strategy?: string };
   [key: string]: unknown;
 }
@@ -135,15 +133,21 @@ export interface UsageDailyResponse {
   updatedAt?: string;
 }
 
-/** One request-log line (GET /logs → logs[] when logging enabled). */
-export interface LogLine {
-  time?: string;
-  timestamp?: string;
-  level?: string;
-  model?: string;
-  status?: number;
-  message?: string;
-  [key: string]: unknown;
+/** GET /client-info: where tools connect, and what is running. */
+export interface ClientInfo {
+  client_base_url: string;
+  /** False when nothing answers for VibeRouter at client_base_url, so tools cannot connect. */
+  client_port_ok: boolean;
+  version: string;
+  platform: 'darwin' | 'windows' | 'linux';
+}
+
+/** One failed request saved on disk (GET /request-error-logs → files[]). */
+export interface ErrorLogFile {
+  name: string;
+  size: number;
+  /** Unix seconds. */
+  modified: number;
 }
 
 /** One model in the routing catalog (GET /routing/models → models[]). */

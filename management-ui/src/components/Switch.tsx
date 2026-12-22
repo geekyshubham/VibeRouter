@@ -1,14 +1,16 @@
-/* Switch — an accessible on/off toggle (role="switch"). */
+/* Switch — an accessible on/off toggle (role="switch"). `busy` ignores presses
+   while a change is being saved but keeps keyboard focus, which `disabled`
+   would drop. */
 export default function Switch({
   checked,
   onChange,
   label,
-  disabled,
+  busy,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
-  disabled?: boolean;
+  busy?: boolean;
 }) {
   return (
     <button
@@ -17,8 +19,8 @@ export default function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
+      aria-disabled={busy || undefined}
+      onClick={() => !busy && onChange(!checked)}
     />
   );
 }
