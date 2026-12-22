@@ -92,8 +92,8 @@ actor KiroAccountPool {
             failures[key($0, model: "*")] ?? failures[key($0, model: model)]
         }.filter { $0.until > now }.min { $0.until < $1.until }
         guard let failure else {
-            return .failure(status: 401, message: "No usable enabled Kiro credentials. Add or sign in to a Kiro account in VibeRouter.")
+            return .failure(status: 401, message: "No Kiro account is signed in. Add one in VibeRouter, or sign in again.")
         }
-        return .failure(status: failure.status, message: "All available Kiro accounts were tried or are cooling down for \(model). Last error: \(failure.message)")
+        return .failure(status: failure.status, message: failure.message)
     }
 }

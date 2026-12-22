@@ -565,11 +565,15 @@ enum KiroDirectProvider {
     }
 
     static let maxRequestBytes = 900_000
+    /// Carries `KiroOutputLimit` fields to `postKiro`, which removes them before sending.
+    private static let limitsKey = "__limits"
 
     static func requestPayload(conversationState: [String: Any]) -> [String: Any] {
         var state = conversationState
         let effort = state.removeValue(forKey: "__effort") as? [String: Any]
+        let limits = state.removeValue(forKey: limitsKey)
         var payload: [String: Any] = ["conversationState": state]
+        if let limits { payload[limitsKey] = limits }
         if let effort, !effort.isEmpty {
             payload["additionalModelRequestFields"] = effort
         }
@@ -582,7 +586,13 @@ enum KiroDirectProvider {
 
     /// Count the local conversation, rather than the reduced upstream window.
     static func estimatedInputTokens(conversationState: [String: Any], systemPrompt: String) -> Int {
-        estimatedTokens(payloadBytes: payloadByteCount(requestPayload(conversationState: conversationState)))
+        // An image costs the model about 1,600 tokens however long its base64 form is.
+        let entries = (conversationState["history"] as? [[String: Any]] ?? [])
+            + [conversationState["currentMessage"] as? [String: Any] ?? [:]]
+        let images = entries.flatMap { ($0["userInputMessage"] as? [String: Any])?["images"] as? [[String: Any]] ?? [] }
+        let imageBytes = images.reduce(0) { $0 + (($1["source"] as? [String: Any])?["bytes"] as? String ?? "").utf8.count }
+        let bytes = payloadByteCount(requestPayload(conversationState: conversationState)) - imageBytes
+        return estimatedTokens(payloadBytes: bytes) + images.count * 1_600
     }
 
     static func translateRequest(anthropicBody: String) -> TranslatedRequest? {
@@ -594,7 +604,8 @@ enum KiroDirectProvider {
 
         let stream = (root["stream"] as? Bool) ?? false
         let systemText = systemPrompt(from: root["system"])
-        let tools = toolSpecifications(from: root["tools"])
+        let choice = toolChoice(from: root["tool_choice"], tools: toolSpecifications(from: root["tools"]))
+        let tools = choice.tools
 
         func imageCount(_ blocks: Any?) -> Int {
             guard let blocks = blocks as? [[String: Any]] else { return 0 }
@@ -602,9 +613,14 @@ enum KiroDirectProvider {
         }
         let count = messages.reduce(0) { $0 + imageCount($1["content"]) }
         let imageBudget = min(180_000, 450_000 / max(1, count))
-        var turns: [Turn] = messages.compactMap { Turn(message: $0, imageBudget: imageBudget) }
+        // Only the newest message is refused over an attachment. An older one would
+        // otherwise make every later turn of the conversation fail too.
+        let newest = messages.lastIndex { $0["role"] as? String == "user" }
+        var turns: [Turn] = messages.enumerated().compactMap {
+            Turn(message: $1, imageBudget: imageBudget, isNewest: $0 == newest)
+        }
         guard !turns.isEmpty else { return nil }
-        let validationError = turns.compactMap(\.validationError).first
+        let validationError = unsupportedSetting(in: root) ?? choice.error ?? turns.compactMap(\.validationError).first
 
         // Kiro rebuilds the conversation from scratch on every call, so the
         // system prompt rides on the first user turn and stays stable.
@@ -627,6 +643,9 @@ enum KiroDirectProvider {
 
         let currentIndex = merged.lastIndex(where: { $0.role == "user" }) ?? (merged.count - 1)
         var current = merged[currentIndex]
+        if !choice.instruction.isEmpty {
+            current.text += (current.text.isEmpty ? "" : "\n\n") + choice.instruction
+        }
         var history = repairHistory(Array(merged[..<currentIndex]), currentResults: current.toolResults)
 
         // The current user turn's results need matching uses in the last
@@ -685,6 +704,8 @@ enum KiroDirectProvider {
         if !effortFields.isEmpty {
             conversationState["__effort"] = effortFields
         }
+        let limits = KiroOutputLimit.fields(from: root)
+        if !limits.isEmpty { conversationState[limitsKey] = limits }
 
         return TranslatedRequest(
             conversationState: conversationState,
@@ -694,6 +715,43 @@ enum KiroDirectProvider {
             systemPrompt: systemText,
             validationError: validationError
         )
+    }
+
+    /// Kiro has no control for these. Saying so beats answering as if they had been applied.
+    /// Values that match the default change nothing, so they pass.
+    static func unsupportedSetting(in root: [String: Any]) -> String? {
+        func differs(_ key: String, from standard: Double) -> Bool {
+            (root[key] as? NSNumber).map { $0.doubleValue != standard } ?? false
+        }
+        let name: String
+        if differs("temperature", from: 1) { name = "temperature" }
+        else if differs("top_p", from: 1) { name = "top_p" }
+        else if root["top_k"] is NSNumber { name = "top_k" }
+        else { return nil }
+        return "Kiro models do not support the \(name) setting. Remove it in your tool, or choose a model from another provider."
+    }
+
+    /// Kiro cannot be forced to call a tool, so the choice is written into the turn and
+    /// the tool list is narrowed to what the client allows.
+    static func toolChoice(
+        from raw: Any?, tools: [[String: Any]]
+    ) -> (tools: [[String: Any]], instruction: String, error: String?) {
+        guard let choice = raw as? [String: Any], let type = choice["type"] as? String else { return (tools, "", nil) }
+        let single = choice["disable_parallel_tool_use"] as? Bool == true && !tools.isEmpty ? "Call at most one tool." : ""
+        switch type {
+        case "none":
+            return ([], "", nil)
+        case "any":
+            guard !tools.isEmpty else { return (tools, "", "This request requires a tool call but lists no tools.") }
+            return (tools, ["You must answer by calling one of the available tools.", single].filter { !$0.isEmpty }.joined(separator: " "), nil)
+        case "tool":
+            let name = choice["name"] as? String ?? ""
+            let match = tools.filter { ($0["toolSpecification"] as? [String: Any])?["name"] as? String == name }
+            guard !match.isEmpty else { return (tools, "", "This request requires the tool \"\(name)\" but does not list it.") }
+            return (match, ["You must answer by calling the tool \"\(name)\".", single].filter { !$0.isEmpty }.joined(separator: " "), nil)
+        default:
+            return (tools, single, nil)
+        }
     }
 
     /// Claude Code sends `output_config.effort` (and adaptive thinking) on the
@@ -747,55 +805,77 @@ enum KiroDirectProvider {
 
     struct Turn {
         var role: String
-        var text: String
+        var text = ""
         var toolUses: [[String: Any]] = []
         var toolResults: [[String: Any]] = []
         var images: [[String: Any]] = []
         var validationError: String?
 
-        init?(message: [String: Any], imageBudget: Int = 180_000) {
-            guard let role = message["role"] as? String, role == "user" || role == "assistant" else { return nil }
-            self.role = role
-            var text = ""
+        init?(message: [String: Any], imageBudget: Int = 180_000, isNewest: Bool = true) {
+            switch message["role"] as? String {
+            case "user": role = "user"
+            case "assistant": role = "assistant"
+            case "system", "developer":
+                // Kiro has no system role, so instructions added later ride on a user turn.
+                let instruction = KiroDirectProvider.systemPrompt(from: message["content"])
+                guard !instruction.isEmpty else { return nil }
+                role = "user"
+                text = "[System instruction]\n" + instruction
+                return
+            default: return nil
+            }
             if let plain = message["content"] as? String {
                 text = plain
-            } else if let blocks = message["content"] as? [[String: Any]] {
-                for block in blocks {
-                    switch block["type"] as? String {
-                    case "text":
-                        if let value = block["text"] as? String { text += value }
-                    case "image":
-                        do { images.append(try KiroImage.translate(block, maxBytes: imageBudget)) }
-                        catch { validationError = error.localizedDescription }
-                    case "tool_use":
-                        if let id = block["id"] as? String, let name = block["name"] as? String {
-                            toolUses.append([
-                                "toolUseId": id,
-                                "name": name,
-                                "input": block["input"] as? [String: Any] ?? [:],
-                            ])
-                        }
-                    case "tool_result":
-                        if let id = block["tool_use_id"] as? String {
-                            if let content = block["content"] as? [[String: Any]] {
-                                for image in content where image["type"] as? String == "image" {
-                                    do { images.append(try KiroImage.translate(image, maxBytes: imageBudget)) }
-                                    catch { validationError = error.localizedDescription }
-                                }
-                            }
-                            let isError = (block["is_error"] as? Bool) ?? false
-                            toolResults.append([
-                                "toolUseId": id,
-                                "status": isError ? "error" : "success",
-                                "content": [["text": KiroDirectProvider.toolResultText(block["content"])]],
-                            ])
-                        }
-                    default:
-                        break
+                return
+            }
+            for block in message["content"] as? [[String: Any]] ?? [] {
+                switch block["type"] as? String {
+                case "text":
+                    text += block["text"] as? String ?? ""
+                case "image":
+                    do { images.append(try KiroImage.translate(block, maxBytes: imageBudget)) }
+                    catch { leaveOut("image", error, isNewest) }
+                case "document":
+                    do { addParagraph(try KiroDocument.text(block)) }
+                    catch { leaveOut("document", error, isNewest) }
+                case "search_result":
+                    addParagraph(KiroDirectProvider.searchResultText(block))
+                case "tool_use":
+                    if let id = block["id"] as? String, let name = block["name"] as? String {
+                        toolUses.append([
+                            "toolUseId": id,
+                            "name": name,
+                            "input": block["input"] as? [String: Any] ?? [:],
+                        ])
                     }
+                case "tool_result":
+                    if let id = block["tool_use_id"] as? String {
+                        let result = KiroDirectProvider.toolResult(block["content"], imageBudget: imageBudget)
+                        images += result.images
+                        let isError = (block["is_error"] as? Bool) ?? false
+                        toolResults.append([
+                            "toolUseId": id,
+                            "status": isError ? "error" : "success",
+                            "content": [["text": result.text]],
+                        ])
+                    }
+                default:
+                    // An assistant's thinking and server tool blocks only make sense to the
+                    // provider that wrote them; its text already carries the outcome.
+                    guard role == "user" else { continue }
+                    let type = block["type"] as? String ?? "attachment"
+                    leaveOut("attachment", KiroDocument.Unreadable("Kiro cannot read this attachment (\(type)). Remove it and send the message again."), isNewest)
                 }
             }
-            self.text = text
+        }
+
+        private mutating func addParagraph(_ paragraph: String) {
+            text += (text.isEmpty ? "" : "\n\n") + paragraph
+        }
+
+        private mutating func leaveOut(_ kind: String, _ error: Error, _ isNewest: Bool) {
+            if isNewest { validationError = validationError ?? error.localizedDescription }
+            else { addParagraph("[An earlier \(kind) could not be read and was left out.]") }
         }
     }
 
@@ -915,25 +995,44 @@ enum KiroDirectProvider {
     private static func shortened(_ text: String, limit: Int) -> String {
         guard text.utf8.count > limit else { return text }
         let head = limit * 3 / 4
-        return String(decoding: text.utf8.prefix(head), as: UTF8.self) + "\n[Earlier content omitted]\n"
+        return String(decoding: text.utf8.prefix(head), as: UTF8.self) + "\n[Part of this output omitted]\n"
             + String(decoding: text.utf8.suffix(limit - head), as: UTF8.self)
     }
 
-    static func toolResultText(_ raw: Any?) -> String {
-        if let text = raw as? String { return text }
-        if let blocks = raw as? [[String: Any]] {
-            let parts = blocks.compactMap { block -> String? in
-                if let text = block["text"] as? String { return text }
-                if let nested = block["content"] as? String { return nested }
-                return nil
+    /// Text for the model, with images moved out to where Kiro reads them. An attachment that
+    /// cannot be read is described instead of refused, because the model can act on that.
+    static func toolResult(_ raw: Any?, imageBudget: Int) -> (text: String, images: [[String: Any]]) {
+        if let text = raw as? String { return (text, []) }
+        guard let blocks = raw as? [[String: Any]] else { return (jsonText(raw), []) }
+        var images: [[String: Any]] = []
+        let parts = blocks.map { block -> String in
+            switch block["type"] as? String {
+            case "image":
+                do {
+                    images.append(try KiroImage.translate(block, maxBytes: imageBudget))
+                    return "[Image attached]"
+                } catch { return "[Image left out: \(error.localizedDescription)]" }
+            case "document":
+                do { return try KiroDocument.text(block) }
+                catch { return "[Document left out: \(error.localizedDescription)]" }
+            case "search_result":
+                return searchResultText(block)
+            default:
+                return block["text"] as? String ?? block["content"] as? String ?? jsonText(block)
             }
-            if !parts.isEmpty { return parts.joined(separator: "\n") }
         }
-        if let raw, let data = try? JSONSerialization.data(withJSONObject: raw),
-           let text = String(data: data, encoding: .utf8) {
-            return text
-        }
-        return ""
+        return (parts.joined(separator: "\n"), images)
+    }
+
+    static func searchResultText(_ block: [String: Any]) -> String {
+        [block["title"] as? String, block["source"] as? String, systemPrompt(from: block["content"])]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private static func jsonText(_ raw: Any?) -> String {
+        guard let raw, JSONSerialization.isValidJSONObject(raw),
+              let data = try? JSONSerialization.data(withJSONObject: raw) else { return "" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     private static func userInputMessage(_ turn: Turn, model: String, tools: [[String: Any]]) -> [String: Any] {
@@ -1079,7 +1178,10 @@ enum KiroDirectProvider {
             var completed = false
         }
 
-        var stopReason: String { toolCalls.isEmpty ? "end_turn" : "tool_use" }
+        /// Why the reply was cut short, when it was.
+        var cutReason: String?
+        var stopSequence: String?
+        var stopReason: String { cutReason ?? (toolCalls.isEmpty ? "end_turn" : "tool_use") }
         var estimatedOutputTokens: Int {
             let chars = text.utf8.count + reasoningChars
                 + toolCalls.reduce(0) { $0 + $1.argumentsJSON.utf8.count }
@@ -1093,6 +1195,10 @@ enum KiroDirectProvider {
         var byID: [String: AssembledReply.ToolCall] = [:]
 
         for frame in frames {
+            if let reason = (frame.payload["stopReason"] ?? frame.payload["stop_reason"]) as? String,
+               reason.lowercased() == "max_tokens" {
+                reply.cutReason = "max_tokens"
+            }
             switch frame.eventType {
             case "assistantResponseEvent":
                 if let content = frame.payload["content"] as? String { reply.text += content }
@@ -1281,7 +1387,7 @@ enum KiroDirectProvider {
             "model": model,
             "content": content,
             "stop_reason": reply.stopReason,
-            "stop_sequence": NSNull(),
+            "stop_sequence": reply.stopSequence as Any? ?? NSNull(),
             "usage": usageJSON(usage, includeOutput: true),
         ]
     }
@@ -1349,7 +1455,7 @@ enum KiroDirectProvider {
 
         out += event("message_delta", [
             "type": "message_delta",
-            "delta": ["stop_reason": reply.stopReason, "stop_sequence": NSNull()],
+            "delta": ["stop_reason": reply.stopReason, "stop_sequence": reply.stopSequence as Any? ?? NSNull()],
             "usage": ["output_tokens": usage.outputTokens],
         ])
         out += event("message_stop", ["type": "message_stop"])
@@ -1387,6 +1493,44 @@ enum KiroDirectProvider {
         pool: KiroAccountPool = .shared,
         readCandidates: (Credential?) async -> [KiroAccountPool.Candidate] = { await accountCandidates(forceRefresh: $0) },
         post: AccountPost = postAccount
+    ) async -> CallResult {
+        let result = await sendToPool(
+            conversationState: conversationState, systemPrompt: systemPrompt, onFrame: onFrame,
+            pool: pool, readCandidates: readCandidates, post: post
+        )
+        guard case .failure(let status, let message) = result else { return result }
+        let plain = plainMessage(status: status, message: message)
+        if plain != message { NSLog("[Kiro] Request failed (%d): %@", status, message) }
+        return .failure(status: status, message: plain)
+    }
+
+    /// Kiro's errors are JSON with internal codes. Our own messages pass through.
+    static func plainMessage(status: Int, message: String) -> String {
+        let upper = message.uppercased()
+        if upper.contains("MONTHLY_REQUEST_COUNT") || upper.contains("MONTHLY REQUEST LIMIT") || status == 402 {
+            return "This Kiro account has used its monthly allowance. Add another Kiro account in VibeRouter, or wait until it resets."
+        }
+        if upper.contains("INVALID_MODEL_ID") || upper.contains("MODEL_NOT_SUPPORTED") {
+            return "Your Kiro account cannot use this model. Choose another model."
+        }
+        if upper.contains("CONTENT_LENGTH_EXCEEDS_THRESHOLD") || upper.contains("PROMPT_TOO_LONG") {
+            return "This conversation is too long for Kiro. Compact it or start a new one, then try again."
+        }
+        guard message.contains("{") || upper.contains("EXCEPTION") || message.isEmpty else { return message }
+        switch status {
+        case 401, 403: return "Kiro did not accept this sign-in. Sign in to Kiro again in VibeRouter."
+        case 429: return "Kiro is limiting requests right now. Wait a minute, then try again."
+        case 400..<500: return "Kiro did not accept this request. Start a new conversation or choose another model. VibeRouter's log has the details."
+        default: return "Kiro had a problem while answering. Try again."
+        }
+    }
+
+    private static func sendToPool(
+        conversationState: [String: Any], systemPrompt: String,
+        onFrame: FrameSink?,
+        pool: KiroAccountPool,
+        readCandidates: (Credential?) async -> [KiroAccountPool.Candidate],
+        post: AccountPost
     ) async -> CallResult {
         var candidates = await readCandidates(nil)
         let current = conversationState["currentMessage"] as? [String: Any]
@@ -1476,28 +1620,49 @@ enum KiroDirectProvider {
         let hasCurrentResults = !(currentContext["toolResults"] as? [[String: Any]] ?? []).isEmpty
         let minimumHistory = hasCurrentResults ? 2 : 0
 
-        while payloadByteCount(result) > maxBytes && history.count > minimumHistory {
-            guard history.count >= 2 else { break }
-            history.removeFirst(2)
-            if !history.isEmpty {
-                var first = history[0]["userInputMessage"] as? [String: Any] ?? [:]
-                if var context = first["userInputMessageContext"] as? [String: Any] {
+        let total = payloadByteCount(result)
+        if total > maxBytes, history.count > minimumHistory {
+            /// The turn at `index` as it must look once it opens the history.
+            func opening(_ index: Int) -> [String: Any] {
+                var user = history[index]["userInputMessage"] as? [String: Any] ?? [:]
+                if var context = user["userInputMessageContext"] as? [String: Any] {
                     context.removeValue(forKey: "toolResults")
-                    if context.isEmpty { first.removeValue(forKey: "userInputMessageContext") }
-                    else { first["userInputMessageContext"] = context }
+                    user["userInputMessageContext"] = context.isEmpty ? nil : context
                 }
-                let text = (first["content"] as? String ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = (user["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 // A tool-result-only turn cannot begin a Kiro history. Give
                 // the remaining assistant a plain user turn to answer.
-                let keptText = text.isEmpty ? "Earlier tool output was omitted." : text
-                first["content"] = systemPrompt.isEmpty ? keptText : systemPrompt + "\n\n" + keptText
-                history[0]["userInputMessage"] = first
+                user["content"] = text.isEmpty ? "Earlier tool output was omitted." : text
+                return ["userInputMessage": user]
             }
-            if history.isEmpty, !systemPrompt.isEmpty,
-               var user = current["userInputMessage"] as? [String: Any] {
-                let text = user["content"] as? String ?? ""
-                user["content"] = systemPrompt + "\n\n" + text
+            // Each turn is measured once. Measuring the whole request after every removal
+            // took half a minute on long conversations.
+            let prefix = systemPrompt.isEmpty ? "" : systemPrompt + "\n\n"
+            let prefixBytes = payloadByteCount(["": prefix]) - payloadByteCount(["": ""])
+            let sizes = history.map(payloadByteCount)
+            var keptBytes = sizes.reduce(0, +) + max(0, sizes.count - 1)
+            let otherBytes = total - keptBytes
+            var removed = 0
+            var size = total
+            while size > maxBytes, history.count - removed > minimumHistory, history.count - removed >= 2 {
+                keptBytes -= sizes[removed] + sizes[removed + 1] + 2
+                removed += 2
+                size = removed == history.count
+                    ? otherBytes + prefixBytes
+                    : otherBytes + keptBytes - sizes[removed] + payloadByteCount(opening(removed)) + prefixBytes
+            }
+            if removed == 0 {
+                // Nothing can be dropped, and the first turn already carries the system prompt.
+            } else if removed < history.count {
+                var first = opening(removed)
+                var user = first["userInputMessage"] as? [String: Any] ?? [:]
+                user["content"] = prefix + (user["content"] as? String ?? "")
+                first["userInputMessage"] = user
+                history = [first] + history[(removed + 1)...]
+            } else {
+                history = []
+                var user = currentUser
+                user["content"] = prefix + (user["content"] as? String ?? "")
                 current["userInputMessage"] = user
             }
             state["history"] = history
@@ -1538,6 +1703,8 @@ enum KiroDirectProvider {
         url: URL, token: String, credential: Credential, payload: [String: Any],
         onFrame: @escaping (Frame) async throws -> Void
     ) async -> CallResult {
+        var payload = payload
+        var limit = KiroOutputLimit(payload.removeValue(forKey: limitsKey) as? [String: Any])
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
             return .failure(status: 500, message: "Could not build the Kiro request")
         }
@@ -1559,11 +1726,8 @@ enum KiroDirectProvider {
                     if data.count >= 64_000 { break }
                     data.append(byte)
                 }
-                let text = String(data: data, encoding: .utf8) ?? "Kiro request failed"
-                let friendly = text.contains("MONTHLY_REQUEST_COUNT")
-                    ? "Kiro monthly request limit reached on this login"
-                    : text
-                return .failure(status: http.statusCode, message: friendly)
+                // Kept as sent: `send` and the account pool look for Kiro's codes in it.
+                return .failure(status: http.statusCode, message: String(decoding: data, as: UTF8.self))
             }
             var decoder = KiroEventDecoder()
             var frames: [Frame] = []
@@ -1571,13 +1735,25 @@ enum KiroDirectProvider {
                 try Task.checkCancellation()
                 if let frame = try decoder.append(byte) {
                     if let failure = KiroEventDecoder.failure(frame) { return failure }
-                    frames.append(frame)
-                    try await onFrame(frame)
+                    let visible = limit.admit(frame)
+                    frames.append(visible)
+                    try await onFrame(visible)
+                    if limit.reached { bytes.task.cancel(); break }
                 }
             }
-            try decoder.finish()
+            if !limit.reached { try decoder.finish() }
+            if let rest = limit.flush() {
+                frames.append(rest)
+                try await onFrame(rest)
+            }
             var reply = assemble(frames: frames)
-            guard !reply.text.isEmpty || !reply.toolCalls.isEmpty else {
+            if let reason = limit.stopReason {
+                reply.cutReason = reason
+                reply.stopSequence = limit.stopSequence
+            }
+            // A call cut off by the limit is expected, and must not run half-written.
+            if reply.cutReason != nil { reply.toolCalls.removeAll { !$0.completed } }
+            guard !reply.text.isEmpty || !reply.toolCalls.isEmpty || reply.cutReason != nil else {
                 return .failure(status: 502, message: "Kiro returned an empty response. Retry the turn.")
             }
             for index in reply.toolCalls.indices {
