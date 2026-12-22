@@ -1,0 +1,17 @@
+name: Idea
+description: Suggest a change
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "**Issues are public. Do not paste tokens, API keys or login files.**"
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
