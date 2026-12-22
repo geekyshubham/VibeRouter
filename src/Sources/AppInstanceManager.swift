@@ -90,8 +90,7 @@ enum AppInstanceManager {
     }
 
     static func defaultDataDirectory(provider: ServiceType, instanceID: String) -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/VibeRouter/instances")
+        instancesDirectory
             .appendingPathComponent(provider.rawValue)
             .appendingPathComponent(instanceID)
     }
@@ -107,8 +106,7 @@ enum AppInstanceManager {
     static func save(_ instances: [ManagedAppInstance]) -> Bool {
         do {
             let data = try JSONEncoder().encode(instances)
-            try data.write(to: storeURL, options: [.atomic])
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storeURL.path)
+            try PrivateFile.write(data, to: storeURL)
             return true
         } catch {
             NSLog("[AppInstances] Failed to save: %@", error.localizedDescription)
@@ -123,23 +121,6 @@ enum AppInstanceManager {
         } else {
             list.append(instance)
         }
-        save(list)
-    }
-
-    static func delete(_ instance: ManagedAppInstance) {
-        // Hand the instance's newest Claude login back first; once the instance
-        // is gone VibeRouter renews the account again and needs that token.
-        if instance.serviceType == .claude, surface(of: instance) == .terminal,
-           case .signedIn(let session) = InstanceSessions.claudeSession(
-               home: .init(configDir: URL(fileURLWithPath: instance.userDataDir)), waitingUpTo: 10, fresh: true) {
-            InstanceSessions.reclaimClaudeSession(session, authDirectory: authDirectory)
-        }
-        if instance.serviceType == .codex,
-           let session = InstanceSessions.codexPayload(home: URL(fileURLWithPath: instance.userDataDir)) {
-            reclaimCodexSession(session)
-        }
-        var list = load()
-        list.removeAll { $0.id == instance.id }
         save(list)
     }
 
@@ -251,7 +232,7 @@ enum AppInstanceManager {
                     return .failure(message: "Bound account file \(fileName) is missing. Re-bind it in Instances.")
                 }
                 do {
-                    try prepareAccount(for: instance, type: type, authFile: authFile, dataDir: dataDir)
+                    try await prepareAccount(for: instance, type: type, authFile: authFile, dataDir: dataDir)
                 } catch {
                     return .failure(message: error.localizedDescription)
                 }
@@ -267,22 +248,22 @@ enum AppInstanceManager {
     }
 
     private static func prepareAccount(for instance: ManagedAppInstance, type: ServiceType,
-                                       authFile: URL, dataDir: URL) throws {
+                                       authFile: URL, dataDir: URL) async throws {
         switch type {
         case .codex:
             try prepareCodex(instance, authFile: authFile, home: dataDir)
         case .claude:
-            try prepareClaudeCode(instance, authFile: authFile, home: InstanceSessions.ClaudeHome(configDir: dataDir))
+            try await prepareClaudeCode(instance, authFile: authFile, home: InstanceSessions.ClaudeHome(configDir: dataDir))
         default:
             guard let payload = NativeUsageFetcher.readAuthPayload(at: authFile) else { throw InjectionError.missingToken }
-            try inject(payload, type: type, into: dataDir)
+            try inject(TokenRefreshService.flattenedAuth(payload), type: type, into: dataDir)
         }
     }
 
     /// A Codex seat may be signed in to one client at a time: OpenAI rotates its
     /// refresh token on every renewal and revokes the family when an old one returns.
     /// Copy a Codex instance's login onto the matching VibeRouter files when it is newer.
-    private static func reclaimCodexSession(_ session: [String: Any]) {
+    static func reclaimCodexSession(_ session: [String: Any]) {
         guard let files = try? FileManager.default.contentsOfDirectory(at: authDirectory, includingPropertiesForKeys: nil)
         else { return }
         for file in files where file.pathExtension == "json"
@@ -319,7 +300,7 @@ enum AppInstanceManager {
     /// Claude Code in an instance owns the login it holds, as the main Claude Code
     /// does: VibeRouter parks the account's refresh token and follows the instance.
     private static func prepareClaudeCode(_ instance: ManagedAppInstance, authFile: URL,
-                                          home: InstanceSessions.ClaudeHome) throws {
+                                          home: InstanceSessions.ClaudeHome) async throws {
         let current: [String: Any]?
         switch InstanceSessions.claudeSession(home: home, waitingUpTo: 20, fresh: true) {
         case .unreadable:
@@ -330,54 +311,41 @@ enum AppInstanceManager {
             current = session
             InstanceSessions.reclaimClaudeSession(session, authDirectory: authDirectory)
         }
-        guard var payload = NativeUsageFetcher.readAuthPayload(at: authFile).map(TokenRefreshService.flattenedAuth) else {
-            throw InjectionError.missingToken
-        }
+        await ClaudeAccountIdentity.identifyFiles(in: authDirectory, native: NativeUsageFetcher.readClaudeAppPayload())
+        guard let original = NativeUsageFetcher.readAuthPayload(at: authFile) else { throw InjectionError.missingToken }
+        var payload = TokenRefreshService.flattenedAuth(original)
         let label = accountLabel(payload)
-        if let main = NativeUsageFetcher.claudeCodeAccount(), AccountCredentialIdentity.sameAccount(payload, main) {
+        if let main = NativeUsageFetcher.readClaudeAppPayload() ?? NativeUsageFetcher.claudeCodeAccount(),
+           ClaudeAccountIdentity.mayHold(file: payload, native: main) {
             throw InjectionError.sharedLogin("\(label) is the account your main Claude Code is signed in to. One Claude login can't run in two places, because Anthropic renews it for only one client. Bind a different account, or switch the main Claude Code to another account first.")
         }
         if let other = claudeHomes(excluding: instance)
             .first(where: { InstanceSessions.claudeOwner(of: payload, homes: [$0.home]) != nil }) {
             throw InjectionError.sharedLogin("\(label) is already signed in to Claude Code instance \(other.instance.name). Bind a different account, or delete that instance first.")
         }
-        if let current, AccountCredentialIdentity.sameAccount(current, payload) {
+        if let current, ClaudeAccountIdentity.isSameLogin(file: payload, native: current) {
             return // Same account: the instance already holds its newest login.
         }
 
         guard let access = stringValue(payload, keys: ["access_token"]) else { throw InjectionError.missingToken }
         guard let refresh = TokenRefreshService.refreshToken(from: payload)
-            ?? stringValue(payload, keys: [TokenRefreshService.parkedRefreshTokenKey]) else {
+            ?? stringValue(payload, keys: [TokenRefreshService.parkedRefreshTokenKey]),
+              let session = ClaudeCodeStore.session(from: payload) else {
             throw InjectionError.missingRefreshToken(label)
         }
-        var oauth: [String: Any] = [
-            "accessToken": access,
-            "refreshToken": refresh,
-            "scopes": ["user:inference", "user:profile", "user:sessions:claude_code"],
-        ]
-        if let expiry = expiryMillis(payload) { oauth["expiresAt"] = expiry }
-        if let plan = stringValue(payload, keys: ["subscriptionType", "plan_type"]) { oauth["subscriptionType"] = plan }
-        let credentials: [String: Any] = ["claudeAiOauth": oauth]
-        let data = try JSONSerialization.data(withJSONObject: credentials, options: [.sortedKeys])
-        let user = ProcessInfo.processInfo.environment["USER"] ?? NSUserName()
-        // Claude Code reads its Keychain item first, so the file alone would
-        // leave an older login in charge.
-        guard NativeKeychain.write(data, service: home.keychainService, account: user, waitingUpTo: 20) else {
-            throw InjectionError.sharedLogin("Could not save the login to this instance's Claude Code Keychain entry. Unlock the login Keychain and try again.")
+        if payload[ClaudeAccountIdentity.oauthAccountKey] == nil, let profile = await ClaudeAccountIdentity.fetchProfile(access: access),
+           !AccountCredentialIdentity.hasConflict(payload, profile) {
+            ClaudeAccountIdentity.adoptDetails(from: profile, onto: &payload)
+        }
+        guard let account = payload[ClaudeAccountIdentity.oauthAccountKey] as? [String: Any] else {
+            throw InjectionError.sharedLogin("Could not look up \(label) at Anthropic. Check your connection, then start the instance again.")
         }
         try FileManager.default.createDirectory(at: home.configDir, withIntermediateDirectories: true)
-        try writePrivateJSON(credentials, to: home.credentialsURL)
-
-        var config = (try? JSONSerialization.jsonObject(with: Data(contentsOf: home.accountURL))) as? [String: Any] ?? [:]
-        var oauthAccount = (config["oauthAccount"] as? [String: Any]) ?? [:]
-        if let email = stringValue(payload, keys: ["email"]) { oauthAccount["emailAddress"] = email }
-        config["oauthAccount"] = oauthAccount
-        if config["hasCompletedOnboarding"] == nil { config["hasCompletedOnboarding"] = true }
-        try writePrivateJSON(config, to: home.accountURL)
+        try ClaudeCodeStore.instance(home).install(session: session, account: account, newConfig: ["hasCompletedOnboarding": true])
 
         // The instance owns the token family from now on.
         TokenRefreshService.parkRefreshToken(refresh, in: &payload)
-        _ = NativeUsageFetcher.writeAuthPayload(payload, to: authFile)
+        _ = AccountFile.replace(original, with: payload, at: authFile)
     }
 
     private static func claudeHomes(excluding instance: ManagedAppInstance) -> [(instance: ManagedAppInstance, home: InstanceSessions.ClaudeHome)] {
@@ -432,17 +400,7 @@ enum AppInstanceManager {
         let access = stringValue(payload, keys: ["access_token"]) ?? ""
         guard !access.isEmpty else { throw InjectionError.missingToken }
         let refresh = stringValue(payload, keys: ["refresh_token"])
-        let expirySeconds: Int = {
-            if let expired = stringValue(payload, keys: ["expired"]),
-               let date = ISO8601DateFormatter().date(from: expired)
-            {
-                return Int(date.timeIntervalSince1970)
-            }
-            if let expiresIn = payload["expires_in"] as? Int, expiresIn > 0 {
-                return Int(Date().addingTimeInterval(TimeInterval(expiresIn)).timeIntervalSince1970)
-            }
-            return Int(Date().addingTimeInterval(3600).timeIntervalSince1970)
-        }()
+        let expirySeconds = Int((TokenRefreshService.accessTokenExpiry(from: payload) ?? Date().addingTimeInterval(3600)).timeIntervalSince1970)
         let db = dataDir.appendingPathComponent("User/globalStorage/state.vscdb")
         do {
             let blob = try NativeSessionManager.buildAntigravityOAuthTokenValue(
@@ -472,23 +430,8 @@ enum AppInstanceManager {
     }
 
     private static func injectCursor(_ payload: [String: Any], into dataDir: URL) throws {
-        let db = dataDir.appendingPathComponent("User/globalStorage/state.vscdb")
-        let access = stringValue(payload, keys: ["access_token", "accessToken"]) ?? ""
-        let refresh = stringValue(payload, keys: ["refresh_token", "refreshToken"]) ?? ""
-        let email = stringValue(payload, keys: ["email", "cachedEmail"]) ?? ""
-        guard !access.isEmpty else { throw InjectionError.missingToken }
-        try VscdbStore.writeString(dbURL: db, key: "cursorAuth/accessToken", value: access)
-        try VscdbStore.writeString(dbURL: db, key: "cursor.accessToken", value: access)
-        if !refresh.isEmpty {
-            try VscdbStore.writeString(dbURL: db, key: "cursorAuth/refreshToken", value: refresh)
-        }
-        if !email.isEmpty {
-            try VscdbStore.writeString(dbURL: db, key: "cursorAuth/cachedEmail", value: email)
-            try VscdbStore.writeString(dbURL: db, key: "cursor.email", value: email)
-        }
-        if let plan = stringValue(payload, keys: ["membership_type", "plan_type"]) {
-            try VscdbStore.writeString(dbURL: db, key: "cursorAuth/stripeMembershipType", value: plan)
-        }
+        guard let rows = CursorState.rows(for: payload) else { throw InjectionError.missingToken }
+        try VscdbStore.writeStrings(dbURL: dataDir.appendingPathComponent("User/globalStorage/state.vscdb"), rows)
     }
 
     private static func injectCursorLikeOAuth(
@@ -527,56 +470,24 @@ enum AppInstanceManager {
         if let refresh = stringValue(payload, keys: ["refresh_token"]) { tokens["refresh_token"] = refresh }
         if let idToken = stringValue(payload, keys: ["id_token"]) { tokens["id_token"] = idToken }
         if let accountID = stringValue(payload, keys: ["account_id"]) { tokens["account_id"] = accountID }
-        let root: [String: Any] = [
-            "auth_mode": "chatgpt",
-            "tokens": tokens,
-            "last_refresh": ISO8601DateFormatter().string(from: Date()),
-        ]
-        try writePrivateJSON(root, to: home.appendingPathComponent("auth.json"))
+        let url = home.appendingPathComponent("auth.json")
+        let root = CodexWorkspaceCredentials.authFile(existing: try PrivateFile.readJSON(at: url), tokens: tokens)
+        try PrivateFile.writeJSON(root, to: url)
         _ = CodexWorkspaceCredentials.writeKeychain(authFileJSON: root, codexHome: home)
     }
 
     /// Gemini CLI keeps everything under `$GEMINI_CLI_HOME/.gemini`.
     private static func injectGemini(_ payload: [String: Any], into home: URL) throws {
-        let access = stringValue(payload, keys: ["access_token"]) ?? ""
-        guard !access.isEmpty else { throw InjectionError.missingToken }
+        guard let creds = NativeSessionManager.geminiCredentials(from: TokenRefreshService.flattenedAuth(payload)) else { throw InjectionError.missingToken }
         let geminiDir = home.appendingPathComponent(".gemini")
-        var creds: [String: Any] = [
-            "access_token": access,
-            "token_type": "Bearer",
-            "scope": "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile openid",
-        ]
-        if let refresh = stringValue(payload, keys: ["refresh_token"]) { creds["refresh_token"] = refresh }
-        if let idToken = stringValue(payload, keys: ["id_token"]) { creds["id_token"] = idToken }
-        if let expiry = expiryMillis(payload) { creds["expiry_date"] = expiry }
-        try writePrivateJSON(creds, to: geminiDir.appendingPathComponent("oauth_creds.json"))
+        try PrivateFile.writeJSON(creds, to: geminiDir.appendingPathComponent("oauth_creds.json"))
         if let email = stringValue(payload, keys: ["email"]) {
-            try writePrivateJSON(["active": email, "old": [String]()], to: geminiDir.appendingPathComponent("google_accounts.json"))
+            try PrivateFile.writeJSON(["active": email, "old": [String]()], to: geminiDir.appendingPathComponent("google_accounts.json"))
         }
         let settings = geminiDir.appendingPathComponent("settings.json")
         if !FileManager.default.fileExists(atPath: settings.path) {
-            try writePrivateJSON(["security": ["auth": ["selectedType": "oauth-personal"]]], to: settings)
+            try PrivateFile.writeJSON(["security": ["auth": ["selectedType": "oauth-personal"]]], to: settings)
         }
-    }
-
-    private static func writePrivateJSON(_ json: [String: Any], to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: url, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    }
-
-    private static func expiryMillis(_ payload: [String: Any]) -> Int64? {
-        let formatter = ISO8601DateFormatter()
-        for key in ["expired", "expires_at", "expiry"] {
-            if let text = stringValue(payload, keys: [key]) {
-                if let date = formatter.date(from: text) { return Int64(date.timeIntervalSince1970 * 1000) }
-                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                if let date = formatter.date(from: text) { return Int64(date.timeIntervalSince1970 * 1000) }
-                formatter.formatOptions = [.withInternetDateTime]
-            }
-        }
-        return TokenRefreshService.accessTokenExpiry(from: payload).map { Int64($0.timeIntervalSince1970 * 1000) }
     }
 
     // MARK: - Process

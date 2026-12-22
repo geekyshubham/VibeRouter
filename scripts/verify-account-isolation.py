@@ -17,12 +17,13 @@ objects = [str(p) for target in ["CLIProxyMenuBar", "Yams", "CYaml"]
 compiler = ["swiftc", "-parse-as-library", "-I", str(build / "Modules"),
             "-I", str(root / "src/.build/checkouts/Yams/Sources/CYaml/include"),
             "-F", str(build), "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", str(build)]
-test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests", "KiroProfileArnTests", "T3AntigravityInstancesTests", "OAuthCallbackPasteTests", "UsagePromotionTests", "LocalRequestGuardTests", "FoundationTests"]
+test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests", "KiroProfileArnTests", "T3AntigravityInstancesTests", "OAuthCallbackPasteTests", "UsagePromotionTests", "LocalRequestGuardTests", "FoundationTests", "AccountRenewalTests", "ClaudeAccountStoreTests", "AccountSwitchTests", "CodexSeatSwitchTests"]
 test_sources = [(name, (root / f"src/Tests/{name}.swift").read_text()) for name in test_classes]
 methods = [(name, method, asynchronous, throwing) for name, source in test_sources
            for method, asynchronous, throwing in re.findall(r"func (test\w+)\(\)( async)?( throws)?\s*\{", source)]
 shim = r'''
 import Foundation
+@testable import CLIProxyMenuBar
 class XCTestCase {}
 struct XCTSkip: Error {
     let message: String
@@ -79,6 +80,11 @@ calls = "\n".join(
 runner = '''
 @main struct AccountIsolationChecks {
     static func main() async throws {
+        // No case may touch the real app's bookkeeping, even one that forgets to say so.
+        let bookkeeping = FileManager.default.temporaryDirectory.appendingPathComponent("viberouter-bookkeeping-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: bookkeeping) }
+        AccountRenewal.directory = bookkeeping.appendingPathComponent("renewal")
+        AccountHealth.storeURL = bookkeeping.appendingPathComponent("health.json")
 ''' + calls + rf'''
         if failures > 0 {{ exit(1) }}
         print("Passed \({len(methods)} - skips) regression cases; \(skips) opt-in cases skipped")
@@ -96,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix="viberouter-account-verification-") as d
         sources.append(str(test_file))
     subprocess.run([*compiler, *sources, *objects, "-o", str(binary)], check=True)
     subprocess.run([str(binary)], cwd=root, check=True)
-    for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec", "ClaudeLoginExpirySpec"]:
+    for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec", "AntigravityACPTokenSpec", "ClaudeLoginExpirySpec"]:
         spec_source = Path(directory) / f"{name}.swift"
         spec_binary = Path(directory) / name
         spec_source.write_text("@testable import CLIProxyMenuBar\n" + (root / f"src/Verification/{name}.swift").read_text())
