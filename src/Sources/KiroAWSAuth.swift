@@ -48,7 +48,7 @@ enum KiroAWSAuth {
                 }
             }
             let tokens = try await poll(session)
-            var record = authRecord(from: tokens, session: session)
+            var record = await withProfileArn(authRecord(from: tokens, session: session))
             record.merge(await NativeUsageFetcher.kiroAccountMetadata(payload: record)) { _, verified in verified }
             return write(record, authDirectory: authDirectory)
         } catch {
@@ -89,7 +89,45 @@ enum KiroAWSAuth {
         updated["last_refresh"] = isoString(Date())
         updated["auth_method"] = stringValue(payload, keys: ["auth_method", "authMethod"]) ?? "idc"
         updated["provider"] = stringValue(payload, keys: ["provider"]) ?? "AWS"
+        return await withProfileArn(updated)
+    }
+
+    // MARK: - Profile ARN
+
+    /// Identity Center logins need a CodeWhisperer profile ARN on every request.
+    /// Look it up from Kiro itself so an account never depends on kiro-cli for it.
+    /// Builder ID logins have no profile; the record then keeps an empty ARN.
+    static func withProfileArn(_ record: [String: Any]) async -> [String: Any] {
+        guard stringValue(record, keys: ["profile_arn", "profileArn"]) == nil,
+              let access = stringValue(record, keys: ["access_token", "accessToken"])
+        else { return record }
+        let region = stringValue(record, keys: ["region"]) ?? defaultRegion
+        guard let arn = await listProfileArn(accessToken: access, region: region) else { return record }
+        var updated = record
+        updated["profile_arn"] = arn
         return updated
+    }
+
+    static func listProfileArn(accessToken: String, region: String) async -> String? {
+        guard let url = URL(string: "https://codewhisperer.\(region).amazonaws.com/") else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.httpBody = Data("{}".utf8)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/x-amz-json-1.0", forHTTPHeaderField: "Content-Type")
+        request.setValue("AmazonCodeWhispererService.ListAvailableProfiles", forHTTPHeaderField: "x-amz-target")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return profileArn(fromListProfiles: json, region: region)
+    }
+
+    /// Prefer the profile in the login's own region, as kiro-cli does.
+    static func profileArn(fromListProfiles json: [String: Any], region: String) -> String? {
+        let arns = (json["profiles"] as? [[String: Any]] ?? []).compactMap { stringValue($0, keys: ["arn"]) }
+        return arns.first { $0.hasPrefix("arn:aws:codewhisperer:\(region):") } ?? arns.first
     }
 
     static func oidcBase(_ region: String) -> String {
