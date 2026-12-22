@@ -7,6 +7,7 @@ import { createHashRouter, Navigate } from 'react-router-dom';
 import Shell from './components/layout/Shell';
 import OverviewTab from './tabs/OverviewTab';
 import PlaygroundTab from './tabs/PlaygroundTab';
+import ToolsTab from './tabs/ToolsTab';
 import AccountsTab from './tabs/AccountsTab';
 import ModelsTab from './tabs/ModelsTab';
 import KeysTab from './tabs/KeysTab';
@@ -21,6 +22,7 @@ export const router = createHashRouter([
       { index: true, element: <Navigate to="/overview" replace /> },
       { path: 'overview', element: <OverviewTab /> },
       { path: 'playground', element: <PlaygroundTab /> },
+      { path: 'tools', element: <ToolsTab /> },
       { path: 'accounts', element: <AccountsTab /> },
       { path: 'models', element: <ModelsTab /> },
       { path: 'keys', element: <KeysTab /> },

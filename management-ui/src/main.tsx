@@ -4,6 +4,7 @@
    Auth → App. (AuthProvider depends on OnlineProvider; Toast/Confirm render
    their own overlays.)
    ========================================================================== */
+import './lib/session'; // first: takes the sign-in ticket out of the address
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -20,7 +21,10 @@ import { ThemeProvider } from './lib/theme';
 
 const queryClient = new QueryClient({
   defaultOptions: {
+    // The backend is on this computer, so requests must not wait for the internet.
+    mutations: { networkMode: 'always' },
     queries: {
+      networkMode: 'always',
       retry: false,
       staleTime: 15_000,
       refetchOnWindowFocus: false,

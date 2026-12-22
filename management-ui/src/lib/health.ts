@@ -14,6 +14,30 @@ export function accountState(file: AuthFile): AccountState {
   return 'active';
 }
 
+/** What is wrong with an account, in plain words, and whether signing in again fixes it. */
+export function accountProblem(file: AuthFile): { text: string; signIn: boolean } {
+  const raw = (file.status_message ?? '').toLowerCase();
+  if (/deactivated_workspace/.test(raw)) {
+    return { text: 'This workspace was turned off by its owner. Sign in with another workspace, or remove the account.', signIn: true };
+  }
+  if (/quota|rate.?limit|exhausted|usage.?limit|too many requests/.test(raw)) {
+    return { text: 'Usage limit reached. It works again when the limit resets.', signIn: false };
+  }
+  if (/invalid_grant|unauthori[sz]ed|unauthenticated|expired|revoked|authentication|invalid.*token|token.*invalid/.test(raw)) {
+    return { text: 'Sign-in expired. Sign in again.', signIn: true };
+  }
+  if (/payment.?required|subscription|billing/.test(raw)) {
+    return { text: 'The provider refused this account. Check that its plan is active.', signIn: false };
+  }
+  if (/transient|temporar|overloaded|unavailable|timeout|bad gateway/.test(raw)) {
+    return { text: 'The provider had a temporary problem. VibeRouter tries again by itself.', signIn: false };
+  }
+  if (/not.?found/.test(raw)) {
+    return { text: 'This account could not use the last model it was asked for. Other models may still work.', signIn: false };
+  }
+  return { text: 'The last request with this account failed. If it keeps failing, sign in again.', signIn: true };
+}
+
 export const STATE_LABEL: Record<AccountState, string> = {
   active: 'Active',
   issue: 'Needs attention',

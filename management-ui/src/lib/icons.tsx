@@ -278,6 +278,22 @@ export const Icon = {
       <rect width="12" height="12" x="6" y="6" rx="2" />
     </svg>
   ),
+  Download: (p: P) => (
+    <svg {...base(p)}>
+      <path d="M12 3v12m-5-5 5 5 5-5M5 21h14" />
+    </svg>
+  ),
+  Help: (p: P) => (
+    <svg {...base(p)}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.5-3 4M12 17h.01" />
+    </svg>
+  ),
+  Plug: (p: P) => (
+    <svg {...base(p)}>
+      <path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+    </svg>
+  ),
   Logout: (p: P) => (
     <svg {...base(p)}>
       <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />

@@ -27,7 +27,6 @@ const ICONS: Record<string, string> = {
   kiro: iconKiro,
   qwen: iconQwen,
   zai: iconZai,
-  'opencode-go': iconCodex,
 };
 
 export default function ProviderLogo({ provider, size = 32 }: { provider: string | undefined | null; size?: number }) {
@@ -38,7 +37,9 @@ export default function ProviderLogo({ provider, size = 32 }: { provider: string
     width: size,
     height: size,
     background: `color-mix(in oklch, ${tint} 20%, transparent)`,
-    color: tint,
+    // Initials are text, so they need more contrast than the tint gives.
+    color: 'var(--ink)',
+    fontSize: size < 24 ? 9 : undefined,
   };
 
   return (

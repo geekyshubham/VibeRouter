@@ -6,15 +6,8 @@
    ========================================================================== */
 import { useUsageDay } from '../context/UsageDayContext';
 import { useUsageDaily } from '../lib/useUsageDaily';
-import { todayKey } from '../lib/format';
+import { shiftDay, todayKey } from '../lib/format';
 import Icon from '../lib/icons';
-
-/** Shift a local YYYY-MM-DD key by whole days without touching UTC. */
-function shiftDay(key: string, delta: number): string {
-  const [y, m, d] = key.split('-').map(Number);
-  const date = new Date(y, m - 1, d + delta);
-  return `${date.getFullYear()}-${`${date.getMonth() + 1}`.padStart(2, '0')}-${`${date.getDate()}`.padStart(2, '0')}`;
-}
 
 export default function UsageDayPicker() {
   const { day, setDay, resetToToday, isToday } = useUsageDay();

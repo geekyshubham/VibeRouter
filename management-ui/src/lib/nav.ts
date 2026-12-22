@@ -15,6 +15,7 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { to: '/overview', label: 'Overview', hint: 'Status, usage, and setup', Glyph: Icon.Gauge, keywords: 'home dashboard usage spend cost' },
       { to: '/playground', label: 'Playground', hint: 'Send a test request', Glyph: Icon.Sparkles, keywords: 'chat test try prompt' },
+      { to: '/tools', label: 'Tool setup', hint: 'Point your coding tools at VibeRouter', Glyph: Icon.Plug, keywords: 'connect claude code codex opencode factory gemini cursor config client' },
     ],
   },
   {
@@ -28,8 +29,8 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: 'System',
     items: [
-      { to: '/logs', label: 'Logs', hint: 'Recent proxy log lines', Glyph: Icon.Terminal, keywords: 'errors debug trace' },
-      { to: '/settings', label: 'Settings', hint: 'Routing, retries, logging', Glyph: Icon.Settings, keywords: 'config proxy retry debug' },
+      { to: '/logs', label: 'Logs', hint: 'Proxy log and failed requests', Glyph: Icon.Terminal, keywords: 'errors debug trace' },
+      { to: '/settings', label: 'Settings', hint: 'Routing, retries, logging', Glyph: Icon.Settings, keywords: 'config proxy retry debug version help about' },
     ],
   },
 ];

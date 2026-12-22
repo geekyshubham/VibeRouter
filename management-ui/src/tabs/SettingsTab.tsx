@@ -1,32 +1,44 @@
 /* ============================================================================
    SettingsTab — backend configuration in plain-language groups:
-     Routing       account rotation strategy, quota fallbacks, retries
-     Network       upstream HTTP(S) proxy
-     Diagnostics   usage statistics, file logging, request log, debug
-     Providers     OpenAI-compatible upstreams (read-only, from config.yaml)
+     Routing       how accounts take turns, retries
+     Network       outgoing HTTP(S) or SOCKS proxy
+     Diagnostics   file logging, request log, debug
+     Providers     OpenAI-compatible providers (read-only, from config.yaml)
      Appearance    theme
+     About         version, help, releases
    Each control writes its own endpoint with {"value": …} and confirms inline.
    ========================================================================== */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useManagementQuery } from '../lib/useManagementQuery';
+import { hasFailed, useManagementQuery } from '../lib/useManagementQuery';
 import apiClient, { asArray, pluckArray } from '../lib/apiClient';
 import type { BackendConfig, CompatProvider } from '../lib/types';
 import { plural } from '../lib/format';
+import { failed } from '../lib/errors';
+import { HELP_URL, ISSUES_URL, RELEASES_URL } from '../lib/links';
+import { providerMeta } from '../lib/providers';
+import { useBusy } from '../lib/useBusy';
+import { useClientInfo } from '../lib/useConsoleData';
+import { useOptimisticWrite } from '../lib/useOptimisticWrite';
 import Icon from '../lib/icons';
 import PageHeader from '../components/PageHeader';
 import SectionHeader from '../components/SectionHeader';
 import EmptyState from '../components/EmptyState';
 import LoadingBlock from '../components/LoadingBlock';
-import QueryError from '../components/QueryError';
+import QueryError, { StaleNotice } from '../components/QueryError';
 import ProviderLogo from '../components/ProviderLogo';
+import Segmented from '../components/Segmented';
 import Switch from '../components/Switch';
 import { ThemeSwitch } from '../components/layout/Sidebar';
 import { useToast } from '../context/ToastContext';
 
 const CFG = ['mgmt', '/config'];
+const ROTATION = [
+  { id: 'round-robin', label: 'Spread evenly' },
+  { id: 'fill-first', label: 'One at a time' },
+] as const;
 
-function Setting({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
+function Setting({ title, desc, children }: { title: string; desc: string; children: ReactNode }) {
   return (
     <div className="setting">
       <div className="setting-text">
@@ -38,119 +50,88 @@ function Setting({ title, desc, children }: { title: string; desc: string; child
   );
 }
 
+type Field = 'request-retry' | 'logging-to-file' | 'request-log' | 'debug';
+
 export default function SettingsTab() {
-  const qc = useQueryClient();
   const { toast } = useToast();
   const cfg = useManagementQuery<BackendConfig>('/config');
   const compat = useManagementQuery<{ 'openai-compatibility': CompatProvider[] | null }>('/openai-compatibility');
   const providers = pluckArray<CompatProvider>(compat.data, 'openai-compatibility').filter((p) => p && p.name);
+  const { data: client } = useClientInfo();
+  const configPath = client?.platform === 'windows' ? '%USERPROFILE%\\.cli-proxy-api\\config.yaml' : '~/.cli-proxy-api/config.yaml';
+  const { busy, run } = useBusy();
+  const write = useOptimisticWrite<BackendConfig>('/config');
   const c = cfg.data;
 
-  /** Optimistic write to /config's cached copy, then the endpoint. */
-  async function save(path: string, value: unknown, patch: (d: BackendConfig) => BackendConfig, note: string) {
-    const previous = qc.getQueryData<BackendConfig>(CFG);
-    if (previous) qc.setQueryData(CFG, patch(previous));
+  async function save(path: string, value: unknown, apply: (d: BackendConfig) => BackendConfig, revert: (d: BackendConfig) => BackendConfig, note: string) {
     try {
-      await apiClient.patch(path, { value });
+      await run(path, () => write(apply, revert, () => apiClient.patch(path, { value })));
       toast(note, 'ok');
-    } catch {
-      qc.setQueryData(CFG, previous);
-      toast("Couldn't save that setting", 'bad');
-    } finally {
-      void qc.invalidateQueries({ queryKey: CFG });
+    } catch (err) {
+      toast(failed("Couldn't save that setting", err), 'bad');
     }
   }
+  const saveField = (field: Field, value: unknown, note: string) => {
+    const before = c?.[field];
+    return save(`/${field}`, value, (d) => ({ ...d, [field]: value }), (d) => ({ ...d, [field]: before }), note);
+  };
+  const toggle = (field: Field, label: string) => (
+    <Switch checked={Boolean(c?.[field])} label={label} busy={busy.has(`/${field}`)} onChange={(on) => void saveField(field, on, `${label} ${on ? 'on' : 'off'}`)} />
+  );
 
-  const toggle = (path: string, field: keyof BackendConfig & string, label: string) => (next: boolean) =>
-    save(path, next, (d) => ({ ...d, [field]: next }), `${label} ${next ? 'on' : 'off'}`);
-
-  const quota = c?.['quota-exceeded'] ?? {};
   const strategy = c?.routing?.strategy === 'fill-first' ? 'fill-first' : 'round-robin';
+  const setStrategy = (s: string) => (d: BackendConfig) => ({ ...d, routing: { ...d.routing, strategy: s } });
 
   return (
     <section className="view" aria-labelledby="page-title">
-      <PageHeader title="Settings" sub="How the proxy picks accounts, retries failures, and records what it does. Changes apply immediately." />
+      <PageHeader title="Settings" sub="How the proxy picks accounts, retries, and what it records. Changes apply at once." />
+      <StaleNotice what="settings" query={cfg} />
 
       {cfg.isLoading ? (
         <LoadingBlock rows={6} height={64} />
-      ) : cfg.isError || !c ? (
-        <QueryError what="settings" onRetry={() => void cfg.refetch()} />
+      ) : hasFailed(cfg) || !c ? (
+        <QueryError what="settings" query={cfg} />
       ) : (
         <>
           <section className="glass panel" aria-labelledby="routing-title">
             <SectionHeader id="routing-title" Glyph={Icon.Shuffle} title="Routing" />
             <Setting
-              title="Account rotation"
+              title="When several accounts can answer"
               desc={
                 strategy === 'round-robin'
-                  ? 'Spread requests evenly across every matching account.'
-                  : 'Use one account until it runs out, then move to the next.'
+                  ? 'Requests are spread across every matching account, so they run down together.'
+                  : 'One account is used until it runs out, then the next one.'
               }
             >
-              <div className="seg" role="radiogroup" aria-label="Account rotation">
-                {(['round-robin', 'fill-first'] as const).map((s) => (
-                  <button
-                    key={s}
-                    role="radio"
-                    aria-checked={strategy === s}
-                    onClick={() =>
-                      strategy !== s &&
-                      void save('/routing/strategy', s, (d) => ({ ...d, routing: { ...(d.routing ?? {}), strategy: s } }), 'Rotation updated')
-                    }
-                  >
-                    {s === 'round-robin' ? 'Spread evenly' : 'Fill first'}
-                  </button>
-                ))}
-              </div>
-            </Setting>
-            <Setting title="Switch project on quota errors" desc="When a Gemini project hits its quota, retry on another project from the same account.">
-              <Switch
-                checked={Boolean(quota['switch-project'])}
-                label="Switch project on quota errors"
-                onChange={(v) =>
-                  void save('/quota-exceeded/switch-project', v, (d) => ({ ...d, 'quota-exceeded': { ...d['quota-exceeded'], 'switch-project': v } }), `Project switching ${v ? 'on' : 'off'}`)
-                }
+              <Segmented
+                label="When several accounts can answer"
+                value={strategy}
+                options={ROTATION}
+                onChange={(s) => void save('/routing/strategy', s, setStrategy(s), setStrategy(strategy), 'Account rotation saved')}
               />
             </Setting>
-            <Setting title="Fall back to preview models" desc="When a model's quota is exhausted, retry with its preview variant if one exists.">
-              <Switch
-                checked={Boolean(quota['switch-preview-model'])}
-                label="Fall back to preview models"
-                onChange={(v) =>
-                  void save(
-                    '/quota-exceeded/switch-preview-model',
-                    v,
-                    (d) => ({ ...d, 'quota-exceeded': { ...d['quota-exceeded'], 'switch-preview-model': v } }),
-                    `Preview fallback ${v ? 'on' : 'off'}`,
-                  )
-                }
-              />
-            </Setting>
-            <Setting title="Retries" desc="How many times to retry a failed upstream request before giving up (0–10).">
-              <NumberField value={c['request-retry'] ?? 0} onSave={(n) => save('/request-retry', n, (d) => ({ ...d, 'request-retry': n }), 'Retries saved')} />
+            <Setting title="Retries" desc="How many times a failed request is tried again before your tool sees the error. 0 to 10.">
+              <NumberField value={c['request-retry'] ?? 0} onSave={(n) => void saveField('request-retry', n, 'Retries saved')} />
             </Setting>
           </section>
 
           <section className="glass panel" aria-labelledby="network-title">
             <SectionHeader id="network-title" Glyph={Icon.Globe} title="Network" />
-            <Setting title="Upstream proxy" desc="Send provider traffic through an HTTP(S) or SOCKS proxy. Leave empty to connect directly.">
+            <Setting title="Outgoing proxy" desc="Sends provider traffic through an HTTP, HTTPS or SOCKS5 proxy. Leave it empty to connect directly.">
               <ProxyField value={c['proxy-url'] ?? ''} />
             </Setting>
           </section>
 
           <section className="glass panel" aria-labelledby="diag-title">
             <SectionHeader id="diag-title" Glyph={Icon.Activity} title="Diagnostics" />
-            <Setting title="Usage statistics" desc="Count tokens and requests per provider for the usage views.">
-              <Switch checked={Boolean(c['usage-statistics-enabled'])} label="Usage statistics" onChange={toggle('/usage-statistics-enabled', 'usage-statistics-enabled', 'Usage statistics')} />
+            <Setting title="File logging" desc="Keeps the proxy log on disk, so you can read it on the Logs page.">
+              {toggle('logging-to-file', 'File logging')}
             </Setting>
-            <Setting title="Log to file" desc="Keep proxy logs on disk so they show up on the Logs page.">
-              <Switch checked={Boolean(c['logging-to-file'])} label="Log to file" onChange={toggle('/logging-to-file', 'logging-to-file', 'File logging')} />
+            <Setting title="Request log" desc="Saves every request and reply, including your prompts. Turn it on only while you look into a problem.">
+              {toggle('request-log', 'Request log')}
             </Setting>
-            <Setting title="Request log" desc="Record full request and response bodies for troubleshooting. Can grow large.">
-              <Switch checked={Boolean(c['request-log'])} label="Request log" onChange={toggle('/request-log', 'request-log', 'Request log')} />
-            </Setting>
-            <Setting title="Debug output" desc="Verbose logging. Only worth turning on while chasing a problem.">
-              <Switch checked={Boolean(c.debug)} label="Debug output" onChange={toggle('/debug', 'debug', 'Debug output')} />
+            <Setting title="Debug output" desc="Adds detail to the proxy log, and prompts and replies to the logs of failed requests. Turn it on only while you look into a problem.">
+              {toggle('debug', 'Debug output')}
             </Setting>
           </section>
         </>
@@ -161,31 +142,29 @@ export default function SettingsTab() {
           id="compat-title"
           Glyph={Icon.Server}
           title="OpenAI-compatible providers"
-          sub="Defined in config.yaml"
-          actions={
-            <button className="btn btn-ghost btn-sm" onClick={() => void compat.refetch()}>
-              <Icon.Refresh />
-              Refresh
-            </button>
+          sub={
+            <>
+              Set in <span className="mono">{configPath}</span>
+            </>
           }
         />
         {compat.isLoading ? (
           <LoadingBlock rows={2} />
-        ) : compat.isError ? (
-          <QueryError what="providers" onRetry={() => void compat.refetch()} />
+        ) : hasFailed(compat) ? (
+          <QueryError what="providers" query={compat} />
         ) : providers.length === 0 ? (
           <EmptyState Glyph={Icon.Server} title="None configured">
-            Add an <span className="mono">openai-compatibility</span> entry to config.yaml to route to any OpenAI-style API.
+            To use any other API that works like OpenAI's, add an <span className="mono">openai-compatibility</span> entry to that file.
           </EmptyState>
         ) : (
           <div className="list">
             {providers.map((p) => (
-              <div className={`list-row ${p.disabled ? 'dim' : ''}`} key={p.name}>
+              <div className="list-row" key={p.name}>
                 <div className="row-main">
                   <ProviderLogo provider={p.name} />
                   <div className="row-info">
                     <div className="row-title">
-                      <span>{p['display-name'] || p.name}</span>
+                      <span>{p['display-name'] || providerMeta(p.name).label}</span>
                     </div>
                     <div className="row-meta mono">{p['base-url']}</div>
                   </div>
@@ -202,6 +181,24 @@ export default function SettingsTab() {
         <Setting title="Theme" desc="Auto follows your system setting.">
           <ThemeSwitch />
         </Setting>
+      </section>
+
+      <section className="glass panel" aria-labelledby="about-title">
+        <SectionHeader id="about-title" Glyph={Icon.Info} title="About" sub={client?.version ? `VibeRouter ${client.version}` : 'VibeRouter'} />
+        <div className="row">
+          <a className="btn btn-glass btn-sm" href={HELP_URL} target="_blank" rel="noreferrer">
+            <Icon.Help />
+            Help
+          </a>
+          <a className="btn btn-glass btn-sm" href={RELEASES_URL} target="_blank" rel="noreferrer">
+            <Icon.Download />
+            Latest version
+          </a>
+          <a className="btn btn-glass btn-sm" href={ISSUES_URL} target="_blank" rel="noreferrer">
+            <Icon.Alert />
+            Report a problem
+          </a>
+        </div>
       </section>
     </section>
   );
@@ -243,9 +240,9 @@ function ProxyField({ value }: { value: string }) {
       if (draft.trim()) await apiClient.patch('/proxy-url', { value: draft.trim() });
       else await apiClient.del('/proxy-url');
       await qc.invalidateQueries({ queryKey: CFG });
-      toast(draft.trim() ? 'Upstream proxy saved' : 'Upstream proxy removed', 'ok');
-    } catch {
-      toast("Couldn't save the proxy URL", 'bad');
+      toast(draft.trim() ? 'Outgoing proxy saved' : 'Outgoing proxy removed', 'ok');
+    } catch (err) {
+      toast(failed("Couldn't save the outgoing proxy", err), 'bad');
     }
   }
 
@@ -262,7 +259,7 @@ function ProxyField({ value }: { value: string }) {
         className="inp mono"
         placeholder="http://127.0.0.1:7890"
         value={draft}
-        aria-label="Upstream proxy URL"
+        aria-label="Outgoing proxy address"
         aria-invalid={!valid}
         onChange={(e) => setDraft(e.target.value)}
         spellCheck={false}

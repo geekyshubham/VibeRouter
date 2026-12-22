@@ -1,77 +1,111 @@
 /* AddAccountPanel — sign in another account from the console. The backend makes a
-   fresh OAuth link and listens for its callback; the link can be copied into any
-   browser or profile (for example a Workspace one) or opened here. */
-import { useEffect, useRef, useState } from 'react';
+   fresh sign-in link and listens for its callback; the link can be copied into any
+   browser or profile (for example a Workspace one) or opened here. Providers the
+   console cannot sign in to are listed with where to add them. */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import apiClient, { ApiError, errorMessageOf } from '../lib/apiClient';
+import apiClient, { ApiError, pluckArray } from '../lib/apiClient';
+import { failed } from '../lib/errors';
+import { APP_PROVIDERS, SIGN_IN_PROVIDERS, providerMeta, type SignInProvider } from '../lib/providers';
+import type { AuthFile } from '../lib/types';
+import { useClientInfo } from '../lib/useConsoleData';
+import { useManagementFetch } from '../lib/useManagementQuery';
 import Icon from '../lib/icons';
 import ProviderLogo from './ProviderLogo';
 import CopyButton from './CopyButton';
 import { useToast } from '../context/ToastContext';
 
-const PROVIDERS = [
-  { id: 'antigravity', label: 'Antigravity', endpoint: '/antigravity-auth-url', note: 'Personal Google or Workspace team account' },
-  { id: 'claude', label: 'Claude', endpoint: '/anthropic-auth-url', note: 'Claude Pro or Max' },
-  { id: 'codex', label: 'Codex', endpoint: '/codex-auth-url', note: 'ChatGPT account' },
-  { id: 'grok', label: 'xAI Grok', endpoint: '/xai-auth-url', note: 'xAI account' },
-] as const;
+type Pending = { provider: SignInProvider; url: string; state: string; before: Map<string, string> };
 
-type Pending = { provider: (typeof PROVIDERS)[number]; url: string; state: string };
+const cancelSession = (state: string) =>
+  // Nothing to tell the user if this fails: the link also expires by itself.
+  apiClient.del(`/oauth-session?state=${encodeURIComponent(state)}`).catch(() => undefined);
 
-export default function AddAccountPanel({ onClose }: { onClose: () => void }) {
+export default function AddAccountPanel({ request, onClose }: { request: { provider?: SignInProvider }; onClose: () => void }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const fetchPath = useManagementFetch();
+  const client = useClientInfo();
   const [pending, setPending] = useState<Pending | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pasted, setPasted] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const poll = useRef<ReturnType<typeof setInterval>>();
+  const panelRef = useRef<HTMLElement>(null);
+  const waiting = useRef<Pending | null>(null);
 
-  useEffect(() => () => clearInterval(poll.current), []);
+  const accounts = useCallback(async () => {
+    const res = await fetchPath<{ files: AuthFile[] | null }>('/auth-files');
+    return new Map(pluckArray<AuthFile>(res, 'files').map((f) => [f.name, f.modtime]));
+  }, [fetchPath]);
 
-  const start = async (provider: Pending['provider']) => {
-    clearInterval(poll.current);
-    setPending(null);
+  const setWaiting = (next: Pending | null) => {
+    waiting.current = next;
+    setPending(next);
+  };
+
+  const cancel = () => {
+    if (waiting.current) void cancelSession(waiting.current.state);
+    setWaiting(null);
+  };
+
+  const start = async (provider: SignInProvider) => {
+    cancel();
     setError(null);
+    setPasted('');
     setLoading(provider.id);
     try {
+      const before = await accounts();
       const res = await apiClient.get<{ url?: string; state?: string; error?: string }>(`${provider.endpoint}?is_webui=true`);
-      if (!res?.url || !res.state) throw new Error(res?.error || 'No sign-in link came back');
-      const next = { provider, url: res.url, state: res.state };
-      setPending(next);
-      setPasted('');
-      watch(next);
+      if (!res?.url || !res.state) throw new ApiError(200, res);
+      setWaiting({ provider, url: res.url, state: res.state, before });
     } catch (e) {
-      const message = e instanceof ApiError ? errorMessageOf(e.body) : null;
-      setError(
-        message === 'failed to start callback server'
-          ? `Another ${provider.label} sign-in is still waiting (in the VibeRouter app or another tab). Finish or cancel it, then try again.`
-          : message || `Couldn't get a ${provider.label} sign-in link.`,
-      );
+      setError(failed(`Couldn't get a ${provider.label} sign-in link`, e));
     } finally {
       setLoading(null);
     }
   };
 
-  const watch = (p: Pending) => {
-    poll.current = setInterval(async () => {
+  // Opened from "Sign in again": go straight to that provider.
+  const startRef = useRef(start);
+  startRef.current = start;
+  useEffect(() => {
+    panelRef.current?.focus({ preventScroll: true });
+    panelRef.current?.scrollIntoView({ block: 'nearest' });
+    if (request.provider) void startRef.current(request.provider);
+  }, [request]);
+
+  useEffect(() => {
+    if (!pending) return;
+    const { provider, state, before } = pending;
+    const finish = (problem?: string) => {
+      if (waiting.current?.state !== state) return; // cancelled or replaced meanwhile
+      setWaiting(null);
+      if (problem) setError(problem);
+      else toast(`${provider.label} account added`, 'ok');
+      void qc.invalidateQueries({ queryKey: ['mgmt', '/auth-files'] });
+      void qc.invalidateQueries({ queryKey: ['mgmt', '/routing/models'] });
+    };
+    const check = async () => {
       try {
-        const res = await apiClient.get<{ status?: string; error?: string }>(`/get-auth-status?state=${encodeURIComponent(p.state)}`);
+        const res = await apiClient.get<{ status?: string; error?: string }>(`/get-auth-status?state=${encodeURIComponent(state)}`);
         if (res?.status === 'wait') return;
-        clearInterval(poll.current);
-        setPending(null);
-        if (res?.status === 'ok') {
-          toast(`${p.provider.label} account added`, 'ok');
-          void qc.invalidateQueries({ queryKey: ['mgmt', '/auth-files'] });
-        } else {
-          setError(`${p.provider.label} sign-in failed: ${res?.error || 'unknown error'}. Get a new link and try again.`);
+        if (res?.status === 'ok') return finish();
+        if (res?.status === 'error') {
+          return finish(failed(`${provider.label} sign-in did not finish`, new ApiError(200, res)));
         }
+        // The backend no longer knows this sign-in, for example after a restart. Only the account list can tell.
+        const now = await accounts();
+        const arrived = [...now].some(([name, modified]) => before.get(name) !== modified);
+        finish(arrived ? undefined : `VibeRouter restarted or lost track of this ${provider.label} sign-in, and no account was added. Get a new link.`);
       } catch {
-        /* transient: keep waiting */
+        /* no answer right now: keep waiting */
       }
-    }, 2000);
-  };
+    };
+    const timer = setInterval(() => void check(), 2000);
+    return () => clearInterval(timer);
+  }, [pending, accounts, qc, toast]);
 
   /** Finishes a sign-in done on another computer, whose browser could not reach this Mac's callback. */
   const submitPasted = async () => {
@@ -97,15 +131,14 @@ export default function AddAccountPanel({ onClose }: { onClose: () => void }) {
       await apiClient.post('/oauth-callback', { provider: pending.provider.id, redirect_url: value });
       setPasted('');
     } catch (e) {
-      const message = e instanceof ApiError ? errorMessageOf(e.body) : null;
-      setError(message ? `Couldn't finish sign-in: ${message}. Get a new link and try again.` : "Couldn't finish sign-in.");
+      setError(`${failed("Couldn't finish the sign-in", e)} Get a new link and try again.`);
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <section className="glass panel" aria-labelledby="add-account-title">
+    <section className="glass panel" aria-labelledby="add-account-title" ref={panelRef} tabIndex={-1}>
       <div className="sec-head">
         <div className="sec-icon" aria-hidden>
           <Icon.Plus />
@@ -119,14 +152,14 @@ export default function AddAccountPanel({ onClose }: { onClose: () => void }) {
           </div>
         </div>
         <div className="sec-actions">
-          <button className="icon-btn" aria-label="Close add account" onClick={onClose}>
+          <button className="icon-btn" aria-label="Close add account" onClick={() => { cancel(); onClose(); }}>
             <Icon.X />
           </button>
         </div>
       </div>
 
       <div className="chips" role="group" aria-label="Provider to sign in to">
-        {PROVIDERS.map((p) => (
+        {SIGN_IN_PROVIDERS.map((p) => (
           <button
             key={p.id}
             className="chip"
@@ -155,9 +188,9 @@ export default function AddAccountPanel({ onClose }: { onClose: () => void }) {
                   onFocus={(e) => e.currentTarget.select()}
                   style={{ width: '100%', marginTop: 'var(--s-1)' }}
                 />
-                <div className="row-meta">
-                  Waiting for you to finish signing in… Each link works once and expires after about 5 minutes; if Google shows an
-                  error, get a new link instead of reloading the page.
+                <div className="row-note" role="status">
+                  Waiting for you to finish signing in. The link works once and expires after about 5 minutes. If the{' '}
+                  {pending.provider.label} page shows an error, get a new link instead of reloading it.
                 </div>
               </div>
             </div>
@@ -168,13 +201,7 @@ export default function AddAccountPanel({ onClose }: { onClose: () => void }) {
                   <Icon.Globe />
                   Open
                 </a>
-                <button
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    clearInterval(poll.current);
-                    setPending(null);
-                  }}
-                >
+                <button className="btn btn-ghost btn-sm" onClick={cancel}>
                   Cancel
                 </button>
               </div>
@@ -202,7 +229,7 @@ export default function AddAccountPanel({ onClose }: { onClose: () => void }) {
                   spellCheck={false}
                   style={{ width: '100%', marginTop: 'var(--s-1)' }}
                 />
-                <div className="row-meta">
+                <div className="row-note">
                   After you approve, that browser opens a localhost page that fails to load. Copy its full address and paste it here.
                 </div>
               </div>
@@ -217,10 +244,30 @@ export default function AddAccountPanel({ onClose }: { onClose: () => void }) {
       )}
 
       {error && (
-        <p className="row-meta" role="alert" style={{ marginTop: 'var(--s-3)', color: 'var(--bad)' }}>
+        <p className="row-note" role="alert" style={{ marginTop: 'var(--s-3)', color: 'var(--bad)' }}>
           {error}
         </p>
       )}
+
+      <div className="elsewhere">
+        <div className="label">Other providers</div>
+        <p className="row-note">
+          {client.data?.platform === 'windows' || client.data?.platform === 'linux'
+            ? 'These can only be added with VibeRouter on a Mac.'
+            : 'Click the VibeRouter menu bar icon, open Settings, find the provider and choose Add Account.'}
+        </p>
+        <ul className="tags">
+          {APP_PROVIDERS.map((id) => (
+            <li key={id}>
+              <ProviderLogo provider={id} size={18} />
+              {providerMeta(id).label}
+            </li>
+          ))}
+        </ul>
+        <p className="row-note">
+          Have an API key for Claude, OpenAI, Gemini or Vertex AI? Add it on the <Link to="/keys">API keys</Link> page.
+        </p>
+      </div>
     </section>
   );
 }

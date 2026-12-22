@@ -1,15 +1,13 @@
 /* ============================================================================
    apiClient — thin typed fetch wrapper over /v0/management/*.
 
-   SECURITY (localhost-only console): the Bearer key IS the credential; it lives
-   in sessionStorage ('vp_mgmt_key'). Acceptable ONLY because the backend binds
-   127.0.0.1 with allow-remote:false. Never put response bodies (which may
-   contain plaintext api-keys) into thrown error messages.
+   The Bearer credential (a session token, or the management key) lives in
+   sessionStorage and is set here by AuthContext. Response bodies can contain
+   keys, so they travel on ApiError.body and never in an error's message.
 
    NULL-SAFETY: the backend returns `null` for empty collections
-   (e.g. {"api-keys":null}) and an error object for disabled features
-   (e.g. /logs → {"error":"logging to file disabled"}). Consumers MUST route
-   every list through asArray() to avoid `.filter is not a function` crashes.
+   (e.g. {"api-keys":null}). Consumers route every list through asArray() to
+   avoid `.filter is not a function` crashes.
    ========================================================================== */
 
 /** Base URL detection.
@@ -33,22 +31,6 @@ export function hostLabel(): string {
   const raw = BASE || (import.meta.env.VITE_BACKEND_BASE ?? '');
   const stripped = raw.replace(/^https?:\/\//, '');
   return stripped || '127.0.0.1:8318';
-}
-
-/** The endpoints a client (Claude Code, Factory, Cursor…) should point at.
- *  Clients talk to the thinking proxy on :8317, which fronts this backend (:8318)
- *  and adds the thinking/Kiro handling, so :8318 is swapped for :8317. */
-export function clientEndpoints(): { anthropic: string; openai: string } {
-  let url: URL;
-  try {
-    url = new URL(BASE || 'http://127.0.0.1:8318');
-  } catch {
-    url = new URL('http://127.0.0.1:8318');
-  }
-  if (url.port === '8318') url.port = '8317';
-  const host = url.hostname === '127.0.0.1' ? 'localhost' : url.hostname;
-  const root = `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}`;
-  return { anthropic: root, openai: `${root}/v1` };
 }
 
 /* ---------------------------------------------------------------- NORMALIZE */
@@ -81,13 +63,15 @@ export function errorMessageOf(value: unknown): string | null {
 
 /* ---------------------------------------------------------------- ERRORS */
 
-/** Thrown on 401 / 403 — the stored key was rejected. */
+/** Thrown on 401 / 403 — the credential was rejected. */
 export class AuthError extends Error {
   status: number;
-  constructor(status: number) {
+  body: unknown;
+  constructor(status: number, body?: unknown) {
     super('Authentication failed');
     this.name = 'AuthError';
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -111,21 +95,18 @@ export class ApiError extends Error {
   }
 }
 
-/* ------------------------------------------------------------- KEY GETTER */
+/* ------------------------------------------------------------- CREDENTIAL */
 
-let keyGetter: () => string = () => '';
-export function registerKeyGetter(fn: () => string): void {
-  keyGetter = fn;
-}
-function getKey(): string {
-  return keyGetter();
+let credential = '';
+export function setCredential(value: string): void {
+  credential = value;
 }
 
 /* --------------------------------------------------------- AUTH-ERROR HOOK */
 
 /** Invoked whenever a request gets 401/403 so an authenticated session that
- *  loses its key mid-flight can be routed back to the LoginGate. The handler
- *  itself decides whether to act (e.g. ignore during initial key validation). */
+ *  loses its credential can be routed back to the LoginGate. The handler decides
+ *  whether to act (it ignores failures while signing in). */
 let onAuthError: () => void = () => {};
 export function registerAuthErrorHandler(fn: () => void): void {
   onAuthError = fn;
@@ -136,9 +117,9 @@ export function registerAuthErrorHandler(fn: () => void): void {
 type Method = 'GET' | 'PUT' | 'POST' | 'DELETE' | 'PATCH';
 
 async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${getKey()}`,
-  };
+  const headers: Record<string, string> = {};
+  // An empty Bearer header counts as a failed sign-in, and too many of those ban this computer.
+  if (credential) headers.Authorization = `Bearer ${credential}`;
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -154,12 +135,12 @@ async function request<T>(method: Method, path: string, body?: unknown): Promise
     throw new NetworkError();
   }
 
-  if (res.status === 401 || res.status === 403) {
-    onAuthError();
-    throw new AuthError(res.status);
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    throw new NetworkError();
   }
-
-  const text = await res.text();
   let parsed: unknown = undefined;
   if (text) {
     try {
@@ -169,11 +150,16 @@ async function request<T>(method: Method, path: string, body?: unknown): Promise
     }
   }
 
+  if (res.status === 401 || res.status === 403) {
+    onAuthError();
+    throw new AuthError(res.status, parsed);
+  }
+
   if (!res.ok) {
     // A rejected write (400 etc.) must surface as an error so callers show a
-    // failure toast instead of a false "saved". The parsed body (which may
-    // carry a {"error":"..."} envelope) rides along on ApiError.body for any
-    // caller that wants to inspect it from its catch block.
+    // failure toast instead of a false "saved". The parsed body (which is
+    // a {"error":"..."} envelope) rides along on ApiError.body; reason() in
+    // lib/errors.ts turns it into the sentence the user sees.
     throw new ApiError(res.status, parsed);
   }
 

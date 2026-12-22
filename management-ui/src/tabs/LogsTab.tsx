@@ -1,25 +1,33 @@
 /* ============================================================================
-   LogsTab — the proxy's log file, newest first, with level filters, search
-   highlighting, live follow, and clear. The backend returns
-   {"error":"logging to file disabled"} when file logging is off; that case
-   renders a one-click enable instead of an empty table.
+   LogsTab — two views:
+     Proxy log        the log file, newest first, with level filters, search
+                      highlighting, live follow and clear. When file logging is
+                      off it offers to turn it on.
+     Failed requests  requests that ended in an error (see FailedRequests).
    Line format (global_logger.go): [YYYY-MM-DD HH:MM:SS] [reqid] [level] [file:line] msg
    ========================================================================== */
-import { useMemo, useState, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { useManagementQuery } from '../lib/useManagementQuery';
-import apiClient, { asArray, errorMessageOf } from '../lib/apiClient';
+import { hasFailed, useManagementQuery } from '../lib/useManagementQuery';
+import apiClient, { asArray } from '../lib/apiClient';
+import { failed } from '../lib/errors';
 import type { BackendConfig } from '../lib/types';
-import { num } from '../lib/format';
+import { dayLabel, num } from '../lib/format';
 import Icon from '../lib/icons';
 import PageHeader from '../components/PageHeader';
 import EmptyState from '../components/EmptyState';
+import FailedRequests from '../components/FailedRequests';
 import LoadingBlock from '../components/LoadingBlock';
+import QueryError, { StaleNotice } from '../components/QueryError';
+import Segmented from '../components/Segmented';
 import Switch from '../components/Switch';
 import { useToast } from '../context/ToastContext';
 import { useConfirm } from '../context/ConfirmContext';
 
 interface ParsedLine {
+  /** Stays the same while newer lines arrive, so a selection in the list survives a refresh. */
+  key: string;
   raw: string;
   time: string;
   date: string;
@@ -37,12 +45,29 @@ const LEVELS = [
 ] as const;
 const LIMIT = 500;
 
-function parse(raw: string): ParsedLine {
+const VIEWS = [
+  { id: 'log', label: 'Proxy log' },
+  { id: 'failed', label: 'Failed requests' },
+] as const;
+
+function parse(raw: string, key: string): ParsedLine {
   const m = LINE.exec(raw);
-  if (!m) return { raw, time: '', date: '', level: 'other', message: raw };
+  if (!m) return { key, raw, time: '', date: '', level: 'other', message: raw };
   const lvl = m[3].toLowerCase();
   const level = lvl.startsWith('err') || lvl === 'fatal' || lvl === 'panic' ? 'error' : lvl.startsWith('warn') ? 'warn' : lvl === 'debug' || lvl === 'trace' ? 'debug' : 'info';
-  return { raw, date: m[1], time: m[2], level, message: m[4] };
+  return { key, raw, date: m[1], time: m[2], level, message: m[4] };
+}
+
+/** Newest first. Identical lines are told apart by counting from the oldest. */
+function parseAll(lines: string[]): ParsedLine[] {
+  const seen = new Map<string, number>();
+  return lines
+    .map((raw) => {
+      const n = (seen.get(raw) ?? 0) + 1;
+      seen.set(raw, n);
+      return parse(raw, `${n} ${raw}`);
+    })
+    .reverse();
 }
 
 function linesOf(data: unknown): string[] {
@@ -68,7 +93,50 @@ function highlight(text: string, needle: string): ReactNode {
   );
 }
 
+/** Lines under their day. A line without a date belongs to the one above it. */
+function byDay(lines: ParsedLine[]): [string, ParsedLine[]][] {
+  const days = new Map<string, ParsedLine[]>();
+  let date = lines.find((l) => l.date)?.date ?? '';
+  for (const line of lines) {
+    date = line.date || date;
+    const day = days.get(date);
+    if (day) day.push(line);
+    else days.set(date, [line]);
+  }
+  return [...days];
+}
+
+const LogRow = memo(function LogRow({ line, needle }: { line: ParsedLine; needle: string }) {
+  return (
+    <div className="log-line">
+      <span className="log-time">{line.time || '—'}</span>
+      <span className={`log-lvl ${line.level}`}>{line.level === 'other' ? '' : line.level}</span>
+      <span className="log-msg">{highlight(line.message, needle)}</span>
+    </div>
+  );
+});
+
 export default function LogsTab() {
+  const [params, setParams] = useSearchParams();
+  const view = params.get('view') === 'failed' ? 'failed' : 'log';
+  const switcher = (
+    <Segmented label="What to show" value={view} options={VIEWS} onChange={(v) => setParams(v === 'failed' ? { view: v } : {}, { replace: true })} />
+  );
+  return (
+    <section className="view" aria-labelledby="page-title">
+      {view === 'failed' ? (
+        <>
+          <PageHeader title="Logs" sub="Requests from your tools that ended in an error, newest first." actions={switcher} />
+          <FailedRequests />
+        </>
+      ) : (
+        <ProxyLog switcher={switcher} />
+      )}
+    </section>
+  );
+}
+
+function ProxyLog({ switcher }: { switcher: ReactNode }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -78,13 +146,13 @@ export default function LogsTab() {
   const [level, setLevel] = useState<(typeof LEVELS)[number]['id']>('all');
   const [follow, setFollow] = useState(true);
 
-  const logsQ = useManagementQuery<unknown>(`/logs?limit=${LIMIT}`, {
+  const path = `/logs?limit=${LIMIT}`;
+  const logsQ = useManagementQuery<unknown>(path, {
     enabled: loggingOn,
     refetchInterval: follow && loggingOn ? 4000 : undefined,
   });
 
-  const disabledMsg = errorMessageOf(logsQ.data);
-  const parsed = useMemo(() => linesOf(logsQ.data).map(parse).reverse(), [logsQ.data]);
+  const parsed = useMemo(() => parseAll(linesOf(logsQ.data)), [logsQ.data]);
   const needle = search.trim().toLowerCase();
   const counts = useMemo(() => {
     const c = { all: parsed.length, error: 0, warn: 0, info: 0, debug: 0 } as Record<string, number>;
@@ -93,60 +161,64 @@ export default function LogsTab() {
   }, [parsed]);
   const shown = parsed.filter((l) => (level === 'all' || l.level === level) && (!needle || l.raw.toLowerCase().includes(needle)));
 
-  async function setLogging(next: boolean) {
+  async function turnOn() {
     try {
-      await apiClient.patch('/logging-to-file', { value: next });
+      await apiClient.patch('/logging-to-file', { value: true });
       await qc.invalidateQueries({ queryKey: ['mgmt', '/config'] });
-      toast(next ? 'File logging on' : 'File logging off', 'ok');
-    } catch {
-      toast("Couldn't change file logging", 'bad');
+      toast('File logging on', 'ok');
+    } catch (err) {
+      toast(failed("Couldn't turn on file logging", err), 'bad');
     }
   }
 
   async function clear() {
-    const ok = await confirm({ title: 'Clear all log files?', body: 'The current log is emptied and rotated logs are deleted.', confirmLabel: 'Clear logs', danger: true });
+    const ok = await confirm({ title: 'Clear all log files?', body: 'The current log is emptied and older logs are deleted.', confirmLabel: 'Clear logs', danger: true });
     if (!ok) return;
     try {
       await apiClient.del('/logs');
-      await qc.invalidateQueries({ queryKey: ['mgmt', `/logs?limit=${LIMIT}`] });
+      await qc.invalidateQueries({ queryKey: ['mgmt', path] });
       toast('Logs cleared', 'ok');
-    } catch {
-      toast("Couldn't clear the logs", 'bad');
+    } catch (err) {
+      toast(failed("Couldn't clear the logs", err), 'bad');
     }
   }
 
-  const off = !cfg.isLoading && (!loggingOn || disabledMsg);
-
   return (
-    <section className="view" aria-labelledby="page-title">
+    <>
       <PageHeader
         title="Logs"
         sub="What the proxy has been doing, newest first."
         actions={
-          !off && (
-            <>
-              <label className="row small" style={{ gap: 'var(--s-2)' }}>
-                <Switch checked={follow} onChange={setFollow} label="Follow new lines" />
-                Follow
-              </label>
-              <button className="btn btn-glass" onClick={() => void clear()}>
-                <Icon.Trash />
-                Clear
-              </button>
-            </>
-          )
+          <>
+            {loggingOn && (
+              <>
+                <div className="row small">
+                  <Switch checked={follow} onChange={setFollow} label="Follow new lines" />
+                  <span aria-hidden>Follow</span>
+                </div>
+                <button className="btn btn-glass" onClick={() => void clear()}>
+                  <Icon.Trash />
+                  Clear
+                </button>
+              </>
+            )}
+            {switcher}
+          </>
         }
       />
 
       <div className="glass panel">
+        <StaleNotice what="the log" query={logsQ} />
         {cfg.isLoading ? (
           <LoadingBlock rows={6} height={28} />
-        ) : off ? (
+        ) : hasFailed(cfg) ? (
+          <QueryError what="the logging setting" query={cfg} />
+        ) : !loggingOn ? (
           <EmptyState
             Glyph={Icon.Terminal}
             title="File logging is off"
             action={
-              <button className="btn btn-primary" onClick={() => void setLogging(true)}>
+              <button className="btn btn-primary" onClick={() => void turnOn()}>
                 <Icon.Power />
                 Turn on logging
               </button>
@@ -154,6 +226,10 @@ export default function LogsTab() {
           >
             Turn it on to keep a log of proxy activity on disk and read it here. You can switch it off again in Settings.
           </EmptyState>
+        ) : logsQ.isLoading ? (
+          <LoadingBlock rows={8} height={24} />
+        ) : hasFailed(logsQ) ? (
+          <QueryError what="the log" query={logsQ} />
         ) : (
           <>
             <div className="toolbar">
@@ -170,19 +246,18 @@ export default function LogsTab() {
                 ))}
               </div>
             </div>
-            {logsQ.isLoading ? (
-              <LoadingBlock rows={8} height={24} />
-            ) : shown.length === 0 ? (
+            {shown.length === 0 ? (
               <EmptyState Glyph={Icon.Terminal} title={parsed.length ? 'No matching lines' : 'Nothing logged yet'}>
                 {parsed.length ? 'Try another level or search.' : 'Lines appear here as soon as the proxy handles a request.'}
               </EmptyState>
             ) : (
-              <div className="log-list" role="log" aria-live="off" aria-label="Log lines">
-                {shown.map((l, i) => (
-                  <div className="log-line" key={`${l.raw}-${i}`}>
-                    <span className="log-time" title={l.date}>{l.time || '—'}</span>
-                    <span className={`log-lvl ${l.level}`}>{l.level === 'other' ? '' : l.level}</span>
-                    <span className="log-msg">{highlight(l.message, needle)}</span>
+              <div className="log-list" role="log" aria-live="off" aria-label="Log lines" tabIndex={0}>
+                {byDay(shown).map(([date, lines]) => (
+                  <div key={date}>
+                    {date && <div className="log-day">{dayLabel(date)}</div>}
+                    {lines.map((l) => (
+                      <LogRow key={l.key} line={l} needle={needle} />
+                    ))}
                   </div>
                 ))}
               </div>
@@ -193,6 +268,6 @@ export default function LogsTab() {
           </>
         )}
       </div>
-    </section>
+    </>
   );
 }
