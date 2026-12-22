@@ -23,9 +23,9 @@ The logs contain your conversations. VibeRouter takes token counts, model names,
 
 ## What it changes in other apps
 
-- **Switching an account** replaces that app's saved login. The app may be closed and reopened.
+- **Switching an account** replaces that app's saved login. The app may be asked to quit, and opens again afterwards.
 - **Renewing a login** saves the new login where the app expects it, so the app stays signed in.
-- **Connecting a tool** adds VibeRouter to that tool's settings: `~/.codex/config.toml`, `~/.config/opencode/opencode.json`, `~/.gemini/settings.json`, `~/.factory/config.json`, T3 Code's settings, or for Claude Code a separate `~/.claude/settings.viberouter.json` and the `claude-viberouter` command.
+- **Connecting a tool** adds VibeRouter to that tool's settings: `~/.config/opencode/opencode.json`, `~/.factory/config.json` and T3 Code's settings. Claude Code, Codex and Gemini CLI get separate files instead: `~/.claude/settings.viberouter.json`, `~/.codex/viberouter.config.toml` and `~/.gemini-viberouter`, with the commands `claude-viberouter` and `gemini-viberouter`.
 - Before a settings file is changed, a copy ending in `.viberouter-bak` is saved next to it.
 
 ## What it stores on your Mac
@@ -37,7 +37,7 @@ The logs contain your conversations. VibeRouter takes token counts, model names,
 | Recent limits and their history | `~/Library/Caches/VibeRouter` |
 | Preferences, and the Vercel key if you use Vercel AI Gateway | macOS preferences, `com.viberouter.app` |
 | Logs, with email addresses and keys removed | `~/Library/Logs/VibeRouter` and the system log |
-| Failed proxy requests, which can include your prompt | `~/.cli-proxy-api/logs`, the newest 10 |
+| Failed proxy requests, without your prompts unless you turn on debug output | `~/.cli-proxy-api/logs`, the newest 10 |
 
 Logins in `~/.cli-proxy-api` are files that only your Mac user can read. They are not encrypted beyond FileVault, so anything that runs as you, and any backup of your home folder, can read them.
 

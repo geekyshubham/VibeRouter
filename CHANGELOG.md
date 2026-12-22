@@ -24,16 +24,19 @@ This release closes security problems in every earlier version. Please update. V
 - A welcome screen that finds logins you already have.
 - Alerts when a limit is nearly used up, when it resets, and when an account needs a new sign-in. The panel also says when a limit will run out at the current pace.
 - A sign-in button on accounts whose login has ended, instead of "try again in a moment".
-- Each tool can be connected and disconnected in Settings. Disconnecting puts its earlier settings back. An uninstall section removes everything VibeRouter added.
+- Each tool can be connected and disconnected in Settings. Disconnecting takes out what VibeRouter added and leaves your own settings. An uninstall section removes everything VibeRouter added.
 - A log file and a diagnostics export without keys and email addresses.
 - Settings and usage history from VibeProxy are copied the first time 1.5.0 opens, unless VibeRouter already has its own.
-- A switch in Settings for the percentage in the menu bar.
+- The menu bar can show only the icon, the closest limit, or the limit and when it resets.
 - A privacy page, a security policy, and the notices of the open source software in the app.
 
 ### Changed
 - Switching an account says which apps and sessions will close before it does anything. It no longer closes sessions that use another account.
 - When an Antigravity account is nearly used up, VibeRouter suggests a switch. It no longer closes and reopens Antigravity without asking.
-- Limits come first in the panel, ahead of costs.
+- Limits come first in the panel, ahead of costs. Spending has its own tab.
+- `codex` and `gemini` keep your own sign-in after you connect them. `codex --profile viberouter` and `gemini-viberouter` use VibeRouter, as `claude-viberouter` already did.
+- Requests from other tools go to Claude as those tools, without the look of Claude Code. Anthropic may refuse them or bill them as extra usage on a subscription.
+- The sign-in helper no longer asks other websites for your public IP address.
 - The README says which providers do not allow their subscription logins in other tools, with links to their rules.
 - The license, README and About window credit Automaze, Ltd., who wrote VibeProxy, the app VibeRouter is based on.
 

@@ -57,6 +57,7 @@ class ServerManager: ObservableObject {
         }
     }
     private let processQueue = DispatchQueue(label: "com.viberouter.server-process", qos: .userInitiated)
+    private var activeAuthTask: Task<Void, Never>?
     private let authQueue = DispatchQueue(label: "com.viberouter.auth-process", qos: .userInitiated)
     private let stopRequests = StopCounter()
     private let credentialMutationQueue = DispatchQueue(label: "com.viberouter.credential-mutations", qos: .userInitiated)
@@ -197,10 +198,6 @@ class ServerManager: ObservableObject {
         }
     }
 
-    func start(completion: @escaping (Bool) -> Void) {
-        launch { result in completion((try? result.get()) != nil) }
-    }
-
     /// Starts the backend and reports on the main queue once it answers, or why it does not.
     func launch(completion: @escaping (Result<Void, ServerStartError>) -> Void) {
         let states = enabledProviders, stopCount = stopRequests.current
@@ -337,6 +334,13 @@ class ServerManager: ObservableObject {
     private var backendPIDFile: URL { directory.appendingPathComponent("backend.pid") }
     private var loginPIDFile: URL { directory.appendingPathComponent("login.pid") }
 
+    /// Ends the sign-in that is waiting for the browser.
+    func cancelSignIn() {
+        activeAuthTask?.cancel()
+        activeAuthTask = nil
+        authQueue.async { [self] in stopAuthProcess() }
+    }
+
     /// With `opensBrowser: false` the OAuth URL is handed to `onAuthURL` instead of the default browser.
     func runAuthCommand(
         _ command: AuthCommand,
@@ -344,10 +348,10 @@ class ServerManager: ObservableObject {
         onAuthURL: ((String) -> Void)? = nil,
         completion: @escaping (Bool, String) -> Void
     ) {
-        authQueue.async { [self] in stopAuthProcess() }
+        cancelSignIn()
 
         if command.kiroOrganization != nil || command == .kiroLogin || command == .kiroGoogleLogin || command == .kiroGitHubLogin {
-            Task {
+            activeAuthTask = Task {
                 let result: ConfiguredAccountImportResult
                 if let organization = command.kiroOrganization {
                     result = await KiroAWSAuth.addAccount(region: organization.region, startURL: organization.startURL,
@@ -463,7 +467,7 @@ class ServerManager: ObservableObject {
             }
         }
         
-        // Capture all provider output (not just Copilot) for diagnostics / device codes.
+        // Capture all provider output for diagnostics.
         outputPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
@@ -478,9 +482,6 @@ class ServerManager: ObservableObject {
                    authURLReported.claim()
                 {
                     DispatchQueue.main.async { onAuthURL(url) }
-                }
-                if case .copilotLogin = command {
-                    NSLog("[Auth] Copilot output: %@", str)
                 }
             }
         }
@@ -557,18 +558,6 @@ class ServerManager: ObservableObject {
             LocalProcess.save(authProcess.processIdentifier, to: loginPIDFile)
             NSLog("[Auth] Process started with PID: %d", authProcess.processIdentifier)
 
-            // Early UX for Copilot device code only — final success still waits for credentials.
-            if case .copilotLogin = command {
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 2.0) {
-                    guard authProcess.isRunning else { return }
-                    if let code = Self.extractCopilotDeviceCode(from: capture.text) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(code, forType: .string)
-                        NSLog("[Auth] Copilot device code ready: %@", code)
-                    }
-                }
-            }
-
             // Hard timeout so Settings cannot spin forever if the browser is abandoned.
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10 * 60) { 
                 guard authProcess.isRunning else { return }
@@ -626,24 +615,6 @@ class ServerManager: ObservableObject {
                   let url = URL(string: trimmed), url.host != nil
             else { continue }
             return trimmed
-        }
-        return nil
-    }
-
-    private static func extractCopilotDeviceCode(from text: String) -> String? {
-        if let codeRange = text.range(of: "enter the code: "),
-           let endRange = text[codeRange.upperBound...].range(of: "\n")
-        {
-            let code = String(text[codeRange.upperBound..<endRange.lowerBound])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !code.isEmpty { return code }
-        }
-        for line in text.components(separatedBy: "\n") where line.contains("enter the code:") {
-            let parts = line.components(separatedBy: "enter the code:")
-            if parts.count > 1 {
-                let code = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !code.isEmpty { return code }
-            }
         }
         return nil
     }
@@ -817,10 +788,6 @@ class ServerManager: ObservableObject {
             }
         }
     }
-
-    /// The console always needs its key now, so there is nothing to apply. Settings still calls this
-    /// until its switch is removed.
-    func applyManagementAuthChange() {}
 
     func handleObservedConfigInputsChanged() {
         guard markObservedConfigInputsChanged() else {

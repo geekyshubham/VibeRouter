@@ -24,8 +24,9 @@ This sends Amp's model requests through the proxy on your Mac, so they use the a
    ```
 
    If it reports a JSON error, the file has comments or a mistake in it and was not changed. Open it and add `"amp.url": "http://localhost:8317"` yourself.
-3. Run `amp login` while VibeRouter is running. Your browser opens ampcode.com.
-4. Try it: `amp "Say hello"`.
+3. Add your Amp key as an access key: copy it from [ampcode.com/settings](https://ampcode.com/settings), open the console from VibeRouter's settings, and add it under **Access keys**. Amp sends this key with every model request, and VibeRouter answers only keys it knows.
+4. Run `amp login` while VibeRouter is running. Your browser opens ampcode.com.
+5. Try it: `amp "Say hello"`.
 
 ## Where Amp's requests go
 
@@ -47,7 +48,7 @@ To choose which providers Amp can use, turn providers on or off in **Settings**.
 | `amp login` does not finish | Check that VibeRouter is running, then run it again |
 | The key is refused | See below |
 
-VibeRouter asks every tool for its own key, and Amp sends the key it got from ampcode.com. If Amp's model requests are refused, please [report it](https://github.com/Geekyshubham/VibeRouter/issues) with the version of Amp and VibeRouter, without any keys.
+Model requests are refused when the console does not list the key Amp uses now. `amp login` can give you a new one. Add it under **Access keys** in the console.
 
 ## Stop using VibeRouter
 

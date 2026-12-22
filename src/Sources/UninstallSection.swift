@@ -8,16 +8,14 @@ struct UninstallSection: View {
         Section {
             HStack {
                 Text("Disconnects your tools and deletes VibeRouter's files. You see the full list first.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(DS.Font.label)
+                    .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Uninstall…", role: .destructive) { showsPlan = true }
                     .accessibilityLabel("Uninstall VibeRouter")
             }
-        } header: {
-            Text("Uninstall VibeRouter")
-        }
+        } header: { SettingHeader("Uninstall VibeRouter") }
         .sheet(isPresented: $showsPlan) { UninstallSheet() }
     }
 }
@@ -70,13 +68,13 @@ private struct UninstallSheet: View {
             Text(plan?.sharesAccountFolder == true
                 ? "VibeProxy is installed and uses the same saved accounts. Deleting them signs it out too."
                 : "You would have to sign in to every account again. CLIProxyAPI uses the same accounts, if you have it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(DS.Font.label)
+                .foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         Text("Claude Code, Codex and your other apps stay signed in as they are now.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(DS.Font.label)
+            .foregroundStyle(Palette.textSecondary)
         HStack {
             if working { ProgressView().controlSize(.small).accessibilityLabel("Uninstalling") }
             Spacer()
@@ -90,7 +88,7 @@ private struct UninstallSheet: View {
         Text(problems.isEmpty ? "VibeRouter's files are removed" : "Some things could not be removed").font(.headline)
         if !problems.isEmpty {
             Text(problems.joined(separator: "\n\n"))
-                .font(.caption)
+                .font(DS.Font.label)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -105,7 +103,7 @@ private struct UninstallSheet: View {
     private func entry(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             Text(title).fontWeight(.medium)
-            Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(detail).font(DS.Font.label).foregroundStyle(Palette.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }

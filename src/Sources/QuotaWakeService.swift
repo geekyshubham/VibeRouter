@@ -59,8 +59,7 @@ enum QuotaWakeService {
 
     /// Only ever calls the provider with this account's own login. The local proxy picks an account
     /// itself, so a request through it could spend somebody else's quota and look like a success.
-    /// `proxyPort` is unused and stays until its last caller is gone.
-    static func wake(account: AuthAccount, proxyPort: Int = 8317) async -> WakeResult {
+    static func wake(account: AuthAccount) async -> WakeResult {
         // Refresh first so the request goes out with a live access token.
         _ = await TokenRefreshService.refreshAccountFile(account.filePath)
         guard let payload = NativeUsageFetcher.readAuthPayload(at: account.filePath) else {

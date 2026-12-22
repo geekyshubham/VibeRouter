@@ -50,7 +50,7 @@ make app
 
 ## Remove
 
-1. In **Settings**, disconnect the tools you connected and use the uninstall section. This puts the tools' settings back. If you delete the app first, tools can be left pointing at a proxy that is gone.
+1. In **Settings**, disconnect the tools you connected and use the uninstall section. This takes VibeRouter out of the tools' settings. If you delete the app first, tools can be left pointing at a proxy that is gone.
 2. Quit VibeRouter and move it from Applications to the Trash.
 3. Delete what is left. **The first folder holds your saved logins, and deleting it signs those accounts out of VibeRouter.**
 
@@ -63,6 +63,7 @@ make app
 | Preferences | run `defaults delete com.viberouter.app` |
 | Command line tool | `~/.local/bin/viberouter` |
 | Claude Code through the proxy | `~/bin/claude-viberouter`, `~/.local/bin/claude-viberouter`, `~/.claude-viberouter`, `~/.claude/settings.viberouter.json` |
+| Codex and Gemini CLI through the proxy | `~/.codex/viberouter.config.toml`, `~/bin/gemini-viberouter`, `~/.local/bin/gemini-viberouter`, `~/.gemini-viberouter` |
 | Launch at login | System Settings > General > Login Items |
 
 If a tool still tries to use VibeRouter, look for `localhost:8317` in its settings and remove that entry: `~/.codex/config.toml`, `~/.config/opencode/opencode.json`, `~/.gemini/settings.json`, `~/.factory/config.json` or `~/.config/amp/settings.json`. VibeRouter's copy of the earlier settings is next to each file and ends in `.viberouter-bak`.

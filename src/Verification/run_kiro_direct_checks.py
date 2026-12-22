@@ -36,6 +36,12 @@ CW_URL = "https://codewhisperer.us-east-1.amazonaws.com/generateAssistantRespons
 LOCAL = "http://127.0.0.1:8317"
 
 
+def local_key():
+    """This Mac's own key for the proxy."""
+    with open(os.path.expanduser("~/.cli-proxy-api/local-api-key.txt")) as file:
+        return file.read().strip()
+
+
 def check(name: str, ok: bool, detail: str = "") -> None:
     status = "ok" if ok else "FAIL"
     extra = f" — {detail}" if detail else ""
@@ -170,7 +176,7 @@ def local_route_check() -> None:
     request = urllib.request.Request(
         LOCAL + "/v1/messages",
         data=payload,
-        headers={"Content-Type": "application/json", "x-api-key": "viberouter",
+        headers={"Content-Type": "application/json", "x-api-key": local_key(),
                  "anthropic-version": "2023-06-01"},
     )
     try:

@@ -255,7 +255,7 @@ final class LocalUsageAggregatorsTests: XCTestCase {
         // first turn from 0%: 2 × (0+10)/2 % × 1M = 100k instead of 200k
         XCTAssertEqual(snapshot.estimatedTokensLowerBound30d, 900_000)
         let pill = try XCTUnwrap(ProviderUsageCardView.estimatedTokensPill(snapshot))
-        XCTAssertEqual(pill.label, "Est. tokens 30d (range)")
+        XCTAssertEqual(pill.label, "Est. tokens (range)")
         XCTAssertEqual(pill.value, "900K–1M est")
     }
 

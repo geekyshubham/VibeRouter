@@ -11,10 +11,10 @@ extension AppInstanceManager {
 
         /// For the confirmation.
         var summary: String {
-            if isRunning { return "Stop this instance before you delete it." }
-            guard folder != nil else { return "The instance leaves the list. Its folder stays where it is." }
+            if isRunning { return "Stop this copy before you delete it." }
+            guard folder != nil else { return "It leaves the list. Its folder stays where it is." }
             let size = ByteCountFormatter.string(fromByteCount: sizeInBytes, countStyle: .file)
-            return "This deletes the instance's folder (\(size)) with its history and settings\(keychainItem ? ", and its saved login" : ""). You can't undo this."
+            return "Its folder (\(size)) holds its chats and settings\(keychainItem ? ", and its saved login is in the Keychain" : ""). If you delete them too, you can't undo it."
         }
     }
 

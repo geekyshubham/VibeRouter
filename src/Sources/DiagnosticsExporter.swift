@@ -152,7 +152,7 @@ struct DiagnosticsButton: View {
             .disabled(isExporting)
             .help("Creates a file to send to support. Keys, tokens and email addresses are removed.")
             if let problem {
-                Text(problem).font(.caption).foregroundStyle(MenuBarDesign.danger)
+                Text(problem).font(DS.Font.label).foregroundStyle(MenuBarDesign.danger)
             }
         }
     }

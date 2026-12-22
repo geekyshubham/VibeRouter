@@ -1,14 +1,13 @@
 import Cocoa
 import SwiftUI
-import WebKit
-import UserNotifications
-import Sparkle
 import Combine
 
-class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
+@MainActor
+class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var statusItem: NSStatusItem!
     /// Strong retention while open. Cleared in `windowWillClose` (not the non-existent `windowDidClose`).
     var settingsWindow: NSWindow?
+    private var welcomeWindow: NSWindow?
     var serverManager: ServerManager!
     var thinkingProxy: ThinkingProxy!
     let authManager = AuthManager()
@@ -18,23 +17,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     private var wakeScheduler: QuotaWakeScheduler!
     private var settingsCancellables = Set<AnyCancellable>()
     private var popoverController: MenuBarPopoverController!
-    private lazy var notificationCenter: UNUserNotificationCenter? = Bundle.main.bundleIdentifier != nil ? UNUserNotificationCenter.current() : nil
-    private var notificationPermissionGranted = false
-    private let updaterController: SPUStandardUpdaterController
+    private var alertCenter: UsageAlertCenter!
     private var authFileMonitor: DispatchSourceFileSystemObject?
     private var userConfigFileMonitor: DispatchSourceFileSystemObject?
     private var configInputPoller: DispatchSourceTimer?
     private var modelPickerPoller: DispatchSourceTimer?
     private var pendingAuthRefresh: DispatchWorkItem?
     private var polledConfigInputsFingerprint = ""
-    private var isStartingServer = false
-    private var serverStartGeneration = 0
-    
-    override init() {
-        // Sparkle auto-checks disabled (no feed configured for VibeRouter).
-        self.updaterController = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
-        super.init()
-    }
+    /// What the menu bar shows now, so an unchanged value does not redraw it.
+    private var shownStatus: (status: MenuBarStatus, isRunning: Bool)?
 
     /// Agent apps don't activate an existing instance. A second copy is the usual
     /// "I clicked the app and it crashed" report: duplicate status item, bind fail, quit.
@@ -56,7 +47,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         LocalAPIKey.prepare()
         AppHTTP.removeOldCache()
         // LSUIElement has no Dock icon, so clicking VibeRouter.app starts a second copy
-        // that fights for the status item and port 8317 — looks like a crash.
+        // that fights for the status item and the port — looks like a crash.
         if Self.exitIfAlreadyRunning() { return }
 
         // Setup standard Edit menu for keyboard shortcuts (Cmd+C/V/X/A)
@@ -64,20 +55,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         AppSettings.shared.applyAppearance()
 
         // Initialize managers
-        serverManager = ServerManager()
-        thinkingProxy = ThinkingProxy()
+        serverManager = ProxyController.shared.serverManager
+        thinkingProxy = ProxyController.shared.proxy
 
         // Sync Vercel AI Gateway config from ServerManager to ThinkingProxy
         syncVercelConfig()
         serverManager.onVercelConfigChanged = { [weak self] in
             self?.syncVercelConfig()
         }
+        AccountActions.shared.configure(serverManager: serverManager, authManager: authManager)
+        AccountActions.shared.openSettings = { [weak self] in self?.openSettings() }
 
         popoverController = MenuBarPopoverController(
             serverManager: serverManager,
             authManager: authManager,
             usageStore: usageStore,
-            thinkingProxy: thinkingProxy,
             onOpenSettings: { [weak self] in self?.openSettings() },
             onQuit: { [weak self] in self?.quit() }
         )
@@ -100,27 +92,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         usageStore.startAutoRefresh()
         // Keep OAuth access tokens fresh (refresh ~15 minutes before expiry).
         TokenRefreshService.startAutoRefresh()
-        ClaudeLoginExpiryWatcher.shared.start { [weak self] title, body in
-            self?.showNotification(title: title, body: body)
+        ClaudeLoginExpiryWatcher.shared.start { title, body in
+            guard AppSettings.shared.alertNeedsSignIn else { return }
+            Notifier.shared.send(title: title, body: body)
         }
 
         setupSessionAndScheduler()
-        
-        // Warm commonly used icons to avoid first-use disk hits
+        setupAlertsAndSwitching()
         preloadIcons()
-        
-        configureNotifications()
 
-        // Start server automatically
-        startServer()
-
-        // Register for notifications
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(updateMenuBarStatus),
-            name: .serverStatusChanged,
-            object: nil
-        )
+        ProxyController.shared.start()
+        UpdateController.shared.start()
 
         // Monitor auth directory for credential file changes (app-lifetime scope)
         startMonitoringAuthDirectory()
@@ -141,9 +123,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         }
         modelPoller.resume()
         modelPickerPoller = modelPoller
-        if notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true {
-            DispatchQueue.main.async { [weak self] in self?.openSettings() }
-        }
+        showWelcomeIfNeeded()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -163,19 +143,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         center.addObserver(self, selector: #selector(handleCLISettingsChanged), name: VibeRouterDistributedCommand.settingsChanged, object: nil)
     }
 
-    @objc private func handleCLIServerStart() {
-        if !serverManager.isRunning { startServer() }
-    }
+    @objc private func handleCLIServerStart() { ProxyController.shared.start() }
 
-    @objc private func handleCLIServerStop() {
-        stopServer()
-    }
+    @objc private func handleCLIServerStop() { ProxyController.shared.stop() }
 
-    @objc private func handleCLIServerRestart() {
-        isStartingServer = false
-        serverStartGeneration += 1
-        thinkingProxy.stop()
-        serverManager.stop { [weak self] in self?.startServer() }
+    @objc private func handleCLIServerRestart() { ProxyController.shared.restart() }
+
+    private var accounts: [ServiceType: [AuthAccount]] { authManager.serviceAccounts.mapValues { $0.accounts } }
+
+    private func refreshUsage(_ types: [ServiceType] = ServiceType.allCases) {
+        Task { await usageStore.refreshVisibleProviders(from: types, accounts: accounts) }
     }
 
     @objc private func handleCLIProviderState(_ note: Notification) {
@@ -202,9 +179,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
             usageStore: usageStore,
             accountsProvider: { [weak self] in
                 self?.authManager.serviceAccounts.mapValues { $0.accounts } ?? [:]
-            },
-            proxyPortProvider: { [weak self] in
-                Int(self?.thinkingProxy.proxyPort ?? 8317)
             }
         )
         if appSettings.autoWakeEnabled {
@@ -232,62 +206,79 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         }
         .store(in: &settingsCancellables)
 
-        // Live menu-bar usage badge (peak quota %) — coalesced to avoid churn.
-        usageStore.objectWillChange
-            .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
-            .sink { [weak self] in self?.updateMenuBarBadge() }
-            .store(in: &settingsCancellables)
-        appSettings.$menuBarUsageBadge
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updateMenuBarBadge() }
-            .store(in: &settingsCancellables)
-    }
-
-    /// Peak quota usage across all live accounts (for the optional menu-bar badge).
-    private func worstUsedPercent() -> Double {
-        var worst = 0.0
-        for (_, snapshot) in usageStore.usageByAccountID {
-            worst = max(worst, snapshot.headlineUsedPercent() ?? 0)
-        }
-        return worst
-    }
-
-    private func updateMenuBarBadge() {
-        guard let button = statusItem?.button else { return }
-        guard appSettings.menuBarUsageBadge else {
-            if !button.title.isEmpty || button.attributedTitle.length > 0 {
-                button.attributedTitle = NSAttributedString(string: "")
-                button.title = ""
+        // A longer or shorter history needs its own scan.
+        appSettings.$analyticsHistoryDays
+            .dropFirst()
+            .removeDuplicates()
+            .debounce(for: .milliseconds(400), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.usageStore.invalidateCostScanThrottle()
+                self?.refreshUsage()
             }
-            button.imagePosition = .imageOnly
-            return
-        }
+            .store(in: &settingsCancellables)
 
-        let worst = worstUsedPercent()
-        guard worst > 0 else {
-            button.attributedTitle = NSAttributedString(string: "")
-            button.imagePosition = .imageOnly
-            return
-        }
-
-        let color: NSColor
-        let remaining = 100 - worst
-        if remaining > 50 { color = .systemGreen }
-        else if remaining > 20 { color = .systemOrange }
-        else { color = .systemRed }
-
-        let title = " \(Int(worst.rounded()))%"
-        button.attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .foregroundColor: color,
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
-            ]
+        // Everything the menu bar item depends on, and a minute tick for its countdown.
+        Publishers.MergeMany(
+            usageStore.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            authManager.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            appSettings.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            ProxyController.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            NotificationCenter.default.publisher(for: AccountHealth.changed).map { _ in () }.eraseToAnyPublisher(),
+            Timer.publish(every: 60, tolerance: 5, on: .main, in: .common).autoconnect().map { _ in () }.eraseToAnyPublisher()
         )
-        button.imagePosition = .imageLeft
+        .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
+        .sink { [weak self] in self?.updateMenuBar() }
+        .store(in: &settingsCancellables)
     }
 
-    private func preloadIcons() {        let statusIconSize = NSSize(width: 18, height: 18)
+    private func setupAlertsAndSwitching() {
+        let notifier = Notifier.shared
+        notifier.start()
+        // People who allowed notifications before alerts had a setting keep getting them.
+        if !appSettings.hasChosenAlerts {
+            notifier.refreshPermission { [weak self] in
+                guard let self, !self.appSettings.hasChosenAlerts, notifier.permission == .allowed else { return }
+                self.appSettings.alertsEnabled = true
+            }
+        }
+        notifier.onOpen = { [weak self] in self?.openOverview() }
+        notifier.onSignIn = { [weak self] id in
+            guard let self else { return }
+            self.openOverview()
+            if let account = self.accounts.values.joined().first(where: { $0.id == id }) { AccountActions.shared.signInAgain(account) }
+        }
+        notifier.onSwitch = { [weak self] in
+            self?.openOverview()
+            AccountSwitcher.shared.acceptSuggestion()
+        }
+        notifier.onDismissSwitch = { AccountSwitcher.shared.turnDownSuggestion() }
+
+        AccountSwitcher.shared.onSwitched = { [weak self] type in
+            guard let self else { return }
+            self.nativeSession.refresh(accounts: self.accounts)
+            self.refreshUsage([type])
+        }
+        NotificationCenter.default.publisher(for: .accountSwitchSuggested)
+            .receive(on: DispatchQueue.main)
+            .sink { note in
+                guard let account = note.userInfo?["account"] as? AuthAccount, let reason = note.userInfo?["reason"] as? String,
+                      AccountSwitcher.shared.suggest(account, reason: reason)
+                else { return }
+                Notifier.shared.sendSwitchSuggestion(
+                    title: "Switch \(account.type.displayName) to \(AccountName.text(for: account))?", body: reason, accountID: account.id
+                )
+            }
+            .store(in: &settingsCancellables)
+
+        alertCenter = UsageAlertCenter(
+            rows: { [weak self] in self.map { VisibleAccounts.rows($0.authManager, $0.usageStore) } ?? [] },
+            send: { Notifier.shared.send($0) }
+        )
+        alertCenter.start(usage: usageStore.objectWillChange.map { _ in () }.eraseToAnyPublisher())
+    }
+
+    private func preloadIcons() {
+        let statusIconSize = NSSize(width: 18, height: 18)
         let serviceIconSize = NSSize(width: 20, height: 20)
         
         let iconsToPreload = [
@@ -307,36 +298,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         }
     }
     
-    private func configureNotifications() {
-        notificationCenter?.delegate = self
-        notificationCenter?.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, error in
-            if let error = error {
-                NSLog("[Notifications] Authorization failed: %@", error.localizedDescription)
-            }
-            DispatchQueue.main.async {
-                self?.notificationPermissionGranted = granted
-                if !granted {
-                    NSLog("[Notifications] Authorization not granted; notifications will be suppressed")
-                }
-            }
-        }
-    }
-
     private func setupMainMenu() {
         let mainMenu = NSMenu()
-        
+
         // App menu
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(NSMenuItem(title: "Show Overview", action: #selector(openOverview), keyEquivalent: "1"))
+        appMenu.addItem(NSMenuItem(title: "About VibeRouter", action: #selector(showAbout), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(NSMenuItem(title: "Show Limits", action: #selector(openOverview), keyEquivalent: "1"))
         appMenu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(NSMenuItem(title: "About VibeRouter", action: #selector(showAbout), keyEquivalent: ""))
-        appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(NSMenuItem(title: "Quit VibeRouter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenu.addItem(NSMenuItem(title: "Quit VibeRouter", action: #selector(quit), keyEquivalent: "q"))
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
-        
+
         // Edit menu (for Cmd+C/V/X/A to work)
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
@@ -349,31 +326,47 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
-        
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenu.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+        NSApplication.shared.windowsMenu = windowMenu
+
         NSApplication.shared.mainMenu = mainMenu
     }
     
     func setupMenuBar() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        // Variable, so the item is always as wide as its text.
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.isVisible = true
-
-        if let button = statusItem.button {
-            button.imagePosition = .imageOnly
-            button.toolTip = "VibeRouter — click for accounts & usage"
-            if let icon = IconCatalog.shared.image(named: "icon-inactive.png", resizedTo: NSSize(width: 18, height: 18), template: true) {
-                button.image = icon
-            } else {
-                let fallback = NSImage(systemSymbolName: "network.slash", accessibilityDescription: "VibeRouter")
-                fallback?.isTemplate = true
-                button.image = fallback
-                NSLog("[MenuBar] Failed to load inactive icon from bundle; using fallback system icon")
-            }
-        }
-
+        updateMenuBar()
         popoverController.attach(to: statusItem)
     }
 
+    private func updateMenuBar() {
+        guard let button = statusItem?.button else { return }
+        let isRunning = ProxyController.shared.state.isRunning
+        let status = MenuBarStatus.make(
+            style: appSettings.menuBarStyle, accountID: appSettings.menuBarAccountID,
+            rows: VisibleAccounts.rows(authManager, usageStore), now: Date()
+        )
+        if let shownStatus, shownStatus == (status, isRunning) { return }
+        shownStatus = (status, isRunning)
+        status.apply(to: button, icon: Self.statusIcon(isRunning: isRunning))
+    }
 
+    private static func statusIcon(isRunning: Bool) -> NSImage? {
+        if let icon = IconCatalog.shared.image(named: isRunning ? "icon-active.png" : "icon-inactive.png",
+                                               resizedTo: NSSize(width: 18, height: 18), template: true) { return icon }
+        let fallback = NSImage(systemSymbolName: isRunning ? "network" : "network.slash", accessibilityDescription: "VibeRouter")
+        fallback?.isTemplate = true
+        return fallback
+    }
+
+    @objc private func checkForUpdates() { UpdateController.shared.checkForUpdates() }
 
     @objc func showAbout() {
         AboutWindowController.show()
@@ -391,33 +384,48 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     }
 
     func createSettingsWindow() {
+        settingsWindow = makeWindow(title: "VibeRouter Settings", size: NSSize(width: 700, height: 740), minimum: NSSize(width: 620, height: 560),
+                                    content: SettingsView(serverManager: serverManager, authManager: authManager, usageStore: usageStore))
+    }
+
+    private func makeWindow(title: String, size: NSSize, minimum: NSSize, content: some View) -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "VibeRouter"
+        window.title = title
         // The title bar takes the palette background instead of system chrome,
         // so it changes with the light/dark setting along with the content.
         window.titlebarAppearsTransparent = true
         window.backgroundColor = .paletteBackground
-        window.setContentSize(NSSize(width: 640, height: 720))
-        window.minSize = NSSize(width: 560, height: 560)
+        window.contentView = NSHostingView(rootView: content)
+        window.setContentSize(size)
+        window.minSize = minimum
         window.center()
         window.delegate = self
         window.isReleasedWhenClosed = false
-
-        let contentView = SettingsView(
-            serverManager: serverManager,
-            authManager: authManager,
-            usageStore: usageStore
-        )
-        window.contentView = NSHostingView(rootView: contentView)
-
-        settingsWindow = window
+        return window
     }
-    
+
+    /// Only on a first run. An install that already has accounts knows its way around.
+    private func showWelcomeIfNeeded() {
+        guard !appSettings.welcomeFinished else { return }
+        authManager.checkAuthStatus()
+        guard accounts.values.allSatisfy(\.isEmpty) else {
+            appSettings.welcomeFinished = true
+            return
+        }
+        let window = makeWindow(title: "Welcome", size: NSSize(width: 560, height: 640), minimum: NSSize(width: 520, height: 540),
+                                content: WelcomeView(serverManager: serverManager, authManager: authManager) { [weak self] in
+                                    self?.welcomeWindow?.close()
+                                    self?.openOverview()
+                                })
+        welcomeWindow = window
+        window.bringToFront()
+    }
+
     /// Correct NSWindowDelegate hook — `windowDidClose` is not a real delegate method
     /// (compiler warns it nearly matches `windowDidExpose`), so closed windows were never
     /// cleared. Combined with auth/config observers that called `makeKeyAndOrderFront`, that
@@ -426,94 +434,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         if notification.object as? NSWindow === settingsWindow {
             settingsWindow = nil
         }
-    }
-
-    @objc func toggleServer() {
-        if serverManager.isRunning {
-            stopServer()
-        } else {
-            startServer()
+        // Closing the welcome is an answer too. It must not come back at every launch.
+        if notification.object as? NSWindow === welcomeWindow {
+            welcomeWindow = nil
+            appSettings.welcomeFinished = true
         }
-    }
-
-    func startServer() {
-        // The app autostarts, and a CLI start can arrive while its listeners
-        // are still coming up. Share that startup instead of binding twice.
-        guard !isStartingServer, !serverManager.isRunning else { return }
-        isStartingServer = true
-        serverStartGeneration += 1
-        // Start the thinking proxy first (port 8317)
-        thinkingProxy.start()
-        
-        // Poll for thinking proxy readiness with timeout
-        pollForProxyReadiness(attempts: 0, maxAttempts: 60, intervalMs: 50, generation: serverStartGeneration)
-    }
-    
-    private func pollForProxyReadiness(attempts: Int, maxAttempts: Int, intervalMs: Int, generation: Int) {
-        guard isStartingServer, generation == serverStartGeneration else { return }
-        // Check if proxy is running
-        if thinkingProxy.isRunning {
-            // Success - proceed to start backend
-            serverManager.start { [weak self] success in
-                DispatchQueue.main.async {
-                    guard let self, generation == self.serverStartGeneration else { return }
-                    self.isStartingServer = false
-                    if success {
-                        self.updateMenuBarStatus()
-                        // User always connects to 8317 (thinking proxy)
-                        self.showNotification(title: "Server Started", body: "VibeRouter is now running")
-                    } else {
-                        // Backend failed - stop the proxy to keep state consistent
-                        self.thinkingProxy.stop()
-                        self.showNotification(title: "Server Failed", body: "Could not start backend server on port 8318")
-                    }
-                }
-            }
-            return
-        }
-        
-        // Check if we've exceeded timeout
-        if attempts >= maxAttempts {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, generation == self.serverStartGeneration else { return }
-                self.isStartingServer = false
-                // Clean up partially initialized proxy
-                self.thinkingProxy.stop()
-                self.showNotification(title: "Server Failed", body: "Could not start thinking proxy on port 8317 (timeout)")
-            }
-            return
-        }
-        
-        // Schedule next poll
-        let interval = Double(intervalMs) / 1000.0
-        DispatchQueue.main.asyncAfter(deadline: .now() + interval) { [weak self] in
-            self?.pollForProxyReadiness(attempts: attempts + 1, maxAttempts: maxAttempts, intervalMs: intervalMs, generation: generation)
-        }
-    }
-
-    func stopServer() {
-        isStartingServer = false
-        serverStartGeneration += 1
-        // Stop the thinking proxy first to stop accepting new requests
-        thinkingProxy.stop()
-        
-        // Then stop CLIProxyAPI backend
-        serverManager.stop()
-        
-        updateMenuBarStatus()
-    }
-
-    @objc func copyServerURL() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString("http://localhost:\(thinkingProxy.proxyPort)", forType: .string)
-        showNotification(title: "Copied", body: "Server URL copied to clipboard")
-    }
-
-    @objc func openDashboard() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(ManagementCredentials.secretKey, forType: .string)
-        NSWorkspace.shared.open(ManagementCredentials.managementHTMLURL)
     }
 
     /// Min gap between full quota re-fetches triggered by auth-dir FSEvents (not the user timer).
@@ -527,7 +452,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         NSLog("[AppDelegate] Auth/config inputs changed — refreshing in background")
         serverManager.handleObservedConfigInputsChanged()
         authManager.refreshInBackground()
-        nativeSession.refresh(accounts: authManager.serviceAccounts.mapValues { $0.accounts })
+        nativeSession.refresh(accounts: accounts)
 
         // Debounce quota fetches: FSEvents can fire in bursts when any auth JSON is rewritten.
         // Continuous materialize thrash used to re-enter here every second.
@@ -538,62 +463,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
             return
         }
         lastAuthDrivenUsageRefreshAt = now
-        Task {
-            await usageStore.refreshVisibleProviders(
-                from: ServiceType.allCases,
-                accounts: authManager.serviceAccounts.mapValues { $0.accounts }
-            )
-        }
-    }
-
-    @objc func updateMenuBarStatus() {
-        // Update icon based on server status
-        if let button = statusItem.button {
-            let iconName = serverManager.isRunning ? "icon-active.png" : "icon-inactive.png"
-            let fallbackSymbol = serverManager.isRunning ? "network" : "network.slash"
-            
-            if let icon = IconCatalog.shared.image(named: iconName, resizedTo: NSSize(width: 18, height: 18), template: true) {
-                button.image = icon
-                NSLog("[MenuBar] Loaded %@ icon from cache", serverManager.isRunning ? "active" : "inactive")
-            } else {
-                let fallback = NSImage(systemSymbolName: fallbackSymbol, accessibilityDescription: serverManager.isRunning ? "Running" : "Stopped")
-                fallback?.isTemplate = true
-                button.image = fallback
-                NSLog("[MenuBar] Failed to load %@ icon; using fallback", serverManager.isRunning ? "active" : "inactive")
-            }
-        }
-        updateMenuBarBadge()
-    }
-
-    func showNotification(title: String, body: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        
-        let request = UNNotificationRequest(
-            identifier: "com.viberouter.\(UUID().uuidString)",
-            content: content,
-            trigger: nil
-        )
-        
-        notificationCenter?.add(request) { error in
-            if let error = error {
-                NSLog("[Notifications] Failed to deliver notification '%@': %@", title, error.localizedDescription)
-            }
-        }
+        refreshUsage()
     }
 
     @objc func quit() {
-        // Stop server and wait for cleanup before quitting
-        if serverManager.isRunning {
-            thinkingProxy.stop()
-            serverManager.stop()
-        }
-        // Give a moment for cleanup to complete
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            NSApp.terminate(nil)
-        }
+        guard ProxyActions.mayInterrupt("Quit VibeRouter?", action: "Quit") else { return }
+        NSApp.terminate(nil)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -601,29 +476,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         ClaudeLoginExpiryWatcher.shared.stop()
         usageStore.stopAutoRefresh()
         wakeScheduler?.stop()
-        NotificationCenter.default.removeObserver(self, name: .serverStatusChanged, object: nil)
         NotificationCenter.default.removeObserver(self, name: .authDirectoryChanged, object: nil)
         pendingAuthRefresh?.cancel()
         authFileMonitor?.cancel()
         authFileMonitor = nil
-        // Final cleanup - stop server if still running
-        if serverManager.isRunning {
-            thinkingProxy.stop()
-            serverManager.stop()
-        }
     }
-    
+
+    /// Waits for the proxy to end, so it never outlives the app and holds its port.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // If server is running, stop it first
-        if serverManager.isRunning {
-            thinkingProxy.stop()
-            serverManager.stop()
-            // Give server time to stop (up to 3 seconds total with the improved stop method)
-            return .terminateNow
+        // A second copy quits before it has a proxy of its own.
+        guard serverManager != nil, ProxyController.shared.state != .stopped else { return .terminateNow }
+        var hasReplied = false
+        @MainActor func reply() {
+            guard !hasReplied else { return }
+            hasReplied = true
+            sender.reply(toApplicationShouldTerminate: true)
         }
-        return .terminateNow
+        ProxyController.shared.stop { DispatchQueue.main.async { reply() } }
+        // Quitting must not hang on a server that does not end.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { reply() }
+        return .terminateLater
     }
-    
+
     // MARK: - Auth Directory Monitoring
 
     private func startMonitoringAuthDirectory() {
@@ -742,12 +616,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
             enabled: serverManager.vercelGatewayEnabled,
             apiKey: serverManager.vercelApiKey
         )
-    }
-
-    // MARK: - UNUserNotificationCenterDelegate
-    
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound])
     }
 }
 

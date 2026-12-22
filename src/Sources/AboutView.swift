@@ -23,8 +23,8 @@ struct AboutView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text(Self.summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(DS.Font.label)
+                        .foregroundStyle(Palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     featureBullets
@@ -53,11 +53,11 @@ struct AboutView: View {
                 Text("VibeRouter")
                     .font(.title2.weight(.bold))
                 Text(version)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .font(DS.Font.label.monospacedDigit())
+                    .foregroundStyle(Palette.textSecondary)
                 Text("macOS menu bar · AI usage limits · local proxy")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary.opacity(0.8))
+                    .font(DS.Font.label)
+                    .foregroundStyle(Palette.textSecondary)
             }
             Spacer()
         }
@@ -96,8 +96,8 @@ struct AboutView: View {
     private var featureBullets: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Why VibeRouter")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(DS.Font.labelStrong)
+                .foregroundStyle(Palette.textSecondary)
             bullet("Live usage limits & reset countdowns (Codex, Claude Code, Gemini, Kiro, Copilot, more)")
             bullet("Tokens, credits and estimated API cost from the logs on this Mac")
             bullet("Import several accounts and switch between them")
@@ -112,7 +112,7 @@ struct AboutView: View {
                 .foregroundStyle(MenuBarDesign.accent)
                 .padding(.top, 1)
             Text(text)
-                .font(.caption)
+                .font(DS.Font.label)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -120,12 +120,12 @@ struct AboutView: View {
     private var disclaimer: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Credits and terms")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(DS.Font.labelStrong)
+                .foregroundStyle(Palette.textSecondary)
             ForEach([Self.copyright, Self.trademarks, Self.providerTerms], id: \.self) { paragraph in
                 Text(paragraph)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(DS.Font.label)
+                    .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -152,10 +152,10 @@ struct AboutView: View {
             Link(destination: destination) {
                 HStack {
                     Text(title)
-                        .font(.caption.weight(.medium))
+                        .font(DS.Font.labelStrong)
                     Spacer()
                     Image(systemName: "arrow.up.right")
-                        .font(.caption2)
+                        .font(DS.Font.label)
                 }
             }
             .foregroundStyle(MenuBarDesign.accent)

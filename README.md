@@ -73,6 +73,10 @@ The proxy listens only on this Mac, at `http://localhost:8317`, and asks for a k
 pbcopy < ~/.cli-proxy-api/local-api-key.txt
 ```
 
+### Codex and Gemini CLI
+
+Connecting them leaves `codex` and `gemini` with your own sign-in. To use VibeRouter, run `codex --profile viberouter` or `gemini-viberouter`.
+
 ### Claude Code
 
 Connecting Claude Code adds a second command, `claude-viberouter`. It uses the proxy and keeps its own sessions in `~/.claude-viberouter`. The normal `claude` command is not changed.

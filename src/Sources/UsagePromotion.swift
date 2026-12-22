@@ -78,38 +78,44 @@ struct UsagePromotion: Equatable {
 /// Says whether a provider's usage is doubled right now, and when that starts or stops.
 struct UsagePromotionBanner: View {
     let service: ServiceType
-    let tint: Color
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             if let offer = UsagePromotion.current(for: service, at: context.date) {
-                let active = offer.phase(at: context.date) == .active
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: active ? "bolt.fill" : "clock")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(active ? tint : Color.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: DS.Space.sm) {
+                    Image(systemName: offer.phase(at: context.date) == .active ? "bolt.fill" : "clock")
+                        .foregroundStyle(Palette.textSecondary)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(offer.headline(at: context.date))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(active ? Color.primary : Color.secondary)
-                        Text(offer.window())
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        if let reset = offer.resetNote(at: context.date) {
-                            Text(reset)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            .font(DS.Font.labelStrong)
+                            .foregroundStyle(Palette.text)
+                        if let detail = Self.detail(offer, now: context.date) {
+                            Text(detail)
+                                .foregroundStyle(Palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background((active ? tint : Color.secondary).opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                .font(DS.Font.label)
+                .padding(.horizontal, DS.Space.md)
+                .padding(.vertical, DS.Space.sm)
+                .background(Palette.surfaceSunken, in: RoundedRectangle(cornerRadius: 6))
                 .help(offer.details)
                 .accessibilityElement(children: .combine)
             }
+        }
+    }
+
+    static func detail(_ offer: UsagePromotion, now: Date) -> String? {
+        switch offer.phase(at: now) {
+        case .upcoming: return "From \(DateText.moment(offer.start, now: now)) until \(DateText.moment(offer.end, now: now))"
+        case .active:
+            let end = "Until \(DateText.moment(offer.end, now: now))"
+            guard let deadline = offer.resetDeadline, now < deadline else { return end }
+            return end + ". Your free limit reset must be used by \(DateText.moment(deadline, now: now))."
+        case .ended: return nil
         }
     }
 }

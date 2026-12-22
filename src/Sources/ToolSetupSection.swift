@@ -16,8 +16,8 @@ struct ToolSetupSection: View {
             ForEach(visible) { tool in row(tool) }
             if visible.isEmpty {
                 Text("No supported coding tools found. Install Claude Code, Codex, OpenCode, Gemini CLI or Droid, then press Look Again.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(DS.Font.label)
+                    .foregroundStyle(Palette.textSecondary)
             }
             if hasT3 { t3Switch }
             HStack {
@@ -31,16 +31,16 @@ struct ToolSetupSection: View {
             .disabled(working)
             if let message {
                 Label(message.text, systemImage: message.isError ? "exclamationmark.triangle" : "checkmark.circle")
-                    .font(.caption)
+                    .font(DS.Font.label)
                     .foregroundStyle(message.isError ? MenuBarDesign.warning : MenuBarDesign.success)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text("Coding tools")
+            SettingHeader("Coding tools")
         } footer: {
             Text("Disconnect takes out what VibeRouter added and leaves the rest of the tool's settings as they are.")
-                .font(.caption2)
+                .font(DS.Font.label)
         }
         .task { await reload() }
     }
@@ -54,11 +54,11 @@ struct ToolSetupSection: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(tool.kind.displayName).font(.body.weight(.medium))
                 if tool.isConnected {
-                    Text("Connected to VibeRouter").font(.caption).foregroundStyle(MenuBarDesign.success)
+                    Text("Connected to VibeRouter").font(DS.Font.label).foregroundStyle(MenuBarDesign.success)
                 }
                 Text(tool.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(DS.Font.label)
+                    .foregroundStyle(Palette.textSecondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -82,8 +82,8 @@ struct ToolSetupSection: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Keep T3 Code up to date")
                 Text("Updates the models of T3 Code providers that use VibeRouter, and names its Antigravity provider after your active account. VibeRouter waits until T3 Code is not using the proxy.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(DS.Font.label)
+                    .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

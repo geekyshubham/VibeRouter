@@ -508,7 +508,7 @@ enum VibeRouterCLI {
         let snapshots = await Task.detached(priority: .userInitiated) {
             LocalTokenCostScanner.allProviderSnapshots(historyDays: days)
         }.value
-        let overview = AnalyticsEngine.overview(from: snapshots)
+        let overview = AnalyticsEngine.overview(from: snapshots, historyDays: days)
         let rows = snapshots.sorted { $0.last30DaysTokens > $1.last30DaysTokens }.map(costJSON)
         let data: [String: Any] = [
             "period_days": days,

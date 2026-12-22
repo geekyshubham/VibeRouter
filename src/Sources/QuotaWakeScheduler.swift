@@ -39,11 +39,9 @@ final class QuotaWakeScheduler: ObservableObject {
         loadLastWakeTimes()
     }
 
-    /// `proxyPortProvider` is unused and stays until its caller drops it: waking never goes through the proxy.
     func configure(
         usageStore: UsageStore,
-        accountsProvider: @escaping () -> [ServiceType: [AuthAccount]],
-        proxyPortProvider: @escaping () -> Int
+        accountsProvider: @escaping () -> [ServiceType: [AuthAccount]]
     ) {
         self.usageStore = usageStore
         self.accountsProvider = accountsProvider

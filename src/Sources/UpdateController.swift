@@ -151,8 +151,8 @@ struct UpdateRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.body)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                    Text(title).font(DS.Font.body)
+                    Text(detail).font(DS.Font.label).foregroundStyle(Palette.textSecondary)
                 }
                 Spacer()
                 if updates.available != nil {

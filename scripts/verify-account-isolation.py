@@ -79,6 +79,10 @@ test_classes = [
     "ClaudeAccountStoreTests",
     "AccountSwitchTests",
     "CodexSeatSwitchTests",
+    "UsageAlertTests",
+    "AccountLimitsTests",
+    "AccountControlsTests",
+    "ContrastTests",
 ]
 only = sys.argv[1:]
 if only: test_classes = only
