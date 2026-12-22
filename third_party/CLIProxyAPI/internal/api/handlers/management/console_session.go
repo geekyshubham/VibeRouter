@@ -80,6 +80,12 @@ func (s *expiringSecrets) check(secret string, consume bool, now time.Time) bool
 	return true
 }
 
+func (s *expiringSecrets) clear() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries = nil
+}
+
 func (s *expiringSecrets) dropExpiredLocked(now time.Time) {
 	kept := s.entries[:0]
 	for _, entry := range s.entries {
@@ -104,6 +110,9 @@ func (h *Handler) PostLoginTicket(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not create a sign-in ticket. Try again."})
 		return
 	}
+	h.mu.Lock()
+	h.ticketKey = providedKey(c)
+	h.mu.Unlock()
 	// The caller has just proved it holds the key, so stale tickets and sessions it tried
 	// earlier must not keep the new ticket from working.
 	ip := requestRemoteIP(c)
@@ -147,6 +156,14 @@ func (h *Handler) PostSession(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"token": token, "expires_at": expires.UTC().Format(time.RFC3339)})
+}
+
+// DeleteSession signs out the console page that sends it.
+//
+// DELETE /v0/management/session
+func (h *Handler) DeleteSession(c *gin.Context) {
+	h.consoleSessions.check(providedKey(c), true, time.Now())
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
 // authenticateSession judges a request that carries a session token.

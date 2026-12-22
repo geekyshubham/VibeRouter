@@ -3,6 +3,9 @@ package management
 import (
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestExpiringSecrets(t *testing.T) {
@@ -41,5 +44,28 @@ func TestClientPort(t *testing.T) {
 		if got := clientPort(tc.goos, tc.own); got != tc.want {
 			t.Errorf("clientPort(%s, %d) = %d, want %d", tc.goos, tc.own, got, tc.want)
 		}
+	}
+}
+
+func TestSessionsEndWhenTheKeyChanges(t *testing.T) {
+	hash := func(key string) *config.Config {
+		h, err := bcrypt.GenerateFromPassword([]byte(key), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{}
+		cfg.RemoteManagement.SecretKey = string(h)
+		return cfg
+	}
+	h := &Handler{failedAttempts: map[string]*attemptInfo{}, cfg: hash("first"), ticketKey: "first"}
+	token, _, _ := h.consoleSessions.issue(consoleSessionPrefix, consoleSessionTTL, time.Now())
+
+	h.SetConfig(hash("first"))
+	if ok, _, _ := h.authenticateSession("127.0.0.1", true, token); !ok {
+		t.Fatal("saving the same key again must not sign the console out")
+	}
+	h.SetConfig(hash("second"))
+	if ok, _, _ := h.authenticateSession("127.0.0.1", true, token); ok {
+		t.Fatal("a session outlived the key that created it")
 	}
 }

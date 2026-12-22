@@ -53,6 +53,10 @@ func TestConsoleSignsInWithATicket(t *testing.T) {
 	if code, _ = managementCall(t, s, http.MethodPost, "/login-ticket", token, ""); code != http.StatusForbidden {
 		t.Fatalf("a session must not mint tickets: %d", code)
 	}
+	managementCall(t, s, http.MethodDelete, "/session", token, "")
+	if code, _ = managementCall(t, s, http.MethodGet, "/client-info", token, ""); code != http.StatusUnauthorized {
+		t.Fatalf("signing out left the session working: %d", code)
+	}
 }
 
 func TestStaleSessionsAndTicketsDoNotLockTheKey(t *testing.T) {

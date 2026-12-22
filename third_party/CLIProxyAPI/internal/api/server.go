@@ -566,11 +566,10 @@ func (s *Server) registerManagementRoutes() {
 	mgmt.Use(s.managementAvailabilityMiddleware(), s.mgmt.Middleware())
 	{
 		mgmt.POST("/login-ticket", s.mgmt.PostLoginTicket)
+		mgmt.DELETE("/session", s.mgmt.DeleteSession)
 		mgmt.GET("/client-info", s.mgmt.GetClientInfo)
 
 		mgmt.GET("/config", s.mgmt.GetConfig)
-		mgmt.GET("/config.yaml", s.mgmt.GetConfigYAML)
-		mgmt.PUT("/config.yaml", s.mgmt.PutConfigYAML)
 		mgmt.GET("/latest-version", s.mgmt.GetLatestVersion)
 
 		mgmt.GET("/debug", s.mgmt.GetDebug)
@@ -621,6 +620,7 @@ func (s *Server) registerManagementRoutes() {
 
 		mgmt.GET("/gemini-api-key", s.mgmt.GetGeminiKeys)
 		mgmt.PUT("/gemini-api-key", s.mgmt.PutGeminiKeys)
+		mgmt.POST("/gemini-api-key", s.mgmt.PostGeminiKey)
 		mgmt.PATCH("/gemini-api-key", s.mgmt.PatchGeminiKey)
 		mgmt.DELETE("/gemini-api-key", s.mgmt.DeleteGeminiKey)
 
@@ -677,11 +677,13 @@ func (s *Server) registerManagementRoutes() {
 
 		mgmt.GET("/claude-api-key", s.mgmt.GetClaudeKeys)
 		mgmt.PUT("/claude-api-key", s.mgmt.PutClaudeKeys)
+		mgmt.POST("/claude-api-key", s.mgmt.PostClaudeKey)
 		mgmt.PATCH("/claude-api-key", s.mgmt.PatchClaudeKey)
 		mgmt.DELETE("/claude-api-key", s.mgmt.DeleteClaudeKey)
 
 		mgmt.GET("/codex-api-key", s.mgmt.GetCodexKeys)
 		mgmt.PUT("/codex-api-key", s.mgmt.PutCodexKeys)
+		mgmt.POST("/codex-api-key", s.mgmt.PostCodexKey)
 		mgmt.PATCH("/codex-api-key", s.mgmt.PatchCodexKey)
 		mgmt.DELETE("/codex-api-key", s.mgmt.DeleteCodexKey)
 
@@ -692,6 +694,7 @@ func (s *Server) registerManagementRoutes() {
 
 		mgmt.GET("/vertex-api-key", s.mgmt.GetVertexCompatKeys)
 		mgmt.PUT("/vertex-api-key", s.mgmt.PutVertexCompatKeys)
+		mgmt.POST("/vertex-api-key", s.mgmt.PostVertexCompatKey)
 		mgmt.PATCH("/vertex-api-key", s.mgmt.PatchVertexCompatKey)
 		mgmt.DELETE("/vertex-api-key", s.mgmt.DeleteVertexCompatKey)
 
@@ -716,7 +719,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PATCH("/routing/model-priority", s.mgmt.PutModelPriority)
 		mgmt.GET("/routing/disabled-models", s.mgmt.GetDisabledModels)
 		mgmt.PUT("/routing/disabled-models", s.mgmt.PutDisabledModels)
-		mgmt.PATCH("/routing/disabled-models", s.mgmt.PutDisabledModels)
+		mgmt.PATCH("/routing/disabled-models", s.mgmt.PatchDisabledModels)
 		mgmt.GET("/routing/model-failover", s.mgmt.GetModelFailover)
 		mgmt.PUT("/routing/model-failover", s.mgmt.PutModelFailover)
 		mgmt.PATCH("/routing/model-failover", s.mgmt.PutModelFailover)

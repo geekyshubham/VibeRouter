@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -41,6 +42,7 @@ type Handler struct {
 	failedAttempts      map[string]*attemptInfo // keyed by client IP, see also ticketFailures
 	loginTickets        expiringSecrets
 	consoleSessions     expiringSecrets
+	ticketKey           string // key that last created a ticket, see endStaleSessions
 	authManager         *coreauth.Manager
 	tokenStore          coreauth.Store
 	localPassword       string
@@ -110,7 +112,22 @@ func (h *Handler) SetConfig(cfg *config.Config) {
 	}
 	h.mu.Lock()
 	h.cfg = cfg
+	h.endStaleSessionsLocked()
 	h.mu.Unlock()
+}
+
+// endStaleSessionsLocked signs every console out once the key that let it in no longer works.
+// The stored hash alone cannot tell: the same key gets a new hash each time it is saved.
+func (h *Handler) endStaleSessionsLocked() {
+	if h.ticketKey == "" || h.cfg == nil || h.ticketKey == h.envSecret || h.ticketKey == h.localPassword {
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(h.cfg.RemoteManagement.SecretKey), []byte(h.ticketKey)) == nil {
+		return
+	}
+	h.ticketKey = ""
+	h.loginTickets.clear()
+	h.consoleSessions.clear()
 }
 
 // SetAuthManager updates the auth manager reference used by management endpoints.
@@ -162,20 +179,7 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		clientIP := requestRemoteIP(c)
 		localClient := requestIsLoopback(c)
 
-		// Accept either Authorization: Bearer <key> or X-Management-Key
-		var provided string
-		if ah := c.GetHeader("Authorization"); ah != "" {
-			parts := strings.SplitN(ah, " ", 2)
-			if len(parts) == 2 && strings.ToLower(parts[0]) == "bearer" {
-				provided = parts[1]
-			} else {
-				provided = ah
-			}
-		}
-		if provided == "" {
-			provided = c.GetHeader("X-Management-Key")
-		}
-
+		provided := providedKey(c)
 		var (
 			allowed    bool
 			statusCode int
@@ -193,6 +197,17 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// providedKey accepts either Authorization: Bearer <key> or X-Management-Key.
+func providedKey(c *gin.Context) string {
+	if ah := c.GetHeader("Authorization"); ah != "" {
+		if scheme, key, ok := strings.Cut(ah, " "); ok && strings.EqualFold(scheme, "bearer") {
+			return key
+		}
+		return ah
+	}
+	return c.GetHeader("X-Management-Key")
 }
 
 const (
@@ -305,7 +320,8 @@ func (h *Handler) persist(c *gin.Context) bool {
 func (h *Handler) persistLocked(c *gin.Context) bool {
 	// Preserve comments when writing
 	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})
+		log.WithError(err).Error("failed to save config")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "The change could not be saved. Check that this disk has free space and try again."})
 		return false
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})

@@ -69,7 +69,7 @@ func TestGetAPIKeyUsage_GroupsByProviderAndAPIKey(t *testing.T) {
 		t.Fatalf("decode payload: %v", err)
 	}
 
-	codexEntry := payload["codex"]["https://codex.example.com|codex-key"]
+	codexEntry := payload["codex"]["https://codex.example.com|"+maskSecret("codex-key")]
 	if codexEntry.Success != 1 || codexEntry.Failed != 1 {
 		t.Fatalf("codex totals = %d/%d, want 1/1", codexEntry.Success, codexEntry.Failed)
 	}
@@ -81,7 +81,7 @@ func TestGetAPIKeyUsage_GroupsByProviderAndAPIKey(t *testing.T) {
 		t.Fatalf("codex totals = %d/%d, want 1/1", codexSuccess, codexFailed)
 	}
 
-	claudeEntry := payload["claude"]["https://claude.example.com|claude-key"]
+	claudeEntry := payload["claude"]["https://claude.example.com|"+maskSecret("claude-key")]
 	if claudeEntry.Success != 1 || claudeEntry.Failed != 0 {
 		t.Fatalf("claude totals = %d/%d, want 1/0", claudeEntry.Success, claudeEntry.Failed)
 	}

@@ -77,6 +77,8 @@ func (h *Handler) liveAuthIndexByID() map[string]string {
 	return out
 }
 
+// The lists below mask keys and headers. Saving a masked value back keeps the stored one.
+
 func (h *Handler) geminiKeysWithAuthIndex() []geminiKeyWithAuthIndex {
 	if h == nil {
 		return nil
@@ -90,7 +92,7 @@ func (h *Handler) geminiKeysWithAuthIndex() []geminiKeyWithAuthIndex {
 	}
 
 	idGen := synthesizer.NewStableIDGenerator()
-	out := make([]geminiKeyWithAuthIndex, len(h.cfg.GeminiKey))
+	out := make([]geminiKeyWithAuthIndex, 0, len(h.cfg.GeminiKey))
 	for i := range h.cfg.GeminiKey {
 		entry := h.cfg.GeminiKey[i]
 		authIndex := ""
@@ -98,10 +100,12 @@ func (h *Handler) geminiKeysWithAuthIndex() []geminiKeyWithAuthIndex {
 			id, _ := idGen.Next("gemini:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
-		out[i] = geminiKeyWithAuthIndex{
+		entry.APIKey = maskSecret(entry.APIKey)
+		entry.Headers = maskHeaders(entry.Headers)
+		out = append(out, geminiKeyWithAuthIndex{
 			GeminiKey: entry,
 			AuthIndex: authIndex,
-		}
+		})
 	}
 	return out
 }
@@ -119,7 +123,7 @@ func (h *Handler) claudeKeysWithAuthIndex() []claudeKeyWithAuthIndex {
 	}
 
 	idGen := synthesizer.NewStableIDGenerator()
-	out := make([]claudeKeyWithAuthIndex, len(h.cfg.ClaudeKey))
+	out := make([]claudeKeyWithAuthIndex, 0, len(h.cfg.ClaudeKey))
 	for i := range h.cfg.ClaudeKey {
 		entry := h.cfg.ClaudeKey[i]
 		authIndex := ""
@@ -127,10 +131,15 @@ func (h *Handler) claudeKeysWithAuthIndex() []claudeKeyWithAuthIndex {
 			id, _ := idGen.Next("claude:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
-		out[i] = claudeKeyWithAuthIndex{
+		if entry.APIKey == kiroBridgeAPIKey {
+			continue
+		}
+		entry.APIKey = maskSecret(entry.APIKey)
+		entry.Headers = maskHeaders(entry.Headers)
+		out = append(out, claudeKeyWithAuthIndex{
 			ClaudeKey: entry,
 			AuthIndex: authIndex,
-		}
+		})
 	}
 	return out
 }
@@ -148,7 +157,7 @@ func (h *Handler) codexKeysWithAuthIndex() []codexKeyWithAuthIndex {
 	}
 
 	idGen := synthesizer.NewStableIDGenerator()
-	out := make([]codexKeyWithAuthIndex, len(h.cfg.CodexKey))
+	out := make([]codexKeyWithAuthIndex, 0, len(h.cfg.CodexKey))
 	for i := range h.cfg.CodexKey {
 		entry := h.cfg.CodexKey[i]
 		authIndex := ""
@@ -156,10 +165,12 @@ func (h *Handler) codexKeysWithAuthIndex() []codexKeyWithAuthIndex {
 			id, _ := idGen.Next("codex:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
-		out[i] = codexKeyWithAuthIndex{
+		entry.APIKey = maskSecret(entry.APIKey)
+		entry.Headers = maskHeaders(entry.Headers)
+		out = append(out, codexKeyWithAuthIndex{
 			CodexKey:  entry,
 			AuthIndex: authIndex,
-		}
+		})
 	}
 	return out
 }
@@ -177,15 +188,17 @@ func (h *Handler) vertexCompatKeysWithAuthIndex() []vertexCompatKeyWithAuthIndex
 	}
 
 	idGen := synthesizer.NewStableIDGenerator()
-	out := make([]vertexCompatKeyWithAuthIndex, len(h.cfg.VertexCompatAPIKey))
+	out := make([]vertexCompatKeyWithAuthIndex, 0, len(h.cfg.VertexCompatAPIKey))
 	for i := range h.cfg.VertexCompatAPIKey {
 		entry := h.cfg.VertexCompatAPIKey[i]
 		id, _ := idGen.Next("vertex:apikey", entry.APIKey, entry.BaseURL, entry.ProxyURL)
 		authIndex := liveIndexByID[id]
-		out[i] = vertexCompatKeyWithAuthIndex{
+		entry.APIKey = maskSecret(entry.APIKey)
+		entry.Headers = maskHeaders(entry.Headers)
+		out = append(out, vertexCompatKeyWithAuthIndex{
 			VertexCompatKey: entry,
 			AuthIndex:       authIndex,
-		}
+		})
 	}
 	return out
 }
@@ -220,7 +233,7 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 			Prefix:    entry.Prefix,
 			BaseURL:   entry.BaseURL,
 			Models:    entry.Models,
-			Headers:   entry.Headers,
+			Headers:   maskHeaders(entry.Headers),
 			AuthIndex: "",
 		}
 		if len(entry.APIKeyEntries) == 0 {
@@ -231,6 +244,7 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 			for j := range entry.APIKeyEntries {
 				apiKeyEntry := entry.APIKeyEntries[j]
 				id, _ := idGen.Next(idKind, apiKeyEntry.APIKey, entry.BaseURL, apiKeyEntry.ProxyURL)
+				apiKeyEntry.APIKey = maskSecret(apiKeyEntry.APIKey)
 				response.APIKeyEntries[j] = openAICompatibilityAPIKeyWithAuthIndex{
 					OpenAICompatibilityAPIKey: apiKeyEntry,
 					AuthIndex:                 liveIndexByID[id],

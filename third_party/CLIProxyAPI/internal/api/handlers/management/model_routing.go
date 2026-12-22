@@ -3,11 +3,14 @@ package management
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/modelpolicy"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
 // normalizeModelIDs trims, lowercases for dedup purposes keeps original case,
@@ -42,12 +45,34 @@ func (h *Handler) syncRoutingPolicy() {
 // availability, and the user's priority / disabled / failover settings.
 func (h *Handler) GetModelRouting(c *gin.Context) {
 	catalog := registry.GetGlobalRegistry().ModelCatalog()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.authManager != nil {
+		ready := readyAccounts(h.authManager.List(), time.Now())
+		for i := range catalog {
+			catalog[i].Available = ready[strings.ToLower(catalog[i].ID)]
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"models":          catalog,
 		"model-priority":  append([]string(nil), h.cfg.Routing.ModelPriority...),
 		"disabled-models": append([]string(nil), h.cfg.Routing.DisabledModels...),
 		"model-failover":  h.cfg.Routing.ModelFailover,
 	})
+}
+
+// readyAccounts counts, per model, the accounts that can serve it now. The registry alone
+// does not know that an account's sign-in has failed.
+func readyAccounts(auths []*coreauth.Auth, now time.Time) map[string]int {
+	ready := map[string]int{}
+	for _, auth := range auths {
+		for _, model := range registry.GetGlobalRegistry().GetModelsForClient(auth.ID) {
+			if auth.ReadyFor(model.ID, now) {
+				ready[strings.ToLower(model.ID)]++
+			}
+		}
+	}
+	return ready
 }
 
 // readModelIDList accepts either a raw JSON array of model IDs or
@@ -103,30 +128,52 @@ func (h *Handler) GetDisabledModels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"disabled-models": append([]string(nil), h.cfg.Routing.DisabledModels...)})
 }
 
-// PutDisabledModels replaces the disabled-model list. Disabling a model also
-// removes it from the priority list so the failover walk never targets it.
+// PutDisabledModels replaces the disabled-model list. A disabled model keeps its place in
+// the priority list and is skipped there, so turning it back on restores the order.
 func (h *Handler) PutDisabledModels(c *gin.Context) {
 	ids, ok := readModelIDList(c)
 	if !ok {
 		return
 	}
 	h.mu.Lock()
-	h.cfg.Routing.DisabledModels = normalizeModelIDs(ids)
-	disabled := make(map[string]struct{}, len(h.cfg.Routing.DisabledModels))
+	defer h.mu.Unlock()
+	h.saveDisabledModels(c, normalizeModelIDs(ids))
+}
+
+// PatchDisabledModels turns the given models on or off and leaves the others alone.
+func (h *Handler) PatchDisabledModels(c *gin.Context) {
+	var body struct {
+		Model    string   `json:"model"`
+		Models   []string `json:"models"`
+		Disabled *bool    `json:"disabled"`
+	}
+	err := c.ShouldBindJSON(&body)
+	ids := normalizeModelIDs(append(body.Models, body.Model))
+	if err != nil || body.Disabled == nil || len(ids) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Say which models to turn on or off."})
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	next := make([]string, 0, len(h.cfg.Routing.DisabledModels)+len(ids))
 	for _, id := range h.cfg.Routing.DisabledModels {
-		disabled[strings.ToLower(id)] = struct{}{}
-	}
-	priority := make([]string, 0, len(h.cfg.Routing.ModelPriority))
-	for _, id := range h.cfg.Routing.ModelPriority {
-		if _, off := disabled[strings.ToLower(id)]; off {
-			continue
+		if !slices.ContainsFunc(ids, func(changed string) bool { return strings.EqualFold(changed, id) }) {
+			next = append(next, id)
 		}
-		priority = append(priority, id)
 	}
-	h.cfg.Routing.ModelPriority = priority
+	if *body.Disabled {
+		next = append(next, ids...)
+	}
+	h.saveDisabledModels(c, next)
+}
+
+func (h *Handler) saveDisabledModels(c *gin.Context, ids []string) {
+	previous := h.cfg.Routing.DisabledModels
+	h.cfg.Routing.DisabledModels = ids
+	if !h.persistLocked(c) {
+		h.cfg.Routing.DisabledModels = previous
+	}
 	h.syncRoutingPolicy()
-	h.persistLocked(c)
-	h.mu.Unlock()
 }
 
 // GetModelFailover returns whether exhausted models fall back down the

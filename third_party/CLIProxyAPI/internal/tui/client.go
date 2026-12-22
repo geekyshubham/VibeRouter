@@ -125,21 +125,6 @@ func (c *Client) GetConfig() (map[string]any, error) {
 	return c.getJSON("/v0/management/config")
 }
 
-// GetConfigYAML fetches the raw config.yaml content.
-func (c *Client) GetConfigYAML() (string, error) {
-	data, err := c.get("/v0/management/config.yaml")
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
-}
-
-// PutConfigYAML uploads new config.yaml content.
-func (c *Client) PutConfigYAML(yamlContent string) error {
-	_, err := c.put("/v0/management/config.yaml", strings.NewReader(yamlContent))
-	return err
-}
-
 // GetAuthFiles lists auth credential files.
 // API returns {"files": [...]}.
 func (c *Client) GetAuthFiles() ([]map[string]any, error) {

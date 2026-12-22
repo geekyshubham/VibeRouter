@@ -929,8 +929,11 @@ func (cfg *Config) SanitizeOpenAICompatibility() {
 	cfg.OpenAICompatibility = out
 }
 
-// SanitizeCodexKeys removes Codex API key entries missing a BaseURL.
-// It trims whitespace and preserves order for remaining entries.
+// DefaultCodexKeyBaseURL is where a Codex API key without a base-url is used.
+const DefaultCodexKeyBaseURL = "https://api.openai.com/v1"
+
+// SanitizeCodexKeys trims Codex API key entries and points those without a BaseURL at
+// OpenAI. Entries with neither a key nor a BaseURL are removed.
 func (cfg *Config) SanitizeCodexKeys() {
 	if cfg == nil || len(cfg.CodexKey) == 0 {
 		return
@@ -943,7 +946,10 @@ func (cfg *Config) SanitizeCodexKeys() {
 		e.Headers = NormalizeHeaders(e.Headers)
 		e.ExcludedModels = NormalizeExcludedModels(e.ExcludedModels)
 		if e.BaseURL == "" {
-			continue
+			if strings.TrimSpace(e.APIKey) == "" {
+				continue
+			}
+			e.BaseURL = DefaultCodexKeyBaseURL
 		}
 		out = append(out, e)
 	}
