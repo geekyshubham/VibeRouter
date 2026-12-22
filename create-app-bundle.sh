@@ -66,30 +66,6 @@ else
 fi
 
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -1)}"
-xattr -cr "$APP_DIR"
-if [ -n "$CODESIGN_IDENTITY" ] && [ "$CODESIGN_IDENTITY" != "-" ]; then
-    echo "==> Signing with $CODESIGN_IDENTITY"
-    # Inside out, because each signature covers what it contains. None of these need an
-    # exception to the hardened runtime; the backend is plain Go without cgo.
-    SPARKLE="$APP_DIR/Contents/Frameworks/Sparkle.framework"
-    for item in \
-        "$SPARKLE/Versions/B/XPCServices/Installer.xpc" \
-        "$SPARKLE/Versions/B/XPCServices/Downloader.xpc" \
-        "$SPARKLE/Versions/B/Autoupdate" \
-        "$SPARKLE/Versions/B/Updater.app" \
-        "$SPARKLE" \
-        "$RESOURCES/cli-proxy-api-plus" \
-        "$APP_DIR"
-    do
-        keep=()
-        # Sparkle's downloader is sandboxed by its own entitlements.
-        [[ "$item" != *Downloader.xpc ]] || keep=(--preserve-metadata=entitlements)
-        codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp ${keep[@]+"${keep[@]}"} "$item"
-    done
-else
-    echo "==> Signing ad-hoc: this copy runs on this Mac, but others will block it"
-    codesign --force --deep --sign - "$APP_DIR"
-fi
-codesign --verify --deep --strict "$APP_DIR"
+"$PROJECT_DIR/scripts/sign-app.sh" "$APP_DIR" "${CODESIGN_IDENTITY:--}"
 
 echo "==> Built $APP_DIR"

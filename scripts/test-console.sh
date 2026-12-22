@@ -24,11 +24,24 @@ cp "$ROOT/management-ui/dist/index.html" "$EMBEDDED"
 (cd "$ROOT/third_party/CLIProxyAPI" && CGO_ENABLED=0 go build -o "$WORK/backend" ./cmd/server)
 
 mkdir -p "$WORK/home/auth"
+# Made-up accounts for the Accounts page. The proxy address below leads nowhere, so nothing is
+# ever sent to a provider.
+for kind in claude codex; do
+  cat > "$WORK/home/auth/$kind-person@example.com.json" <<JSON
+{"type": "$kind", "email": "person@example.com", "access_token": "made-up", "expired": "2099-01-01T00:00:00Z"}
+JSON
+done
 cat > "$WORK/config.yaml" <<YAML
 host: "127.0.0.1"
 port: $PORT
 auth-dir: "$WORK/home/auth"
 api-keys: ["console-test-client"]
+proxy-url: "http://127.0.0.1:9"
+claude-api-key:
+  - api-key: "viberouter-kiro" # how the app offers Kiro's models
+    base-url: "http://127.0.0.1:9"
+    models:
+      - {name: "kiro/claude-opus-5.5", alias: "kiro/claude-opus-5.5"}
 remote-management:
   allow-remote: false
   secret-key: "$KEY"

@@ -78,21 +78,14 @@ jobs:
     needs: preflight
     uses: ./.github/workflows/ci.yml
 
+  # Builds run code from npm, Go and Swift packages, so this job has no secrets and no certificate.
   build:
     name: Build ${{ matrix.arch }}
     needs: [preflight, tests]
     runs-on: macos-26
-    environment: release
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
     strategy:
       matrix:
         arch: [arm64, x86_64]
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-      NAME: VibeRouter-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,6 +100,48 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Build the app
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          APP_VERSION: ${{ needs.preflight.outputs.version }}
+          CODESIGN_IDENTITY: "-"
+          # The newest full release always carries its own feed, so a feed can never point at files
+          # that are not public yet, and publishing an update needs no push to main.
+          SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast-${{ matrix.arch }}.xml
+        run: |
+          ./create-app-bundle.sh
+          ditto -c -k --keepParent VibeRouter.app unsigned.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.arch }}
+          path: unsigned.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  # Signs what the build made, without running any of it.
+  sign:
+    name: Sign ${{ matrix.arch }}
+    needs: [preflight, build]
+    runs-on: macos-26
+    environment: release
+    strategy:
+      matrix:
+        arch: [arm64, x86_64]
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      NAME: VibeRouter-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-${{ matrix.arch }}
+      - name: Unpack the app and fetch Sparkle's signing tool
+        run: |
+          ditto -x -k unsigned.zip .
+          # Package.resolved pins Sparkle, and Sparkle's manifest pins this tool. Nothing is compiled.
+          swift package --package-path src resolve
 
       - name: Import the signing certificate
         env:
@@ -126,15 +161,15 @@ jobs:
           security find-identity -v -p codesigning "$keychain" | grep -q "Developer ID Application" \
             || { echo "::error::The certificate is not a valid Developer ID Application certificate."; exit 1; }
 
-      - name: Build and sign the app
+      - name: Sign the app
         env:
-          TARGET_ARCH: ${{ matrix.arch }}
-          APP_VERSION: ${{ needs.preflight.outputs.version }}
           CODESIGN_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION }}
-          # The newest full release always carries its own feed, so a feed can never point at files
-          # that are not public yet, and publishing an update needs no push to main.
-          SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast-${{ matrix.arch }}.xml
-        run: ./create-app-bundle.sh
+        run: |
+          # The app must be the version and carry the update key this release was started for.
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" VibeRouter.app/Contents/Info.plist; }
+          [ "$(plist CFBundleShortVersionString)" = "$VERSION" ]
+          [ "$(plist SUPublicEDKey)" = "$SPARKLE_PUBLIC_ED_KEY" ]
+          ./scripts/sign-app.sh VibeRouter.app "$CODESIGN_IDENTITY"
 
       - name: Notarise, staple and package
         env:
@@ -190,16 +225,9 @@ jobs:
           printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sign_update" --ed-key-file - "$feed"
           printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sign_update" --ed-key-file - --verify "$feed"
 
-      - name: Record where these files came from
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            ${{ env.NAME }}.zip
-            ${{ env.NAME }}.dmg
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.arch }}
+          name: signed-${{ matrix.arch }}
           path: |
             ${{ env.NAME }}.*
             appcast-${{ matrix.arch }}.xml
@@ -211,9 +239,28 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
 
+  attest:
+    name: Record where these files came from
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: signed-*
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            *.zip
+            *.dmg
+
   publish:
     name: Publish
-    needs: [preflight, build]
+    needs: [preflight, attest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -229,6 +276,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
+          pattern: signed-*
           merge-multiple: true
 
       - name: Every file is there and intact
