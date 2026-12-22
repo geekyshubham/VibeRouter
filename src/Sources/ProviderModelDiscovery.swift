@@ -196,7 +196,7 @@ enum ProviderModelDiscovery {
 
     /// Models the running backend serves from anything but an OpenAI-compatible entry.
     static func backendReservedModelIDs(runtimeRoot: [String: Any], fetch: Fetch) async -> [String]? {
-        let port = runtimeRoot["port"] as? Int ?? 8318
+        let port = runtimeRoot["port"] as? Int ?? ProxyPorts.backend
         guard let url = URL(string: "http://127.0.0.1:\(port)/v1/models") else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10

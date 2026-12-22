@@ -12,6 +12,11 @@ enum ConfigInputFingerprint {
         if fileManager.fileExists(atPath: userConfigURL.path) {
             urls.append(userConfigURL)
         }
+        // The keys the backend accepts are part of its configuration.
+        for name in ["local-api-key.txt", ".accept-shared-key"] {
+            let url = directoryURL.appendingPathComponent(name)
+            if fileManager.fileExists(atPath: url.path) { urls.append(url) }
+        }
 
         guard let files = try? fileManager.contentsOfDirectory(
             at: directoryURL,

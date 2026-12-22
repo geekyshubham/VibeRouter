@@ -8,10 +8,11 @@ struct ConfigProviderAuthRecord: Equatable {
 
 enum ConfigComposer {
     static let uiMetadataKeys: Set<String> = ["display-name", "help-text", "icon-system", ProviderModelDiscovery.optOutKey]
-    static let runtimeEditableTopLevelKeys: Set<String> = ["api-keys"]
-    /// Subtrees the management console edits at runtime; they are deep-merged
-    /// over the composed root on every regeneration so console changes survive.
-    static let runtimeMergedSubtrees: Set<String> = ["routing"]
+    /// Old names the backend no longer reads. Users copied some of them from the bundled file.
+    static let unreadKeys: Set<String> = [
+        "amp-upstream-url", "amp-upstream-api-key", "amp-restrict-management-to-localhost", "amp-model-mappings",
+        "generative-language-api-key", "request-timeout", "auth",
+    ]
 
     static func composeAdditiveBaseConfig(bundledRoot: [String: Any], userRoot: [String: Any]?) -> [String: Any] {
         guard let userRoot else {
@@ -20,61 +21,26 @@ enum ConfigComposer {
         return mergeDictionary(bundledRoot, overlaidWith: userRoot)
     }
 
-    static func preservingRuntimeEditableTopLevelKeys(
-        in root: [String: Any],
-        from runtimeRoot: [String: Any]?
-    ) -> [String: Any] {
-        guard let runtimeRoot else {
-            return root
-        }
-
-        var mergedRoot = root
-        for key in runtimeEditableTopLevelKeys where mergedRoot[key] == nil {
-            if let runtimeValue = runtimeRoot[key] {
-                mergedRoot[key] = runtimeValue
-            }
-        }
-        // Management-console edits (model priority, disabled models, failover)
-        // live under `routing:` in the runtime merged config. Deep-merge that
-        // subtree so they survive regeneration from the bundled base config.
-        for key in runtimeMergedSubtrees {
-            guard let runtimeValue = runtimeRoot[key] as? [String: Any] else { continue }
-            let base = mergedRoot[key] as? [String: Any] ?? [:]
-            mergedRoot[key] = mergeDictionary(base, overlaidWith: runtimeValue)
-        }
-        return mergedRoot
+    /// The keys the backend accepts. VibeRouter's own come first and are always there, so adding an
+    /// access key in the console never locks out the tools VibeRouter set up.
+    static func settingAccessKeys(in root: [String: Any], own: [String]) -> [String: Any] {
+        var root = root
+        var seen = Set<String>()
+        root["api-keys"] = (own + stringArray(root["api-keys"])).filter { !$0.isEmpty && seen.insert($0).inserted }
+        return root
     }
 
-    /// CLIProxyAPI returns HTTP 404 for all `/v0/management/*` routes when secret-key is empty.
-    /// Always inject a plaintext key (CLIProxy bcrypt-hashes it on load). We rewrite
-    /// merged-config on every start, so a known plaintext default is intentional.
-    ///
-    /// `requireAuth: false` additionally sets `disable-auth`, which drops the password
-    /// prompt for **local** callers only. The key still has to be present, because an
-    /// empty one would 404 the whole management API rather than opening it.
-    /// Defaults to `true` so a caller that forgets the argument fails secure.
-    static func ensureManagementSecretKey(
-        in root: inout [String: Any],
-        plaintextKey: String,
-        requireAuth: Bool = true
-    ) {
+    /// The backend answers 404 to every `/v0/management/*` route when secret-key is empty, so a key is
+    /// always written. The backend hashes it on load.
+    static func ensureManagementSecretKey(in root: inout [String: Any], plaintextKey: String) {
         let key = plaintextKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
-        var remote = root["remote-management"] as? [String: Any] ?? [:]
+        var remote = root["remote-management"].flatMap(stringKeyedDictionary) ?? [:]
         remote["secret-key"] = key
-
-        // A globally-known default key must never guard a network-exposed API, so
-        // allow-remote is honoured only alongside a unique key. A user who wants
-        // remote access must set one.
-        let usesDefaultKey = key == ManagementCredentials.defaultSecretKey
-        let remoteRequested = (remote["allow-remote"] as? Bool ?? false) && !usesDefaultKey
-
-        // Remote management wins over the local convenience toggle. The server refuses
-        // unauthenticated remote calls outright, so dropping the gate on a config that
-        // has remote access turned on would silently break a working setup rather than
-        // save anyone a password prompt.
-        remote["disable-auth"] = !requireAuth && !remoteRequested
-        remote["allow-remote"] = remoteRequested
+        // The key is always required, whatever an older config.yaml says.
+        remote.removeValue(forKey: "disable-auth")
+        // A globally-known default key must never guard a network-exposed API.
+        remote["allow-remote"] = (remote["allow-remote"] as? Bool ?? false) && key != ManagementCredentials.defaultSecretKey
         root["remote-management"] = remote
     }
     
@@ -197,9 +163,10 @@ enum ConfigComposer {
         zaiAPIKeys: [String],
         customProviderAuthRecords: [ConfigProviderAuthRecord],
         includeManagedZAIProvider: Bool,
-        managedZAIProviderName: String = "zai"
+        managedZAIProviderName: String = "zai",
+        keylessProviderIDs: Set<String> = []
     ) -> [String: Any] {
-        var mergedRoot = baseRoot
+        var mergedRoot = baseRoot.filter { !unreadKeys.contains($0.key) }
         // Claude Code needs upstream retry and quota headers, including future
         // protocol headers. The backend still filters hop-by-hop headers/cookies.
         mergedRoot["passthrough-headers"] = true
@@ -221,7 +188,7 @@ enum ConfigComposer {
             grouping: customProviderAuthRecords.filter { !$0.isDisabled },
             by: \.providerID
         ).mapValues { records in
-            records.map { ["api-key": $0.apiKey] }
+            records.map { ["api-key": $0.apiKey] as [String: Any] }
         }
         
         var mergedOpenAICompatibility: [[String: Any]] = []
@@ -246,10 +213,11 @@ enum ConfigComposer {
                 let inlineEntries = apiKeyEntries(from: entry)
                 let authEntries = authEntriesByProviderID[providerName] ?? []
                 let effectiveEntries = deduplicatedAPIKeyEntries(inlineEntries + authEntries)
-                guard !effectiveEntries.isEmpty else {
-                    continue
+                if effectiveEntries.isEmpty {
+                    guard keylessProviderIDs.contains(providerName) else { continue }
+                } else {
+                    sanitizedEntry["api-key-entries"] = effectiveEntries
                 }
-                sanitizedEntry["api-key-entries"] = effectiveEntries
             }
             
             mergedOpenAICompatibility.append(sanitizedEntry)
@@ -274,22 +242,27 @@ enum ConfigComposer {
         return mergedRoot
     }
     
-    /// API key that marks the Kiro bridge entry in `claude-api-key`. The bundled
-    /// proxy has no Kiro executor, so it reaches Kiro through ThinkingProxy,
-    /// which serves `kiro/*` on `/v1/messages`. The backend then lists Kiro
-    /// models, routes OpenAI-format requests to them, and can fail over to and
-    /// from them.
-    static let kiroBridgeAPIKey = "viberouter-kiro"
+    /// The entry in `claude-api-key` that sends Kiro models back to the client port, where VibeRouter
+    /// serves them. The backend has no Kiro executor; through this entry it lists Kiro models, routes
+    /// OpenAI-format requests to them, and can fail over to and from them.
+    /// A user may run another local server, so a loopback address alone is not enough: it must be our
+    /// port, or (after the port was changed) hold nothing but Kiro models.
+    static func isKiroBridge(_ entry: [String: Any], proxyPort: Int) -> Bool {
+        guard let address = normalizedString(entry["base-url"]), let url = URL(string: address), let host = url.host,
+              LocalRequestGuard.isLoopback(hostPort: host) else { return false }
+        if url.port == proxyPort { return true }
+        let names = stringKeyedDictionaryArray(entry["models"]).compactMap { $0["name"] as? String }
+        return !names.isEmpty && names.allSatisfy { $0.hasPrefix(KiroDirectProvider.modelPrefix) }
+    }
 
     /// Replaces the Kiro bridge entry. An empty `modelIDs` removes it. Entries
     /// the user wrote in `claude-api-key` are kept.
-    static func settingKiroBridge(in root: [String: Any], modelIDs: [String], proxyPort: Int) -> [String: Any] {
+    static func settingKiroBridge(in root: [String: Any], modelIDs: [String], proxyPort: Int, apiKey: String) -> [String: Any] {
         var root = root
-        var entries = stringKeyedDictionaryArray(root["claude-api-key"])
-            .filter { normalizedString($0["api-key"]) != kiroBridgeAPIKey }
+        var entries = stringKeyedDictionaryArray(root["claude-api-key"]).filter { !isKiroBridge($0, proxyPort: proxyPort) }
         if !modelIDs.isEmpty {
             entries.append([
-                "api-key": kiroBridgeAPIKey,
+                "api-key": apiKey,
                 "base-url": "http://127.0.0.1:\(proxyPort)",
                 // Cloaking would prepend the Claude Code system prompt to every Kiro turn.
                 "cloak": ["mode": "never"],
@@ -419,23 +392,26 @@ enum ConfigComposer {
         return mergedEntries
     }
     
-    private static func apiKeyEntries(from entry: [String: Any]) -> [[String: String]] {
+    /// Every field is kept: a key can carry its own `proxy-url`.
+    private static func apiKeyEntries(from entry: [String: Any]) -> [[String: Any]] {
         stringKeyedDictionaryArray(entry["api-key-entries"]).compactMap { keyEntry in
             guard let apiKey = normalizedString(keyEntry["api-key"]) else {
                 return nil
             }
-            return ["api-key": apiKey]
+            var keyEntry = keyEntry
+            keyEntry["api-key"] = apiKey
+            return keyEntry
         }
     }
 
     private static func deduplicatedAPIKeys(from entry: [String: Any]) -> [String] {
-        deduplicatedAPIKeyEntries(apiKeyEntries(from: entry)).compactMap { $0["api-key"] }
+        deduplicatedAPIKeyEntries(apiKeyEntries(from: entry)).compactMap { $0["api-key"] as? String }
     }
     
-    private static func deduplicatedAPIKeyEntries(_ entries: [[String: String]]) -> [[String: String]] {
+    private static func deduplicatedAPIKeyEntries(_ entries: [[String: Any]]) -> [[String: Any]] {
         var seen: Set<String> = []
         return entries.filter { entry in
-            guard let apiKey = entry["api-key"] else {
+            guard let apiKey = entry["api-key"] as? String else {
                 return false
             }
             if seen.contains(apiKey) {
@@ -475,7 +451,7 @@ enum ConfigComposer {
 
         let inlineEntries = apiKeyEntries(from: entry)
         entry["api-key-entries"] = deduplicatedAPIKeyEntries(
-            inlineEntries + apiKeys.map { ["api-key": $0] }
+            inlineEntries + apiKeys.map { ["api-key": $0] as [String: Any] }
         )
 
         if stringKeyedDictionaryArray(entry["models"]).isEmpty {

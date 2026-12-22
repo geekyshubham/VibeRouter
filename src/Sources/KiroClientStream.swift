@@ -32,7 +32,7 @@ actor KiroClientStream {
     private func open() async throws {
         guard let message = opening?.message else { return }
         opening = nil
-        try await write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n"
+        try await write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
             + (try eventText("message_start", ["message": message])))
     }
 

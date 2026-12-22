@@ -436,9 +436,7 @@ struct ConfigComposerSpec {
             )
         }
 
-        // The management console is loopback-only, so VibeRouter lets the user turn the
-        // password off. These checks pin what the composer writes, because the flag it emits
-        // is the only thing standing between "convenient" and "credentials served to the LAN".
+        // The console hands out account tokens, so it always needs its key.
 
         run("management key is injected and the password gate is on by default", recorder: recorder) {
             var root: [String: Any] = [:]
@@ -446,54 +444,24 @@ struct ConfigComposerSpec {
 
             let remote = dictionary(root["remote-management"])
             expectEqual(remote["secret-key"] as? String, "unique-key", "the key must be written verbatim", recorder: recorder)
-            // Omitting requireAuth must fail secure: a caller that forgets the argument
-            // should not silently publish an unauthenticated console.
-            expectEqual(remote["disable-auth"] as? Bool, false, "auth must stay on when requireAuth is not passed", recorder: recorder)
+            expectNil(remote["disable-auth"], "the console always needs its key", recorder: recorder)
             expectEqual(remote["allow-remote"] as? Bool, false, "remote access must be off unless explicitly requested", recorder: recorder)
         }
 
-        run("turning the password off sets disable-auth and keeps access local", recorder: recorder) {
-            var root: [String: Any] = [:]
-            ConfigComposer.ensureManagementSecretKey(
-                in: &root,
-                plaintextKey: ManagementCredentials.secretKey,
-                requireAuth: false
-            )
+        run("a config cannot turn the console key off", recorder: recorder) {
+            var root: [String: Any] = ["remote-management": ["allow-remote": true, "disable-auth": true]]
+            ConfigComposer.ensureManagementSecretKey(in: &root, plaintextKey: "unique-key")
 
             let remote = dictionary(root["remote-management"])
-            expectEqual(remote["disable-auth"] as? Bool, true, "disable-auth should follow the user's preference", recorder: recorder)
-            // The key stays even with auth off: an empty secret-key 404s every
-            // /v0/management/* route, which would break the console outright.
-            expectEqual(
-                remote["secret-key"] as? String,
-                ManagementCredentials.secretKey,
-                "the key must survive disabling auth or the management API 404s",
-                recorder: recorder
-            )
-            expectEqual(remote["allow-remote"] as? Bool, false, "an unauthenticated console must never be reachable off-box", recorder: recorder)
-        }
-
-        run("configured remote management outranks the local password toggle", recorder: recorder) {
-            var root: [String: Any] = ["remote-management": ["allow-remote": true]]
-            ConfigComposer.ensureManagementSecretKey(
-                in: &root,
-                plaintextKey: "unique-key",
-                requireAuth: false
-            )
-
-            let remote = dictionary(root["remote-management"])
-            // The server refuses unauthenticated remote calls, so honouring the toggle here
-            // would silently break a working remote setup instead of saving a prompt.
             expectEqual(remote["allow-remote"] as? Bool, true, "an explicit allow-remote must be preserved", recorder: recorder)
-            expectEqual(remote["disable-auth"] as? Bool, false, "the gate must stay up while remote access is live", recorder: recorder)
+            expectNil(remote["disable-auth"], "disable-auth is dropped", recorder: recorder)
         }
 
         run("the shared default key can never guard a remote-enabled console", recorder: recorder) {
             var root: [String: Any] = ["remote-management": ["allow-remote": true]]
             ConfigComposer.ensureManagementSecretKey(
                 in: &root,
-                plaintextKey: ManagementCredentials.defaultSecretKey,
-                requireAuth: true
+                plaintextKey: ManagementCredentials.defaultSecretKey
             )
 
             let remote = dictionary(root["remote-management"])
@@ -507,25 +475,23 @@ struct ConfigComposerSpec {
 
         run("a blank key leaves remote-management untouched", recorder: recorder) {
             var root: [String: Any] = [:]
-            ConfigComposer.ensureManagementSecretKey(in: &root, plaintextKey: "   ", requireAuth: false)
-            // Writing disable-auth without a key would produce a config that is both
-            // unauthenticated and 404ing — worse than writing nothing at all.
+            ConfigComposer.ensureManagementSecretKey(in: &root, plaintextKey: "   ")
             expectNil(root["remote-management"], "a whitespace-only key must not compose a remote-management block", recorder: recorder)
         }
 
         run("the Kiro bridge replaces itself and keeps user claude-api-key entries", recorder: recorder) {
             let user: [String: Any] = ["api-key": "sk-user", "base-url": "https://example.test"]
-            let root: [String: Any] = ["claude-api-key": [user, ["api-key": ConfigComposer.kiroBridgeAPIKey, "models": []]]]
+            let root: [String: Any] = ["claude-api-key": [user, ["api-key": "an-old-key", "base-url": "http://127.0.0.1:8317", "models": []]]]
             let added = ConfigComposer.stringKeyedDictionaryArray(
-                ConfigComposer.settingKiroBridge(in: root, modelIDs: ["kiro/auto"], proxyPort: 8317)["claude-api-key"]
+                ConfigComposer.settingKiroBridge(in: root, modelIDs: ["kiro/auto"], proxyPort: 8317, apiKey: "local-key")["claude-api-key"]
             )
             expectEqual(added.count, 2, "user entry plus one bridge entry", recorder: recorder)
             expectEqual(added.first?["api-key"] as? String, "sk-user", "user entry stays first", recorder: recorder)
             expectEqual(added.last?["base-url"] as? String, "http://127.0.0.1:8317", "bridge points at ThinkingProxy", recorder: recorder)
             expectEqual(modelAliases(in: added.last ?? [:]), ["kiro/auto"], "bridge lists Kiro models", recorder: recorder)
-            let removed = ConfigComposer.settingKiroBridge(in: ["claude-api-key": added], modelIDs: [], proxyPort: 8317)
+            let removed = ConfigComposer.settingKiroBridge(in: ["claude-api-key": added], modelIDs: [], proxyPort: 8317, apiKey: "local-key")
             expectEqual(ConfigComposer.stringKeyedDictionaryArray(removed["claude-api-key"]).count, 1, "no models removes only the bridge", recorder: recorder)
-            expectNil(ConfigComposer.settingKiroBridge(in: [:], modelIDs: [], proxyPort: 8317)["claude-api-key"], "no entries drops the key", recorder: recorder)
+            expectNil(ConfigComposer.settingKiroBridge(in: [:], modelIDs: [], proxyPort: 8317, apiKey: "local-key")["claude-api-key"], "no entries drops the key", recorder: recorder)
         }
 
         if recorder.failures == 0 {

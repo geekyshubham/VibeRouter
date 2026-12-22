@@ -123,7 +123,7 @@ struct Uninstaller {
     private var accountBackups: [URL] { contents(accounts).filter { $0.lastPathComponent.hasSuffix(".json.viberouter-bak") } }
 
     private var proxyFiles: [URL] {
-        let own = ["local-api-key.txt", "management-key.txt", ".accept-shared-key", ".viberouter-accounts.lock", ".viberouter-deleted-seats.json"]
+        let own = ["local-api-key.txt", "management-key.txt", ".accept-shared-key", ".shared-key-decided", ".viberouter-accounts.lock", ".viberouter-deleted-seats.json"]
         return (own + (sharesAccountFolder ? [] : ["merged-config.yaml"]) + (mayShareLogs ? [] : ["static", "logs"]))
             .map(accounts.appendingPathComponent)
     }

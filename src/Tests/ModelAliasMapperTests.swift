@@ -2,35 +2,10 @@ import XCTest
 @testable import CLIProxyMenuBar
 
 final class ModelAliasMapperTests: XCTestCase {
-    func testRewriteKnownCopilotAlias_opus() {
-        let input = #"{"model":"ghcp-op-46","messages":[]}"#
-        let result = ModelAliasMapper.rewriteModelIfAlias(in: input)
-
-        XCTAssertTrue(result.matchedAlias)
-        XCTAssertTrue(result.body.contains(#""model":"claude-opus-4.6""#))
-    }
-
-    func testRewriteKnownCopilotAlias_sonnet() {
-        let input = #"{"model":"ghcp-son-46"}"#
-        let result = ModelAliasMapper.rewriteModelIfAlias(in: input)
-
-        XCTAssertTrue(result.matchedAlias)
-        XCTAssertTrue(result.body.contains(#""model":"claude-sonnet-4.6""#))
-    }
-
-    func testRewriteKnownCopilotAlias_haiku() {
-        let input = #"{"model":"ghcp-haik-45"}"#
-        let result = ModelAliasMapper.rewriteModelIfAlias(in: input)
-
-        XCTAssertTrue(result.matchedAlias)
-        XCTAssertTrue(result.body.contains(#""model":"claude-haiku-4.5""#))
-    }
-
-    func testUnknownModelRemainsUnchanged() {
-        let input = #"{"model":"gpt-5.3-codex"}"#
-        let result = ModelAliasMapper.rewriteModelIfAlias(in: input)
-
-        XCTAssertFalse(result.matchedAlias)
-        XCTAssertEqual(result.body, input)
+    func testKnownCopilotAliases() {
+        XCTAssertEqual(ModelAliasMapper.canonicalModel(for: "ghcp-op-46"), "claude-opus-4.6")
+        XCTAssertEqual(ModelAliasMapper.canonicalModel(for: "ghcp-son-46"), "claude-sonnet-4.6")
+        XCTAssertEqual(ModelAliasMapper.canonicalModel(for: "ghcp-haik-45"), "claude-haiku-4.5")
+        XCTAssertNil(ModelAliasMapper.canonicalModel(for: "gpt-5.3-codex"))
     }
 }

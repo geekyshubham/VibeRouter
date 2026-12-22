@@ -6,6 +6,7 @@ With Xcode installed, the same cases also run normally through `swift test`.
 Pass class names to run only those.
 """
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -22,7 +23,7 @@ objects = [str(p) for target in ["CLIProxyMenuBar", "Yams", "CYaml"]
 compiler = ["swiftc", "-parse-as-library", "-I", str(build / "Modules"),
             "-I", str(root / "src/.build/checkouts/Yams/Sources/CYaml/include"),
             "-F", str(build), "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", str(build)]
-test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests", "KiroProfileArnTests", "T3AntigravityInstancesTests", "OAuthCallbackPasteTests", "UsagePromotionTests", "LocalRequestGuardTests", "FoundationTests", "ToolSetupTests", "UninstallerTests", "KiroHistoryRepairTests", "KiroRequestTests", "UpdateControllerTests", "LegacyMigrationTests"]
+test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests", "KiroProfileArnTests", "T3AntigravityInstancesTests", "OAuthCallbackPasteTests", "UsagePromotionTests", "LocalRequestGuardTests", "FoundationTests", "ToolSetupTests", "UninstallerTests", "KiroHistoryRepairTests", "KiroRequestTests", "UpdateControllerTests", "LegacyMigrationTests", "ConfigComposerTests", "ModelAliasMapperTests", "ProxyRequestRewriterTests", "ProxyServerTests", "ConsoleSettingsTests", "ProxyControllerTests", "DiagnosticsExporterTests"]
 only = sys.argv[1:]
 if only: test_classes = only
 test_sources = [(name, (root / f"src/Tests/{name}.swift").read_text()) for name in test_classes]
@@ -106,15 +107,19 @@ with tempfile.TemporaryDirectory(prefix="viberouter-account-verification-") as d
         sources.append(str(test_file))
     # Exit quietly: the compiler has already said what is wrong, and a traceback would bury it.
     if subprocess.run([*compiler, *sources, *objects, "-o", str(binary)]).returncode: sys.exit("The tests do not compile.")
-    subprocess.run([str(binary)], cwd=root, check=True)
+    # The app's folders, log and preferences go to a throwaway home, never to the real one.
+    home = Path(directory) / "home"
+    home.mkdir()
+    environment = {**os.environ, "CFFIXED_USER_HOME": str(home)}
+    subprocess.run([str(binary)], cwd=root, check=True, env=environment)
     if only: sys.exit()
     for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec", "ClaudeLoginExpirySpec"]:
         spec_source = Path(directory) / f"{name}.swift"
         spec_binary = Path(directory) / name
         spec_source.write_text("@testable import CLIProxyMenuBar\n" + (root / f"src/Verification/{name}.swift").read_text())
         subprocess.run([*compiler, str(spec_source), *objects, "-o", str(spec_binary)], check=True)
-        subprocess.run([str(spec_binary)], cwd=root, check=True)
+        subprocess.run([str(spec_binary)], cwd=root, check=True, env=environment)
 
     reopen_binary = Path(directory) / "app-reopen"
     subprocess.run([*compiler, str(root / "src/Verification/AppReopenSpec.swift"), *objects, "-o", str(reopen_binary)], check=True)
-    subprocess.run([str(reopen_binary)], cwd=root, check=True)
+    subprocess.run([str(reopen_binary)], cwd=root, check=True, env=environment)
