@@ -12,6 +12,7 @@ enum VscdbStore {
             return nil
         }
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 2_000)
 
         let sql = "SELECT value FROM ItemTable WHERE key = ? LIMIT 1"
         var stmt: OpaquePointer?
@@ -34,61 +35,59 @@ enum VscdbStore {
     }
 
     static func writeString(dbURL: URL, key: String, value: String) throws {
-        try FileManager.default.createDirectory(
-            at: dbURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let path = dbURL.path
-        if !FileManager.default.fileExists(atPath: path) {
-            var createDB: OpaquePointer?
-            guard sqlite3_open(path, &createDB) == SQLITE_OK else {
-                sqlite3_close(createDB)
-                throw VscdbError.openFailed(path)
-            }
-            defer { sqlite3_close(createDB) }
-            let createSQL = "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)"
-            if sqlite3_exec(createDB, createSQL, nil, nil, nil) != SQLITE_OK {
-                throw VscdbError.initFailed(path)
-            }
-        }
+        try writeStrings(dbURL: dbURL, [key: value])
+    }
 
+    /// All rows or none: half a login is another account's token under this account's name. Nil deletes a row.
+    static func writeStrings(dbURL: URL, _ values: [String: String?]) throws {
+        try FileManager.default.createDirectory(at: dbURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let path = dbURL.path
         var db: OpaquePointer?
-        guard sqlite3_open(path, &db) == SQLITE_OK else {
+        guard sqlite3_open(path, &db) == SQLITE_OK, let db else {
             sqlite3_close(db)
             throw VscdbError.openFailed(path)
         }
         defer { sqlite3_close(db) }
-
-        let sql = "INSERT INTO ItemTable (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw VscdbError.prepareFailed
+        // The app may be saving something of its own.
+        sqlite3_busy_timeout(db, 5_000)
+        func run(_ sql: String) throws {
+            guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+                throw VscdbError.writeFailed(String(cString: sqlite3_errmsg(db)))
+            }
         }
-        defer { sqlite3_finalize(stmt) }
-
-        let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT)
-        let valueData = Data(value.utf8)
-        valueData.withUnsafeBytes { raw in
-            let ptr = raw.bindMemory(to: UInt8.self).baseAddress
-            sqlite3_bind_blob(stmt, 2, ptr, Int32(valueData.count), SQLITE_TRANSIENT)
-        }
-        guard sqlite3_step(stmt) == SQLITE_DONE else {
-            let msg = db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown SQLite error"
-            throw VscdbError.writeFailed(msg)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        try run("BEGIN IMMEDIATE")
+        do {
+            // The app creates the table on its first launch.
+            try run("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+            for (key, value) in values {
+                var stmt: OpaquePointer?
+                let sql = value == nil ? "DELETE FROM ItemTable WHERE key = ?"
+                    : "INSERT INTO ItemTable (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw VscdbError.prepareFailed }
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_text(stmt, 1, key, -1, transient)
+                if let value {
+                    let data = Data(value.utf8)
+                    _ = data.withUnsafeBytes { sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32(data.count), transient) }
+                }
+                guard sqlite3_step(stmt) == SQLITE_DONE else { throw VscdbError.writeFailed(String(cString: sqlite3_errmsg(db))) }
+            }
+            try run("COMMIT")
+        } catch {
+            try? run("ROLLBACK")
+            throw error
         }
     }
 
     enum VscdbError: LocalizedError {
         case openFailed(String)
-        case initFailed(String)
         case prepareFailed
         case writeFailed(String)
 
         var errorDescription: String? {
             switch self {
             case .openFailed(let path): return "Could not open state database at \(path)"
-            case .initFailed(let path): return "Could not initialize state database at \(path)"
             case .prepareFailed: return "Could not prepare state database write"
             case .writeFailed(let msg): return "State database write failed: \(msg)"
             }

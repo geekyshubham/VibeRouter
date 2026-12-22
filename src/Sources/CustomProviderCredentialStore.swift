@@ -323,8 +323,7 @@ final class CustomProviderCredentialStore {
         }
 
         do {
-            try jsonData.write(to: filePath, options: Data.WritingOptions.atomic)
-            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: filePath.path)
+            try PrivateFile.write(jsonData, to: filePath)
         } catch {
             throw CustomProviderCredentialStoreError.failedToWriteCredential(
                 "Failed to write credential file at \(filePath.path): \(error.localizedDescription)"

@@ -310,7 +310,7 @@ struct AppInstancesView: View {
                 Spacer(minLength: 0)
                 if deleteTargetID == instance.id {
                     Button("Confirm", role: .destructive) {
-                        AppInstanceManager.delete(instance)
+                        _ = AppInstanceManager.delete(instance)
                         deleteTargetID = nil
                         reload()
                     }

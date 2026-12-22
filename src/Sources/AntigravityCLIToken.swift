@@ -25,9 +25,10 @@ enum AntigravityCLIToken {
         var email: String? = nil
     }
 
-    static var tokenFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token")
+    static var tokenFileURL: URL { tokenFileURL(home: FileManager.default.homeDirectoryForCurrentUser) }
+
+    static func tokenFileURL(home: URL) -> URL {
+        home.appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token")
     }
 
     // MARK: - Live store
@@ -105,21 +106,8 @@ enum AntigravityCLIToken {
         NativeKeychain.write(Data(value.utf8), service: keychainService, account: keychainAccount)
     }
 
-    /// Back up the original once, write atomically, and keep both owner-only.
     private static func writeFile(_ data: Data, to url: URL) -> Bool {
-        let fm = FileManager.default
-        let backup = url.appendingPathExtension("viberouter-bak")
-        if fm.fileExists(atPath: url.path), !fm.fileExists(atPath: backup.path) {
-            try? fm.copyItem(at: url, to: backup)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
-        }
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            return false
-        }
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        return true
+        (try? PrivateFile.write(data, to: url)) != nil
     }
 
     // MARK: - Parsing

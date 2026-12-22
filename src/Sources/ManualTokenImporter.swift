@@ -191,6 +191,13 @@ enum ManualTokenImporter {
         return preferredType
     }
 
+    /// When the login ends, from the token or the pasted text. Unknown means due for renewal now;
+    /// only a login that cannot be renewed gets the benefit of the doubt.
+    private static func expiry(_ raw: [String: Any], access: String, now: Date) -> String {
+        if let date = TokenRefreshService.accessTokenExpiry(from: raw.merging(["access_token": access]) { _, parsed in parsed }) { return iso(date) }
+        return iso(TokenRefreshService.refreshToken(from: raw) == nil ? now.addingTimeInterval(3600) : now)
+    }
+
     private static func normalizeCodex(_ raw: [String: Any]) throws -> ParsedAccount {
         guard let access = firstString(raw, keys: ["access_token", "accessToken", "access"]) else {
             throw ImportError.missingField("access_token")
@@ -212,8 +219,7 @@ enum ManualTokenImporter {
             "refresh_token": refresh,
             "id_token": idToken,
             "account_id": accountID,
-            "expires_in": 3600,
-            "expired": iso(now.addingTimeInterval(3600)),
+            "expired": expiry(raw, access: access, now: now),
             "last_refresh": firstString(raw, keys: ["last_refresh"]) ?? iso(now),
             "timestamp": Int(now.timeIntervalSince1970 * 1000),
         ]
@@ -237,16 +243,17 @@ enum ManualTokenImporter {
             ?? JWTEmailExtractor.email(from: access)
             ?? "claude-account"
         let now = Date()
-        let expired = firstString(raw, keys: ["expired", "expires_at"])
-            ?? iso(now.addingTimeInterval(8 * 3600))
-        let record: [String: Any] = [
+        var record: [String: Any] = [
             "type": "claude",
             "email": email,
             "access_token": access,
             "refresh_token": refresh,
-            "expired": expired,
+            "expired": expiry(raw, access: access, now: now),
             "last_refresh": iso(now),
         ]
+        // One address can hold several organisations, so keep what the pasted login says about its own.
+        record[ClaudeAccountIdentity.accountKey] = firstString(raw, keys: [ClaudeAccountIdentity.accountKey, "accountUuid"])
+        record[ClaudeAccountIdentity.organizationKey] = firstString(raw, keys: [ClaudeAccountIdentity.organizationKey, "organizationUuid"])
         return ParsedAccount(
             type: .claude,
             filename: "claude-\(sanitize(email)).json",
@@ -270,8 +277,7 @@ enum ManualTokenImporter {
             "email": email,
             "access_token": access,
             "refresh_token": refresh,
-            "expires_in": intValue(raw, keys: ["expires_in"]) ?? 3600,
-            "expired": firstString(raw, keys: ["expired", "expires_at"]) ?? iso(now.addingTimeInterval(3600)),
+            "expired": expiry(raw, access: access, now: now),
             "timestamp": Int(now.timeIntervalSince1970 * 1000),
         ]
         if let idToken = firstString(raw, keys: ["id_token"]) {
@@ -335,7 +341,7 @@ enum ManualTokenImporter {
             "accessToken": access,
             "refresh_token": refresh,
             "refreshToken": refresh,
-            "expired": iso(now.addingTimeInterval(3600)),
+            "expired": expiry(raw, access: access, now: now),
             "last_refresh": iso(now),
             "timestamp": Int(now.timeIntervalSince1970 * 1000),
         ]
@@ -370,7 +376,7 @@ enum ManualTokenImporter {
             "refresh_token": refresh,
             "refreshToken": refresh,
             "region": region,
-            "expired": firstString(raw, keys: ["expired", "expires_at", "expiresAt"]) ?? iso(now.addingTimeInterval(3600)),
+            "expired": expiry(raw, access: access, now: now),
             "last_refresh": iso(now),
         ]
         for key in ["client_id", "clientId", "client_secret", "clientSecret", "client_id_hash", "clientIdHash", "auth_method", "authMethod", "provider", "start_url", "startUrl", "profile_arn", "profileArn", "user_id", "userId", "id_token", "idToken", "oauth_flow", "oauthFlow", "client_secret_expires_at"] {
@@ -413,8 +419,7 @@ enum ManualTokenImporter {
             "email": email,
             "access_token": access,
             "refresh_token": refresh,
-            "expires_in": 3600,
-            "expired": firstString(raw, keys: ["expired", "expires_at"]) ?? iso(now.addingTimeInterval(3600)),
+            "expired": expiry(raw, access: access, now: now),
             "last_refresh": iso(now),
             "auth_kind": "oauth",
         ]
@@ -444,7 +449,7 @@ enum ManualTokenImporter {
             "email": email,
             "access_token": access,
             "refresh_token": refresh,
-            "expired": firstString(raw, keys: ["expired", "expires_at"]) ?? iso(now.addingTimeInterval(3600)),
+            "expired": expiry(raw, access: access, now: now),
             "last_refresh": iso(now),
             "timestamp": Int(now.timeIntervalSince1970 * 1000),
         ]
@@ -537,15 +542,6 @@ enum ManualTokenImporter {
         let account = raw["account"] as? [String: Any]
         return firstString(account ?? [:], keys: ["login"])
             ?? AccountCredentialIdentity.email(account ?? [:])
-    }
-
-    private static func intValue(_ json: [String: Any], keys: [String]) -> Int? {
-        for key in keys {
-            if let number = json[key] as? NSNumber { return number.intValue }
-            if let value = json[key] as? Int { return value }
-            if let value = json[key] as? String, let parsed = Int(value) { return parsed }
-        }
-        return nil
     }
 
     private static func issuer(from token: String?) -> String? {

@@ -71,6 +71,7 @@ final class ConfigComposerTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("secret.yaml")
+        try PrivateFile.makeFolder(folder)
         try PrivateFile.write(Data("one".utf8), to: file)
         try PrivateFile.write(Data("two".utf8), to: file)
         let mode = { (url: URL) in try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int }

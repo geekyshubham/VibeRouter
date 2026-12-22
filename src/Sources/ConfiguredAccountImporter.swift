@@ -166,12 +166,9 @@ enum ConfiguredAccountImporter {
                 existing["expires_at"] = exp
             }
             existing["last_refresh"] = ISO8601DateFormatter().string(from: Date())
-            guard let data = try? JSONSerialization.data(
-                withJSONObject: existing,
-                options: [.prettyPrinted, .sortedKeys]
-            ) else { continue }
             do {
-                try data.write(to: file, options: [.atomic])
+                try PrivateFile.writeJSON(existing, to: file)
+                AccountHealth.clear(file.lastPathComponent)
             } catch {
                 return .failure(message: error.localizedDescription)
             }
@@ -243,7 +240,7 @@ enum ConfiguredAccountImporter {
             ?? JWTEmailExtractor.email(from: tokens["id_token"] as? String)
             ?? ""
         let now = Date()
-        let expired = ISO8601DateFormatter().string(from: now.addingTimeInterval(3600))
+        let expired = expiryText(accessToken, now: now)
 
         var record: [String: Any] = [
             "type": "codex",
@@ -253,9 +250,8 @@ enum ConfiguredAccountImporter {
             "account_id": CodexWorkspaceCredentials.chatgptAccountID(from: accessToken)
                 ?? (tokens["account_id"] as? String) ?? "",
             "id_token": tokens["id_token"] as? String ?? "",
-            "expires_in": 3600,
             "expired": expired,
-            "last_refresh": expired,
+            "last_refresh": TokenRefreshService.isoString(now),
             "timestamp": Int(now.timeIntervalSince1970 * 1000),
         ]
 
@@ -277,17 +273,7 @@ enum ConfiguredAccountImporter {
         authDirectory: URL,
         displayName: String
     ) -> ConfiguredAccountImportResult {
-        let source = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/share/opencode/auth.json")
-        let xdgSource = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
-            .map { URL(fileURLWithPath: $0).appendingPathComponent("opencode/auth.json") }
-        let candidates = [
-            source,
-            xdgSource,
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/opencode/auth.json"),
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".opencode/auth.json"),
-        ].compactMap { $0 }
-
+        let candidates = ToolLoginSync.openCodeAuthURLs(home: FileManager.default.homeDirectoryForCurrentUser)
         var openai: [String: Any]?
         for candidate in candidates {
             if let payload = NativeUsageFetcher.readAuthPayload(at: candidate),
@@ -314,7 +300,7 @@ enum ConfiguredAccountImporter {
             ?? (openai["account_id"] as? String)
             ?? ""
         let now = Date()
-        let expired = ISO8601DateFormatter().string(from: now.addingTimeInterval(3600))
+        let expired = expiryText(accessToken, now: now)
 
         let record: [String: Any] = [
             "type": "codex",
@@ -323,7 +309,6 @@ enum ConfiguredAccountImporter {
             "refresh_token": refreshToken,
             "account_id": accountID,
             "id_token": openai["id_token"] as? String ?? "",
-            "expires_in": 3600,
             "expired": expired,
             "last_refresh": ISO8601DateFormatter().string(from: now),
             "timestamp": Int(now.timeIntervalSince1970 * 1000),
@@ -342,17 +327,20 @@ enum ConfiguredAccountImporter {
     static func importClaudeCode(
         authDirectory: URL, displayName: String, localClaude: [String: Any]? = nil
     ) -> ConfiguredAccountImportResult {
-        guard let native = localClaude ?? NativeUsageFetcher.readClaudeAppPayload(),
+        guard var native = localClaude ?? NativeUsageFetcher.readClaudeAppPayload(),
               let accessToken = native["access_token"] as? String,
               !accessToken.isEmpty
         else {
             return .failure(message: "Could not read Claude Code credentials. Sign into Claude Code first.")
         }
 
-        let email = AccountCredentialIdentity.email(native) ?? ""
-        let now = Date()
-        let expired = native["expired"] as? String
-            ?? ISO8601DateFormatter().string(from: now.addingTimeInterval(3600))
+        if localClaude == nil, native[ClaudeAccountIdentity.oauthAccountKey] == nil || AccountCredentialIdentity.email(native) == nil,
+           let profile = ClaudeAccountIdentity.fetchProfileBlocking(access: accessToken, waitingUpTo: 8) {
+            ClaudeAccountIdentity.adoptDetails(from: profile, onto: &native)
+        }
+        guard let email = AccountCredentialIdentity.email(native) else {
+            return .failure(message: "Could not check which account Claude Code is signed in to. Check your connection, then try again.")
+        }
 
         // Save the native refresh token privately from the first import, so an
         // immediate account switch cannot orphan this session before polling.
@@ -360,9 +348,10 @@ enum ConfiguredAccountImporter {
             "type": "claude",
             "email": email,
             "access_token": accessToken,
-            "expired": expired,
-            "last_refresh": ISO8601DateFormatter().string(from: now),
+            "expired": native["expired"] as? String ?? TokenRefreshService.isoString(Date()),
+            "last_refresh": TokenRefreshService.isoString(Date()),
         ]
+        ClaudeAccountIdentity.adoptDetails(from: native, onto: &record)
         TokenRefreshService.parkRefreshToken(TokenRefreshService.refreshToken(from: native), in: &record)
 
         do {
@@ -512,9 +501,8 @@ enum ConfiguredAccountImporter {
             "email": email,
             "access_token": accessToken,
             "refresh_token": refreshToken,
-            "expires_in": 3600,
             "expired": expiresAt.map { ISO8601DateFormatter().string(from: $0) }
-                ?? ISO8601DateFormatter().string(from: now.addingTimeInterval(3600)),
+                ?? expiryText(accessToken, now: now),
             "last_refresh": ISO8601DateFormatter().string(from: now),
             "auth_kind": "oauth",
         ]
@@ -539,10 +527,8 @@ enum ConfiguredAccountImporter {
         authDirectory: URL,
         displayName: String
     ) -> ConfiguredAccountImportResult {
-        let source = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/share/opencode/auth.json")
-        guard let payload = NativeUsageFetcher.readAuthPayload(at: source),
-              let xai = payload["xai"] as? [String: Any],
+        guard let xai = ToolLoginSync.openCodeAuthURLs(home: FileManager.default.homeDirectoryForCurrentUser)
+                .lazy.compactMap({ NativeUsageFetcher.readAuthPayload(at: $0)?["xai"] as? [String: Any] }).first,
               let accessToken = xai["access"] as? String,
               !accessToken.isEmpty
         else {
@@ -554,14 +540,13 @@ enum ConfiguredAccountImporter {
         let now = Date()
         let expired = grokExpiresAt(from: xai)
             .map { ISO8601DateFormatter().string(from: $0) }
-            ?? ISO8601DateFormatter().string(from: now.addingTimeInterval(3600))
+            ?? expiryText(accessToken, now: now)
 
         let record: [String: Any] = [
             "type": "xai",
             "email": email,
             "access_token": accessToken,
             "refresh_token": refreshToken,
-            "expires_in": 3600,
             "expired": expired,
             "last_refresh": ISO8601DateFormatter().string(from: now),
             "auth_kind": "oauth",
@@ -684,7 +669,7 @@ enum ConfiguredAccountImporter {
             "accessToken": accessToken,
             "refresh_token": refresh,
             "refreshToken": refresh,
-            "expired": ISO8601DateFormatter().string(from: now.addingTimeInterval(3600)),
+            "expired": expiryText(accessToken, now: now),
             "last_refresh": ISO8601DateFormatter().string(from: now),
             "timestamp": Int(now.timeIntervalSince1970 * 1000),
         ]
@@ -701,7 +686,75 @@ enum ConfiguredAccountImporter {
         )
     }
 
+    // MARK: - Before a switch
+
+    /// A switch replaces the login a tool holds. Save it first when no saved account has it.
+    /// Nil when there is nothing to save.
+    static func keepUnsavedLogin(of type: ServiceType, authDirectory: URL) -> ConfiguredAccountImportResult? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let native: [String: Any]?
+        switch type {
+        case .codex: native = NativeUsageFetcher.readCodexAppPayload()
+        case .claude: native = NativeUsageFetcher.readClaudeAppPayload()
+        case .gemini: native = NativeUsageFetcher.readAuthPayload(at: home.appendingPathComponent(".gemini/oauth_creds.json"))
+        case .cursor: native = CursorState.read(home.appendingPathComponent(CursorState.path))
+        case .kiro: native = KiroCLISession.currentPayload()
+        case .antigravity: native = NativeSessionManager.antigravityLogin()
+        default: native = nil
+        }
+        guard var native, TokenRefreshService.refreshToken(from: native) != nil else { return nil }
+        native["type"] = type.rawValue
+        guard isUnsaved(native, type: type, authDirectory: authDirectory) else { return nil }
+        switch type {
+        case .codex: return importCodexApp(authDirectory: authDirectory, displayName: "")
+        case .claude:
+            guard AccountCredentialIdentity.email(native) != nil else {
+                return .failure(message: "Check your connection, then switch again.")
+            }
+            return importClaudeCode(authDirectory: authDirectory, displayName: "", localClaude: native)
+        case .gemini: return importGeminiCLI(authDirectory: authDirectory, displayName: "")
+        case .cursor: return importCursorApp(authDirectory: authDirectory, displayName: "")
+        case .kiro: return importKiroCLI(authDirectory: authDirectory)
+        case .antigravity:
+            return writeAuthRecord(native, filename: "", authDirectory: authDirectory, successLabel: "")
+        default: return nil
+        }
+    }
+
+    /// False for a login that a saved account already has, and for one the user removed on purpose.
+    static func isUnsaved(_ native: [String: Any], type: ServiceType, authDirectory: URL) -> Bool {
+        let files = (try? FileManager.default.contentsOfDirectory(at: authDirectory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "json" {
+            guard let stored = NativeUsageFetcher.readAuthPayload(at: file),
+                  (stored["type"] as? String)?.lowercased() == type.rawValue else { continue }
+            let known: Bool
+            switch type {
+            case .codex: known = TokenRefreshService.sameCodexSeat(stored, as: native)
+            case .claude: known = ClaudeAccountIdentity.isSameLogin(file: stored, native: native)
+            case .kiro: known = KiroAccountIdentity.sameAccount(stored, native)
+            default: known = AccountCredentialIdentity.sameAccount(stored, native) || AccountCredentialIdentity.mayBeSameAccount(stored, native)
+            }
+            if known { return false }
+        }
+        guard let email = AccountCredentialIdentity.email(native) else { return true }
+        let removed: String
+        if type == .codex {
+            guard let id = CodexWorkspaceCredentials.chatgptAccountID(from: AccountCredentialIdentity.access(AccountCredentialIdentity.flattened(native))) else { return true }
+            removed = AuthAccountLifecycle.seatKey(accountID: id, email: email)
+        } else {
+            removed = AuthAccountLifecycle.seatKey(type: type, email: email, organization: ClaudeAccountIdentity.organization(native))
+        }
+        return !AuthAccountLifecycle.isTombstoned(removed, authDirectory: authDirectory)
+    }
+
     // MARK: - Shared helpers
+
+    /// When the token itself says it ends. Without that it counts as due for renewal now, never as
+    /// good for another hour.
+    private static func expiryText(_ access: String, now: Date) -> String {
+        TokenRefreshService.isoString(CodexWorkspaceCredentials.accessTokenExpiry(access) ?? now)
+    }
+
 
     private static func writeAuthRecord(
         _ record: [String: Any],

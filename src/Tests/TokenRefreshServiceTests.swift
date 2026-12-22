@@ -55,9 +55,9 @@ final class TokenRefreshServiceTests: XCTestCase {
             ]
             try JSONSerialization.data(withJSONObject: rec).write(to: dir.appendingPathComponent(name))
         }
-        try write("codex-a.json", refresh: "rt-old", email: "a@x.com")
-        try write("codex-seat.json", refresh: "rt-old", email: "a@x.com")
-        try write("codex-other.json", refresh: "rt-other", email: "b@x.com")
+        try write("codex-a.json", refresh: "rt-old", email: "a@example.com")
+        try write("codex-seat.json", refresh: "rt-old", email: "a@example.com")
+        try write("codex-other.json", refresh: "rt-other", email: "b@example.com")
 
         let updated: [String: Any] = [
             "type": "codex",
@@ -81,7 +81,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         let other = try read("codex-other.json")
         XCTAssertEqual(a["refresh_token"] as? String, "rt-new")
         XCTAssertEqual(a["access_token"] as? String, "new-at")
-        XCTAssertEqual(a["email"] as? String, "a@x.com")
+        XCTAssertEqual(a["email"] as? String, "a@example.com")
         XCTAssertEqual(seat["refresh_token"] as? String, "rt-new")
         XCTAssertEqual(other["refresh_token"] as? String, "rt-other")
         XCTAssertEqual(other["access_token"] as? String, "old-at")
@@ -111,22 +111,22 @@ final class TokenRefreshServiceTests: XCTestCase {
             plan: "go"
         )
         let team = [
-            "email": "a@x.com",
+            "email": "a@example.com",
             "access_token": teamJWT,
             "account_id": "f7268a18-b7e1-42d3-b4b1-286f67b74b4d",
         ]
         let teamSibling = [
-            "email": "a@x.com",
+            "email": "a@example.com",
             "access_token": teamJWT,
             "account_id": "f7268a18-b7e1-42d3-b4b1-286f67b74b4d",
         ]
         let otherMember = [
-            "email": "b@x.com",
+            "email": "b@example.com",
             "access_token": teamJWT,
             "account_id": "f7268a18-b7e1-42d3-b4b1-286f67b74b4d",
         ]
         let go = [
-            "email": "a@x.com",
+            "email": "a@example.com",
             "access_token": goJWT,
             "account_id": "b8490ad0-efd0-4413-a1f3-38e7e1dcb977",
         ]
@@ -151,7 +151,7 @@ final class TokenRefreshServiceTests: XCTestCase {
     func testFlattenedAuthCopiesNestedTokens() {
         let flat = TokenRefreshService.flattenedAuth([
             "type": "codex",
-            "email": "a@x.com",
+            "email": "a@example.com",
             "tokens": [
                 "access_token": "at",
                 "refresh_token": "rt",
@@ -159,7 +159,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         ])
         XCTAssertEqual(flat["access_token"] as? String, "at")
         XCTAssertEqual(flat["refresh_token"] as? String, "rt")
-        XCTAssertEqual(flat["email"] as? String, "a@x.com")
+        XCTAssertEqual(flat["email"] as? String, "a@example.com")
     }
 
     func testRefreshableCodexSessionIsNotExpiredWhenRefreshJWTExpIsPast() {
@@ -197,13 +197,13 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertTrue(
             NativeUsageFetcher.shouldAdoptCodexCLITokens(
                 local: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": live,
                     "refresh_token": "rt-new",
                     "account_id": "acct-1",
                 ],
                 file: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": dead,
                     "refresh_token": "rt-old",
                     "account_id": "acct-1",
@@ -226,12 +226,12 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertFalse(
             NativeUsageFetcher.shouldAdoptCodexCLITokens(
                 local: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": liveTeam,
                     "refresh_token": "rt-team",
                 ],
                 file: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": liveGo,
                     "refresh_token": "rt-go",
                 ],
@@ -247,12 +247,12 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertFalse(
             NativeUsageFetcher.shouldAdoptCodexCLITokens(
                 local: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": older,
                     "refresh_token": "rt-old",
                 ],
                 file: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": live,
                     "refresh_token": "rt-new",
                 ],
@@ -272,7 +272,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         let authFile = dir.appendingPathComponent("codex-a.json")
         try JSONSerialization.data(withJSONObject: [
             "type": "codex",
-            "email": "a@x.com",
+            "email": "a@example.com",
             "access_token": dead,
             "refresh_token": "rt-old",
             "account_id": "acct-1",
@@ -282,7 +282,7 @@ final class TokenRefreshServiceTests: XCTestCase {
             NativeUsageFetcher.overlayCodexCLICredentialsIfFresher(
                 onto: authFile,
                 localCodex: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": live,
                     "refresh_token": "rt-new",
                     "account_id": "acct-1",
@@ -297,7 +297,7 @@ final class TokenRefreshServiceTests: XCTestCase {
             NativeUsageFetcher.overlayCodexCLICredentialsIfFresher(
                 onto: authFile,
                 localCodex: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": live,
                     "refresh_token": "rt-new",
                     "account_id": "acct-1",
@@ -315,7 +315,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         let authFile = dir.appendingPathComponent("claude-a.json")
         try JSONSerialization.data(withJSONObject: [
             "type": "claude",
-            "email": "a@x.com",
+            "email": "a@example.com",
             "access_token": "old-at",
             "refresh_token": "rt-imported",
             "expired": "2020-01-01T00:00:00Z",
@@ -325,7 +325,7 @@ final class TokenRefreshServiceTests: XCTestCase {
             NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(
                 onto: authFile,
                 localClaude: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": "live-at",
                     "refresh_token": "rt-native",
                     "expired": "2099-01-01T00:00:00Z",
@@ -342,12 +342,12 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertFalse(
             TokenRefreshService.shouldNetworkRefreshClaude(
                 payload: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": "file-at",
                     "refresh_token": "rt-file",
                 ],
                 native: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": "cli-at",
                     "refresh_token": "rt-cli",
                 ]
@@ -356,12 +356,12 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertTrue(
             TokenRefreshService.shouldNetworkRefreshClaude(
                 payload: [
-                    "email": "other@x.com",
+                    "email": "other@example.com",
                     "access_token": "file-at",
                     "refresh_token": "rt-file",
                 ],
                 native: [
-                    "email": "a@x.com",
+                    "email": "a@example.com",
                     "access_token": "cli-at",
                     "refresh_token": "rt-cli",
                 ]
@@ -369,7 +369,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         )
         XCTAssertTrue(
             TokenRefreshService.shouldNetworkRefreshClaude(
-                payload: ["email": "a@x.com", "refresh_token": "rt-file"],
+                payload: ["email": "a@example.com", "refresh_token": "rt-file"],
                 native: nil,
                 claudeCodeOwner: { nil }
             )
@@ -377,16 +377,16 @@ final class TokenRefreshServiceTests: XCTestCase {
         // Unreadable Keychain: ~/.claude.json still names Claude Code's account.
         XCTAssertFalse(
             TokenRefreshService.shouldNetworkRefreshClaude(
-                payload: ["type": "claude", "email": "a@x.com", "refresh_token": "rt-file"],
+                payload: ["type": "claude", "email": "a@example.com", "refresh_token": "rt-file"],
                 native: nil,
-                claudeCodeOwner: { ["type": "claude", "email": "A@x.com"] }
+                claudeCodeOwner: { ["type": "claude", "email": "A@example.com"] }
             )
         )
         XCTAssertTrue(
             TokenRefreshService.shouldNetworkRefreshClaude(
-                payload: ["type": "claude", "email": "a@x.com", "refresh_token": "rt-file"],
+                payload: ["type": "claude", "email": "a@example.com", "refresh_token": "rt-file"],
                 native: nil,
-                claudeCodeOwner: { ["type": "claude", "email": "b@x.com"] }
+                claudeCodeOwner: { ["type": "claude", "email": "b@example.com"] }
             )
         )
     }
@@ -399,14 +399,14 @@ final class TokenRefreshServiceTests: XCTestCase {
         let fileA = dir.appendingPathComponent("claude-a.json")
         let fileB = dir.appendingPathComponent("claude-b.json")
         try JSONSerialization.data(withJSONObject: [
-            "type": "claude", "email": "a@x.com", "access_token": "a-at",
+            "type": "claude", "email": "a@example.com", "access_token": "a-at",
             "expired": "2020-01-01T00:00:00Z", parkedKey: "a-rt",
         ]).write(to: fileA)
         try JSONSerialization.data(withJSONObject: [
-            "type": "claude", "email": "b@x.com", "access_token": "b-at",
+            "type": "claude", "email": "b@example.com", "access_token": "b-at",
             "expired": "2099-01-01T00:00:00Z", "refresh_token": "b-rt",
         ]).write(to: fileB)
-        var owner: [String: Any]? = ["type": "claude", "email": "b@x.com"]
+        var owner: [String: Any]? = ["type": "claude", "email": "b@example.com"]
         func overlay(_ file: URL) -> Bool {
             NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(
                 onto: file, sessionAbsent: { false }, claudeCodeOwner: { owner }, readNative: { nil })
@@ -429,7 +429,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         // No signed-in account on record: nothing changes hands.
         owner = nil
         try JSONSerialization.data(withJSONObject: [
-            "type": "claude", "email": "a@x.com", "access_token": "a-at", parkedKey: "a-rt",
+            "type": "claude", "email": "a@example.com", "access_token": "a-at", parkedKey: "a-rt",
         ]).write(to: fileA)
         XCTAssertFalse(overlay(fileA))
         a = try XCTUnwrap(NativeUsageFetcher.readAuthPayload(at: fileA))
@@ -454,7 +454,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude.json")
-        let payload: [String: Any] = ["type": "claude", "email": "a@x.com", "access_token": "same-at",
+        let payload: [String: Any] = ["type": "claude", "email": "a@example.com", "access_token": "same-at",
                                      "expired": "2020-01-01T00:00:00Z"]
         var native = payload
         native["refresh_token"] = "native-only-rt"
@@ -465,7 +465,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertFalse(NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(onto: file, localClaude: native))
         XCTAssertEqual(try Data(contentsOf: file), before)
         XCTAssertNil(AuthManager.sessionExpiryDate(from: payload, serviceType: .claude, nativeClaude: native))
-        native["email"] = "someone-else@x.com"
+        native["email"] = "someone-else@example.com"
         XCTAssertNotNil(AuthManager.sessionExpiryDate(from: payload, serviceType: .claude, nativeClaude: native))
         XCTAssertNotNil(AuthManager.sessionExpiryDate(from: payload, serviceType: .claude))
     }
@@ -476,13 +476,13 @@ final class TokenRefreshServiceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-a.json")
         try JSONSerialization.data(withJSONObject: [
-            "type": "claude", "email": "a@x.com", "access_token": "a-at",
+            "type": "claude", "email": "a@example.com", "access_token": "a-at",
             "refresh_token": "a-rt-imported", "expired": "2020-01-01T00:00:00Z",
         ]).write(to: file)
         let parked = TokenRefreshService.parkedRefreshTokenKey
 
         // Claude Code is signed into A: it owns the family, the proxy cannot POST it.
-        let nativeA: [String: Any] = ["email": "a@x.com", "access_token": "a-live", "refresh_token": "a-rt-native",
+        let nativeA: [String: Any] = ["email": "a@example.com", "access_token": "a-live", "refresh_token": "a-rt-native",
                                       "expired": "2099-01-01T00:00:00Z"]
         NativeUsageFetcher.overlayClaudeCLICredentials(inDirectory: dir, localClaude: nativeA)
         var stored = try XCTUnwrap(NativeUsageFetcher.readAuthPayload(at: file))
@@ -502,7 +502,7 @@ final class TokenRefreshServiceTests: XCTestCase {
             onto: file, localClaude: ["access_token": "anonymous-at", "refresh_token": "anonymous-rt"]))
 
         // Claude Code signs into B: A's newest token comes back to VibeRouter.
-        let nativeB: [String: Any] = ["email": "b@x.com", "access_token": "b-live", "refresh_token": "b-rt",
+        let nativeB: [String: Any] = ["email": "b@example.com", "access_token": "b-live", "refresh_token": "b-rt",
                                       "expired": "2099-01-01T00:00:00Z"]
         XCTAssertTrue(NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(onto: file, localClaude: nativeB))
         stored = try XCTUnwrap(NativeUsageFetcher.readAuthPayload(at: file))
@@ -515,7 +515,7 @@ final class TokenRefreshServiceTests: XCTestCase {
 
     func testParkedClaudeAccountIsRenewableNotExpired() {
         let parked: [String: Any] = [
-            "type": "claude", "email": "a@x.com", "access_token": "a-at",
+            "type": "claude", "email": "a@example.com", "access_token": "a-at",
             "expired": "2020-01-01T00:00:00Z", TokenRefreshService.parkedRefreshTokenKey: "a-rt",
         ]
         XCTAssertNil(AuthManager.sessionExpiryDate(from: parked, serviceType: .claude))
@@ -530,7 +530,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-a.json")
         try JSONSerialization.data(withJSONObject: [
-            "type": "claude", "email": "a@x.com", "access_token": "a-at",
+            "type": "claude", "email": "a@example.com", "access_token": "a-at",
             "expired": "2020-01-01T00:00:00Z", TokenRefreshService.parkedRefreshTokenKey: "a-rt",
         ]).write(to: file)
 
@@ -585,7 +585,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let nativeA: [String: Any] = [
-            "email": "a@x.com", "access_token": "a-live", "refresh_token": "a-rt",
+            "email": "a@example.com", "access_token": "a-live", "refresh_token": "a-rt",
             "expired": "2099-01-01T00:00:00Z",
         ]
         func importA() throws -> URL {
@@ -601,7 +601,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertNil(TokenRefreshService.refreshToken(from: stored))
         // The account switches immediately, before the first background pass.
         XCTAssertTrue(NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(
-            onto: file, localClaude: ["email": "b@x.com", "access_token": "b-live"]))
+            onto: file, localClaude: ["email": "b@example.com", "access_token": "b-live"]))
         stored = try XCTUnwrap(NativeUsageFetcher.readAuthPayload(at: file))
         XCTAssertEqual(stored["refresh_token"] as? String, "a-rt")
         // Switching back and reimporting cannot leave a proxy-usable copy.
@@ -650,7 +650,7 @@ final class TokenRefreshServiceTests: XCTestCase {
     func testCopyTokenFieldsIncludesCamelCaseAliases() {
         let original: [String: Any] = [
             "type": "cursor",
-            "email": "a@x.com",
+            "email": "a@example.com",
             "accessToken": "old",
         ]
         let updated: [String: Any] = [
@@ -663,7 +663,7 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertEqual(merged["access_token"] as? String, "new-at")
         XCTAssertEqual(merged["accessToken"] as? String, "new-at")
         XCTAssertEqual(merged["refreshToken"] as? String, "new-rt")
-        XCTAssertEqual(merged["email"] as? String, "a@x.com")
+        XCTAssertEqual(merged["email"] as? String, "a@example.com")
     }
 
     private static func jwt(iat: Date, exp: Date) -> String {

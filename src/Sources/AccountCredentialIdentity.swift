@@ -74,6 +74,15 @@ enum AccountCredentialIdentity {
         return false
     }
 
+    /// Nothing rules out one account, and at least one of email or user ID agrees. Weaker than
+    /// `sameAccount`: a missing organisation does not count against it, so it may only be used to
+    /// hold back, never to copy one login over another.
+    static func mayBeSameAccount(_ first: [String: Any], _ second: [String: Any]) -> Bool {
+        guard !hasConflict(first, second) else { return false }
+        let left = principals(flattened(first)), right = principals(flattened(second))
+        return left.contains { right[$0.key] == $0.value }
+    }
+
     static func key(_ root: [String: Any]) -> String {
         let payload = flattened(root)
         let kind = provider(payload) ?? "unknown"
@@ -150,7 +159,11 @@ enum AccountCredentialIdentity {
         let claims = jwtClaims(access(payload))
         if let user = CodexWorkspaceCredentials.chatgptUserID(from: access(payload))
             ?? value(claims, ["user_id", "userId", "sub"])
-            ?? value(payload, ["user_id", "userId", "subject", "uid"]) { identity["user"] = user }
+            ?? value(payload, ["user_id", "userId", "subject", "uid"])
+            // Claude's tokens are opaque; its login response names the account beside them.
+            ?? (provider(payload) == "claude" ? value(payload, ["account_uuid", "accountUuid"]) : nil) {
+            identity["user"] = user
+        }
         if let login = value(payload, ["login", "username"]), !login.contains("@"),
            !login.lowercased().hasSuffix("-account"), !login.lowercased().hasSuffix(" account") {
             identity["login"] = login.lowercased()
@@ -166,7 +179,8 @@ enum AccountCredentialIdentity {
             ?? value(payload, ["account_id", "accountId", "chatgpt_account_id"]) { scope["account"] = workspace }
         for (key, aliases) in [("project", ["project_id", "projectId"]),
                                ("workspace", ["workspace_id", "workspaceId"]),
-                               ("organization", ["organization_id", "organizationId", "org_id"]),
+                               ("organization", ["organization_id", "organizationId", "org_id",
+                                                 "organization_uuid", "organizationUuid"]),
                                ("profile", ["profile_arn", "profileArn"])] {
             if let value = value(claims, aliases) ?? value(payload, aliases) { scope[key] = value }
         }

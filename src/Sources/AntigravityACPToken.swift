@@ -151,31 +151,7 @@ enum AntigravityACPToken {
             refreshToken: refreshToken,
             expiry: expiry
         ) else { return false }
-        if let existing, snapshot(of: existing)?.refreshToken != refreshToken {
-            backUpOnce(existing, next: url)
-        }
-        return writeOwnerOnly(data, to: url)
-    }
-
-    private static func backUpOnce(_ data: Data, next url: URL) {
-        let backup = url.appendingPathExtension("viberouter-bak")
-        guard !FileManager.default.fileExists(atPath: backup.path) else { return }
-        _ = writeOwnerOnly(data, to: backup)
-    }
-
-    /// Create the file 0600 before any bytes land, then rename it over the target.
-    private static func writeOwnerOnly(_ data: Data, to url: URL) -> Bool {
-        let fm = FileManager.default
-        let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        guard fm.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-            return false
-        }
-        guard rename(temp.path, url.path) == 0 else {
-            try? fm.removeItem(at: temp)
-            return false
-        }
-        return true
+        return (try? PrivateFile.write(data, to: url)) != nil
     }
 
     // MARK: - Helpers

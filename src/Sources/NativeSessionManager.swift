@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import SQLite3
+import Security
 
 /// Identity of whatever account is *currently live* in a native tool.
 struct NativeSessionIdentity: Equatable {
@@ -24,7 +24,7 @@ struct AntigravitySideStores: Equatable {
 
 /// Detects which account is active in the native CLI/desktop tools and switches the
 /// active session by rewriting the native auth files and (optionally) restarting the
-/// associated desktop app — the same technique Cockpit Tools uses.
+/// associated desktop app. Terminal sessions and isolated copies are never closed.
 ///
 /// VibeRouter stores accounts as CLIProxy auth files under `~/.cli-proxy-api/`; this
 /// manager translates a selected account's tokens into the *native* auth location
@@ -45,6 +45,7 @@ final class NativeSessionManager: ObservableObject {
 
     private let fileManager = FileManager.default
     private var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+    private var authDirectory: URL { TokenRefreshService.liveAuthDirectory }
 
     /// Providers we can both detect and switch.
     /// Antigravity uses its own IDE state DB + Cockpit pointer — not Gemini's
@@ -178,27 +179,15 @@ final class NativeSessionManager: ObservableObject {
     }
 
     private func detectClaudeIdentity() -> NativeSessionIdentity? {
-        // Identity lives in ~/.claude.json (or ~/.claude/.claude.json) → oauthAccount.
-        let configURLs = [
-            home.appendingPathComponent(".claude.json"),
-            home.appendingPathComponent(".claude/.claude.json"),
-        ]
-        for configURL in configURLs {
-            if let json = readJSON(configURL),
-               let oauth = json["oauthAccount"] as? [String: Any]
-            {
-                let email = oauth["emailAddress"] as? String
-                let uuid = oauth["accountUuid"] as? String
-                if email != nil || uuid != nil {
-                    return NativeSessionIdentity(email: email, accountID: uuid, plan: nil)
-                }
-            }
+        // The Keychain item is the login. ~/.claude.json only describes it and can name an earlier account.
+        if let native = NativeUsageFetcher.readClaudeAppPayload() {
+            return NativeSessionIdentity(
+                email: AccountCredentialIdentity.email(native) ?? nonEmpty(native[ClaudeAccountIdentity.claimedEmailKey]),
+                accountID: nonEmpty(native[ClaudeAccountIdentity.accountKey]), plan: nil)
         }
-        // Fall back to presence of credentials (logged in but identity unknown).
-        if NativeUsageFetcher.readClaudeAppPayload() != nil {
-            return NativeSessionIdentity(email: nil, accountID: nil, plan: nil)
-        }
-        return nil
+        guard !NativeUsageFetcher.claudeSessionIsAbsent(), let owner = NativeUsageFetcher.claudeCodeAccount() else { return nil }
+        return NativeSessionIdentity(email: nonEmpty(owner["email"]),
+                                     accountID: nonEmpty(owner[ClaudeAccountIdentity.accountKey]), plan: nil)
     }
 
     private func detectGoogleIdentity() -> NativeSessionIdentity? {
@@ -209,19 +198,20 @@ final class NativeSessionManager: ObservableObject {
     }
 
     private func detectAntigravityIdentity() -> NativeSessionIdentity? {
-        // 1) Cockpit pointer (written on switch).
-        if let email = readAntigravityCurrentEmail() {
+        // The IDE's own login decides. The pointer file only records VibeRouter's or Cockpit's
+        // last switch, and stays behind when the user signs in to the IDE itself.
+        let token = VscdbStore.readString(dbURL: antigravityStateDBURL, key: Self.antigravityOAuthTokenKey)
+        let refresh = token.flatMap(Self.parseAntigravityRefreshToken)
+        let files = (try? fileManager.contentsOfDirectory(at: authDirectory, includingPropertiesForKeys: nil)) ?? []
+        let owner = refresh.flatMap { refresh in
+            files.lazy.compactMap(self.readJSON).first {
+                ($0["type"] as? String)?.lowercased() == "antigravity" && TokenRefreshService.refreshToken(from: $0) == refresh
+            }
+        }
+        if let email = owner.flatMap(AccountCredentialIdentity.email) ?? readAntigravityIDEEmail() ?? readAntigravityCurrentEmail() {
             return NativeSessionIdentity(email: email, accountID: nil, plan: nil)
         }
-        // 2) Email embedded in Antigravity IDE userStatus state.
-        if let email = readAntigravityIDEEmail() {
-            return NativeSessionIdentity(email: email, accountID: nil, plan: nil)
-        }
-        // 3) Token present but identity unknown — still mark as logged-in.
-        if readAntigravityStateValue(key: Self.antigravityOAuthTokenKey) != nil {
-            return NativeSessionIdentity(email: nil, accountID: nil, plan: nil)
-        }
-        return nil
+        return token == nil ? nil : NativeSessionIdentity(email: nil, accountID: nil, plan: nil)
     }
 
     private func detectCursorIdentity() -> NativeSessionIdentity? {
@@ -234,6 +224,18 @@ final class NativeSessionManager: ObservableObject {
         return NativeSessionIdentity(email: email, accountID: nil, plan: plan)
     }
 
+    /// The login the Antigravity app holds, as a saved account would store it.
+    static func antigravityLogin() -> [String: Any]? {
+        guard let value = VscdbStore.readString(dbURL: shared.antigravityStateDBURL, key: antigravityOAuthTokenKey),
+              let access = parseAntigravityAccessToken(fromOAuthTokenValue: value) else { return nil }
+        var login: [String: Any] = ["type": "antigravity", "access_token": access, "expired": isoNow()]
+        login["refresh_token"] = parseAntigravityRefreshToken(fromOAuthTokenValue: value)
+        login["email"] = antigravityEmail()
+        return login
+    }
+
+    static func antigravityEmail() -> String? { shared.detectAntigravityIdentity()?.email }
+
     private func readAntigravityCurrentEmail() -> String? {
         let url = home.appendingPathComponent(".antigravity_cockpit/current_account.json")
         guard let json = readJSON(url),
@@ -243,7 +245,7 @@ final class NativeSessionManager: ObservableObject {
     }
 
     private func readAntigravityIDEEmail() -> String? {
-        guard let raw = readAntigravityStateValue(key: Self.antigravityUserStatusKey) else { return nil }
+        guard let raw = VscdbStore.readString(dbURL: antigravityStateDBURL, key: Self.antigravityUserStatusKey) else { return nil }
         return Self.extractEmailFromAntigravityUserStatus(raw)
     }
 
@@ -251,6 +253,12 @@ final class NativeSessionManager: ObservableObject {
         if account.type == .kiro {
             guard let stored = readJSON(account.filePath), let native = KiroCLISession.currentPayload() else { return false }
             return KiroAccountIdentity.sameAccount(stored, native)
+        }
+        if account.type == .claude {
+            // One address can hold several organisations, so the email alone does not decide.
+            guard let stored = readJSON(account.filePath) else { return false }
+            if let native = NativeUsageFetcher.readClaudeAppPayload() { return ClaudeAccountIdentity.mayHold(file: stored, native: native) }
+            return NativeUsageFetcher.claudeCodeAccount().map { AccountCredentialIdentity.mayBeSameAccount(stored, $0) } ?? false
         }
         return Self.matchesSession(
             accountType: account.type,
@@ -326,12 +334,27 @@ final class NativeSessionManager: ObservableObject {
 
     // MARK: - Switching
 
+    /// What switching to `account` would close. Ask before calling `switchTo` when `summary` is not nil.
+    func switchImpact(for account: AuthAccount) -> SwitchImpact {
+        let app = DesktopApp(for: account.type)
+        var bundles: [String: String?] = [:]
+        let counts = RunningProcess.count(account.type, bundleIDs: app?.bundleIDs ?? [], in: RunningProcess.all(), home: home.path) { path in
+            if let known = bundles[path] { return known }
+            let id = Bundle(path: path)?.bundleIdentifier
+            bundles[path] = id
+            return id
+        }
+        return SwitchImpact(appName: app?.name, appIsRunning: app?.isRunning ?? false, runningSessions: counts.main,
+                            isolatedSessions: counts.isolated, willRestartApp: AppSettings.shared.restartAppOnSwitch)
+    }
+
     /// Switch the native session to `account`.
     /// - Parameter chatGPTAccountID: For Codex multi-subscription logins, the membership /
     ///   workspace id whose **JWT-scoped** tokens must be written (Team/Enterprise vs Go).
     ///   Pinning `tokens.account_id` alone is not enough — the access token must belong to that seat
     ///   (same model as Cockpit Tools' per-seat account store).
     /// - Parameter subscriptionLabel: Human label for the toast (e.g. "ChatGPT Team · CR").
+    /// - Parameter restartApp: Close the desktop app if it is running, and open it again afterwards.
     /// - Parameter automatic: True for Antigravity auto-switch. Any other switch is the
     ///   user's choice, and auto-switch leaves it in place.
     @MainActor
@@ -342,72 +365,53 @@ final class NativeSessionManager: ObservableObject {
         restartApp: Bool,
         automatic: Bool = false
     ) async -> NativeSwitchOutcome {
-        guard supportsSwitching(account.type) else {
-            return .failure(message: "Switching \(account.type.displayName) is not supported yet.")
+        let type = account.type
+        guard supportsSwitching(type) else {
+            return .failure(message: "Switching \(type.displayName) is not supported yet.")
         }
-        guard let src = readJSON(account.filePath) else {
-            return .failure(message: "Could not read credentials for \(account.baseDisplayName).")
+        guard let stored = readJSON(account.filePath) else {
+            return .failure(message: "Could not read the saved login for \(account.baseDisplayName). Sign in to it again.")
         }
-        guard AccountCredentialIdentity.isConsistent(src) else {
-            return .failure(message: "This account's credentials do not match its identity. Re-import its own session before switching.")
+        guard AccountCredentialIdentity.isConsistent(stored) else {
+            return .failure(message: "The login saved for \(account.baseDisplayName) belongs to another account. Sign in to it again, then switch.")
+        }
+        // Codex may still have a good login for another workspace of the same address.
+        if type != .codex, let reason = AccountHealth.needsSignInReason(account.id) { return .failure(message: reason) }
+
+        let app = DesktopApp(for: type)
+        let appWasRunning = app?.isRunning ?? false
+        if type == .cursor, appWasRunning, !restartApp {
+            return .failure(message: "Cursor is open and would put its old login back. Quit Cursor, then switch again.")
+        }
+
+        // Get everything ready while the app is still open, so a login that cannot be used never closes it.
+        if let problem = await prepare(account) { return .failure(message: problem) }
+
+        var closed: [URL] = []
+        if let app, app.savesLoginOnQuit, appWasRunning, restartApp {
+            guard let urls = await app.quit() else {
+                return .failure(message: "\(app.name) did not close, so nothing was switched. Save your work and quit \(app.name), then switch again.")
+            }
+            closed = urls
         }
 
         // Disk + Keychain writes run off the main thread (the `security` subprocess can
         // block for ~100ms). Only the AppKit app-restart below stays on the main actor.
-        let type = account.type
         let email = account.email
-        let preferredAccountID = chatGPTAccountID?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfEmpty
-        let authFilePath = account.filePath
-
-        let desktopAccountUuid = type == .claude ? await ClaudeDesktopSession.accountUuid(for: authFilePath) : nil
-
-        // These apps rewrite their login stores on quit, so quit before writing.
-        if (type == .antigravity || type == .cursor || type == .claude), restartApp {
-            _ = await quitApps(for: type)
-        }
-        let desktopAppRunning = type == .claude && ClaudeDesktopSession.isAppRunning
-
-        let (writeError, sideStores): (String?, AntigravitySideStores?) = await Task.detached(
-            priority: .userInitiated
-        ) { [self] in
+        let preferredAccountID = chatGPTAccountID?.nilIfEmpty
+        let written: Result<AntigravitySideStores?, Error> = await Task.detached(priority: .userInitiated) { [self] in
             do {
-                switch type {
-                case .codex:
-                    try await writeCodexAuth(
-                        from: src,
-                        preferredAccountID: preferredAccountID,
-                        email: email,
-                        alsoUpdateAuthFile: authFilePath
-                    )
-                case .claude: try writeClaudeAuth(from: src, accountUuid: desktopAccountUuid)
-                case .gemini: try writeGoogleAuth(from: src, email: email)
-                case .antigravity: return (nil, try writeAntigravityAuth(from: src, email: email))
-                case .cursor: try writeCursorAuth(from: src)
-                case .kiro:
-                    // Preserve an unimported native login before replacing its only token slot.
-                    if KiroCLISession.currentPayload() != nil {
-                        if case .failure(let message) = ConfiguredAccountImporter.importKiroCLI() {
-                            return (message, nil)
-                        }
-                    }
-                    guard await TokenRefreshService.refreshAccountFile(authFilePath),
-                          let fresh = readJSON(authFilePath) else {
-                        return ("Could not refresh this Kiro account. Sign in again before switching.", nil)
-                    }
-                    try KiroCLISession.apply(fresh)
-                default: return ("Switching \(type.displayName) is not supported yet.", nil)
-                }
-                return (nil, nil)
+                return .success(try await write(account, preferredAccountID: preferredAccountID, email: email))
             } catch {
-                return ("Switch failed: \(error.localizedDescription)", nil)
+                return .failure(error)
             }
         }.value
-
-        if let writeError {
-            if type == .claude, restartApp { _ = await relaunchApps(for: type) }
-            return .failure(message: writeError)
+        let sideStores: AntigravitySideStores?
+        switch written {
+        case .success(let stores): sideStores = stores
+        case .failure(let error):
+            _ = await DesktopApp.open(closed)
+            return .failure(message: "Nothing was switched. \(error.localizedDescription)")
         }
 
         // Recorded before the next suspension point, so a quota sweep that runs while
@@ -416,58 +420,132 @@ final class NativeSessionManager: ObservableObject {
 
         var desktopNote = ""
         if type == .claude {
+            let uuid = readJSON(account.filePath).flatMap { nonEmpty($0[ClaudeAccountIdentity.accountKey]) }
+            let stillOpen = app?.isRunning ?? false
             desktopNote = await Task.detached(priority: .userInitiated) {
-                Self.switchClaudeDesktop(to: desktopAccountUuid, appRunning: desktopAppRunning,
-                                         label: account.baseDisplayName)
+                Self.switchClaudeDesktop(to: uuid, appRunning: stillOpen, label: account.baseDisplayName)
             }.value
         }
 
         // Update live identity from disk immediately (full account list refresh follows via UI).
         redetectCurrent(type, among: [account])
 
-        let targetName = subscriptionLabel?.nilIfEmpty
-            ?? account.baseDisplayName
-        var msg = "Switched \(type.displayName) to \(targetName)."
-        if type == .kiro {
-            msg += " VibeRouter's proxy uses it from the next request; start a new Kiro CLI session to use it there."
-        } else if restartApp {
-            // Antigravity was already quit above; only relaunch.
-            let restarted: [String]
-            if type == .antigravity || type == .cursor || type == .claude {
-                restarted = await relaunchApps(for: type)
+        var msg = "Switched \(type.displayName) to \(subscriptionLabel?.nilIfEmpty ?? account.baseDisplayName)."
+        if let app, appWasRunning {
+            if !restartApp {
+                // `desktopNote` says it for Claude, whose app has a login of its own.
+                if type != .claude { msg += " Restart \(app.name) to use it." }
             } else {
-                restarted = await restartApps(for: type)
+                // Codex reads its login only at launch, so it can stay open until the login is written.
+                if closed.isEmpty { closed = await app.quit() ?? [] }
+                if closed.isEmpty { msg += " \(app.name) is still open; restart it to use the new account." }
+                else if await DesktopApp.open(closed) { msg += " \(app.name) was restarted." }
+                else { msg += " Open \(app.name) again to use it." }
             }
-            if !restarted.isEmpty {
-                msg += " Restarted \(restarted.joined(separator: ", "))."
-            } else {
-                msg += " Native auth written — launch \(type.displayName) to pick it up."
-            }
-        } else {
-            msg += " Restart the app (or enable restart-on-switch in Settings) to load it."
         }
+        if type == .kiro { msg += " Start a new Kiro CLI session to use it there." }
+        else if [.codex, .claude, .gemini].contains(type) { msg += " Terminal sessions use it after you restart them." }
         msg += desktopNote
         switch sideStores?.cli {
         case .updated:
-            msg += " agy CLI switched too; restart running agy sessions to load it."
-        case .unrecognized:
-            msg += " agy CLI token format was not recognized, so agy was left on its previous account."
-        case .writeFailed:
-            msg += " Could not update the agy CLI token, so agy was left on its previous account."
+            msg += " The agy command was switched too; restart its running sessions."
+        case .unrecognized, .writeFailed:
+            msg += " The agy command could not be switched and stays on its previous account."
         case .notSignedIn, nil:
             break
         }
         switch sideStores?.acp {
         case .updated:
-            msg += " T3 Code's Antigravity switched too; start a new T3 thread to use it."
-        case .missingRefreshToken:
-            msg += " T3 Code's Antigravity was left on its previous account because this login has no refresh token."
-        case .writeFailed:
-            msg += " Could not update T3 Code's Antigravity login, so it was left on its previous account."
+            msg += " T3 Code's Antigravity was switched too; start a new thread to use it."
+        case .missingRefreshToken, .writeFailed:
+            msg += " T3 Code's Antigravity could not be switched and stays on its previous account."
         case .noProfiles, nil:
             break
         }
         return .switched(message: msg)
+    }
+
+    /// Renew and identify the login before anything is closed. Returns what to tell the user when it cannot be used.
+    private func prepare(_ account: AuthAccount) async -> String? {
+        let file = account.filePath
+        switch account.type {
+        case .codex:
+            return nil // `resolveFresh` picks and renews the login of the chosen workspace.
+        case .claude:
+            // Claude Code renews this login itself afterwards, but the lookup below needs a working token.
+            _ = await TokenRefreshService.refreshAccountFile(file)
+            if let native = NativeUsageFetcher.readClaudeAppPayload(waitingUpTo: 20, fresh: true) {
+                await ClaudeAccountIdentity.identifyFiles(in: authDirectory, native: native)
+            }
+            guard let stored = readJSON(file) else { return "Could not read the saved login for \(account.baseDisplayName)." }
+            if stored[ClaudeAccountIdentity.oauthAccountKey] == nil {
+                guard let access = AccountCredentialIdentity.access(TokenRefreshService.flattenedAuth(stored)),
+                      let profile = await ClaudeAccountIdentity.fetchProfile(access: access) else {
+                    return AccountHealth.needsSignInReason(account.id)
+                        ?? "Could not look up \(account.baseDisplayName) at Anthropic. Check your connection, then switch again."
+                }
+                ClaudeAccountIdentity.record(profile, access: access, in: file)
+            }
+            return AccountHealth.needsSignInReason(account.id)
+        default:
+            if await TokenRefreshService.refreshAccountFile(file) { return nil }
+            return AccountHealth.needsSignInReason(account.id)
+                ?? "Could not renew the login for \(account.baseDisplayName). Check your connection, then switch again."
+        }
+    }
+
+    /// Everything a switch writes. Throws with the previous login still in place.
+    private func write(_ account: AuthAccount, preferredAccountID: String?, email: String?) async throws -> AntigravitySideStores? {
+        let type = account.type, file = account.filePath
+        try await keepOutgoingLogin(type)
+        guard let seed = readJSON(file).map(TokenRefreshService.flattenedAuth) else { throw SwitchError.missingLogin }
+        if type == .codex {
+            try await writeCodexAuth(from: seed, preferredAccountID: preferredAccountID, email: email, alsoUpdateAuthFile: file)
+            return nil
+        }
+        // A renewal between reading the login and writing it would hand the app a used token.
+        let key = TokenRefreshService.lockKey(kind: type.rawValue, payload: seed)
+        let result: Result<AntigravitySideStores?, Error>? = await AccountRenewal.withLock(key) { [self] in
+            Result {
+                guard let current = readJSON(file).map(TokenRefreshService.flattenedAuth) else { throw SwitchError.missingLogin }
+                switch type {
+                case .claude: try writeClaudeAuth(from: current)
+                case .gemini: try writeGoogleAuth(from: current, email: email)
+                case .antigravity: return try writeAntigravityAuth(from: current, email: email)
+                case .cursor:
+                    guard let rows = CursorState.rows(for: current) else { throw SwitchError.missingLogin }
+                    try VscdbStore.writeStrings(dbURL: home.appendingPathComponent(CursorState.path), rows)
+                case .kiro: try KiroCLISession.apply(current)
+                default: throw SwitchError.missingLogin
+                }
+                return nil
+            }
+        }
+        guard let result else { throw SwitchError.resolveFailed("This account is being renewed right now. Try again in a minute.") }
+        return try result.get()
+    }
+
+    /// A tool holds one login. Before it is replaced, its newest tokens go back to the saved account,
+    /// and a login VibeRouter does not know yet is saved as a new one.
+    private func keepOutgoingLogin(_ type: ServiceType) async throws {
+        let files = ((try? fileManager.contentsOfDirectory(at: authDirectory, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "json" && (readJSON($0)?["type"] as? String)?.lowercased() == type.rawValue }
+        switch type {
+        case .codex:
+            for file in files { NativeUsageFetcher.overlayCodexCLICredentialsIfFresher(onto: file) }
+        case .claude:
+            // Claude Code rotates its token, so an unread session would be lost for good.
+            guard NativeUsageFetcher.readClaudeAppPayload(waitingUpTo: 20, fresh: true) != nil
+                || NativeUsageFetcher.claudeSessionIsAbsent() else { throw ClaudeCodeStore.Failure.unavailable }
+            NativeUsageFetcher.overlayClaudeCLICredentials(inDirectory: authDirectory)
+        case .cursor, .kiro:
+            let copies = ToolLoginSync.copies(kind: type.rawValue)
+            for file in files { await ToolLoginSync.pull(onto: file, kind: type.rawValue, copies: copies) }
+        default: break
+        }
+        if case .failure(let message)? = ConfiguredAccountImporter.keepUnsavedLogin(of: type, authDirectory: authDirectory) {
+            throw SwitchError.resolveFailed("The login \(type.displayName) uses now could not be saved first. \(message)")
+        }
     }
 
     // MARK: - Native writers
@@ -498,8 +576,6 @@ final class NativeSessionManager: ObservableObject {
         let accountID = resolved.accountID
 
         let url = home.appendingPathComponent(".codex/auth.json")
-        try ensureParent(url)
-
         var tokens: [String: Any] = [
             "access_token": access,
             "account_id": accountID,
@@ -507,19 +583,22 @@ final class NativeSessionManager: ObservableObject {
         if let idToken = resolved.idToken { tokens["id_token"] = idToken }
         if let refresh = resolved.refreshToken { tokens["refresh_token"] = refresh }
 
-        var out: [String: Any] = ["tokens": tokens]
-        if let existing = readJSON(url), let key = existing["OPENAI_API_KEY"], !(key is NSNull) {
-            out["OPENAI_API_KEY"] = key
-        } else {
-            out["OPENAI_API_KEY"] = NSNull()
-        }
-        out["last_refresh"] = Self.isoNow()
-
-        try backupThenWrite(json: out, to: url)
-
+        let out = CodexWorkspaceCredentials.authFile(existing: try PrivateFile.readJSON(at: url), tokens: tokens)
+        let backup = LoginBackup()
+        try backup.keep(url)
         // Official Codex CLI/desktop read "Codex Auth" keychain first (Cockpit writes both).
         let codexHome = home.appendingPathComponent(".codex")
-        _ = CodexWorkspaceCredentials.writeKeychain(authFileJSON: out, codexHome: codexHome)
+        do {
+            try PrivateFile.writeJSON(out, to: url)
+            if !CodexWorkspaceCredentials.writeKeychain(authFileJSON: out, codexHome: codexHome),
+               CodexWorkspaceCredentials.readKeychain(codexHome: codexHome) != nil {
+                throw NativeKeychain.WriteError.refused
+            }
+        } catch {
+            backup.restore()
+            throw error
+        }
+        backup.discard()
 
         // Persist BOTH seats: snapshot outgoing, write incoming seat file, update active auth file.
         if let alsoUpdateAuthFile {
@@ -538,7 +617,11 @@ final class NativeSessionManager: ObservableObject {
             // Switching the native workspace must not turn the source account's
             // managed file into the destination account. Its snapshot stays intact.
             if !AccountCredentialIdentity.hasConflict(src, updated) {
-                try backupThenWrite(json: updated, to: alsoUpdateAuthFile)
+                _ = AccountFile.write(updated, to: alsoUpdateAuthFile)
+            }
+            // The keep-alive timer may have renewed this login while it was being written.
+            if let latest = readJSON(alsoUpdateAuthFile), TokenRefreshService.sameCodexSeat(latest, as: updated) {
+                TokenRefreshService.pushCodexTokensToCLIIfFresher(latest)
             }
 
             // Durable per-seat file already written via persistSeat above.
@@ -593,10 +676,10 @@ final class NativeSessionManager: ObservableObject {
     ) -> String {
         guard FileManager.default.fileExists(atPath: session.appSupport.path) else { return "" }
         guard !appRunning else {
-            return " The Claude app was open, so it kept its login; turn on restart-on-switch to switch it too."
+            return " The Claude app was open, so it kept its login; quit it and switch again to change it too."
         }
         guard let accountUuid else {
-            return " Could not identify \(label) for the Claude app, so the app kept its login."
+            return " The Claude app kept its login because \(label) could not be looked up."
         }
         do {
             switch try session.switchTo(accountUuid: accountUuid) {
@@ -610,123 +693,76 @@ final class NativeSessionManager: ObservableObject {
         }
     }
 
-    private func writeClaudeAuth(from src: [String: Any], accountUuid: String? = nil) throws {
-        guard let access = nonEmpty(src["access_token"]) else {
-            throw SwitchError.missingToken("access_token")
-        }
-        // Never clobber Claude Code's keychain with an access-token-only copy.
-        // An account parked while Claude Code used it carries its token aside.
-        guard let refresh = nonEmpty(src["refresh_token"])
-            ?? nonEmpty(src[TokenRefreshService.parkedRefreshTokenKey]) else {
-            throw SwitchError.missingToken("refresh_token")
-        }
-        var oauth: [String: Any] = ["accessToken": access, "refreshToken": refresh]
-        if let expiresAt = expiryMillis(from: src) { oauth["expiresAt"] = expiresAt }
-        if let sub = nonEmpty(src["subscriptionType"]) ?? nonEmpty(src["plan_type"]) {
-            oauth["subscriptionType"] = sub
-        }
-        oauth["scopes"] = ["user:inference", "user:profile"]
-        let credentials: [String: Any] = ["claudeAiOauth": oauth]
+    private func writeClaudeAuth(from src: [String: Any]) throws {
+        // Already signed in: Claude Code holds the newest tokens of this account itself.
+        if let native = NativeUsageFetcher.readClaudeAppPayload(), ClaudeAccountIdentity.isSameLogin(file: src, native: native) { return }
+        guard let session = ClaudeCodeStore.session(from: src),
+              let account = src[ClaudeAccountIdentity.oauthAccountKey] as? [String: Any] else { throw SwitchError.missingLogin }
+        try ClaudeCodeStore.live().install(session: session, account: account)
+        // The Keychain now names the incoming account: release the outgoing
+        // account's parked token and park the one Claude Code now owns.
+        NativeUsageFetcher.overlayClaudeCLICredentials(inDirectory: authDirectory)
+    }
 
-        // The Keychain is about to lose the outgoing account's newest refresh
-        // token. Park it on that account's file first so VibeRouter can renew it.
-        // Claude Code rotates that token, so an unread session means losing it.
-        let authDirectory = home.appendingPathComponent(".cli-proxy-api")
-        let outgoing = NativeUsageFetcher.readClaudeAppPayload(waitingUpTo: 20, fresh: true)
-        if outgoing == nil, !NativeUsageFetcher.claudeSessionIsAbsent() {
-            throw SwitchError.resolveFailed("Could not read Claude Code's current session from the Keychain, so switching now would lose its newest sign-in. Try again in a moment.")
-        }
-        NativeUsageFetcher.overlayClaudeCLICredentials(inDirectory: authDirectory, localClaude: outgoing)
-
-        // macOS primary store is the Keychain; also write the plaintext file as fallback.
-        let data = try JSONSerialization.data(withJSONObject: credentials, options: [.sortedKeys])
-        guard let jsonString = String(data: data, encoding: .utf8), writeClaudeKeychain(jsonString) else {
-            throw SwitchError.resolveFailed("Claude Code's Keychain is unavailable. Unlock it or reconnect Claude Code, then retry the switch.")
-        }
-        let credURL = home.appendingPathComponent(".claude/.credentials.json")
-        try? ensureParent(credURL)
-        _ = try? backupThenWrite(json: credentials, to: credURL)
-
-        // Merge identity into ~/.claude.json and ~/.claude/.claude.json so detection reflects the switch.
-        if let email = nonEmpty(src["email"]) {
-            let configURLs = [
-                home.appendingPathComponent(".claude.json"),
-                home.appendingPathComponent(".claude/.claude.json"),
-            ]
-            for configURL in configURLs {
-                var config = readJSON(configURL) ?? [:]
-                var oauthAccount = (config["oauthAccount"] as? [String: Any]) ?? [:]
-                let sameEmail = (oauthAccount["emailAddress"] as? String)?.caseInsensitiveCompare(email) == .orderedSame
-                if accountUuid != nil || !sameEmail { oauthAccount["accountUuid"] = accountUuid }
-                oauthAccount["emailAddress"] = email
-                config["oauthAccount"] = oauthAccount
-                _ = try? backupThenWrite(json: config, to: configURL)
-            }
-            // Identity now names the incoming account: release the outgoing
-            // account's parked token and park the one Claude Code now owns.
-            NativeUsageFetcher.overlayClaudeCLICredentials(inDirectory: authDirectory)
-        }
+    /// `src` is flattened: Gemini sign-ins keep their tokens in a nested object.
+    static func geminiCredentials(from src: [String: Any]) -> [String: Any]? {
+        guard let access = AccountCredentialIdentity.value(src, ["access_token"]),
+              let refresh = AccountCredentialIdentity.value(src, ["refresh_token"]) else { return nil }
+        var creds: [String: Any] = ["access_token": access, "refresh_token": refresh, "token_type": "Bearer"]
+        creds["id_token"] = AccountCredentialIdentity.value(src, ["id_token"])
+        if let expiry = TokenRefreshService.accessTokenExpiry(from: src) { creds["expiry_date"] = Int64(expiry.timeIntervalSince1970 * 1000) }
+        // What the login was granted. The default is what the Gemini CLI and the bundled sign-in both ask for.
+        creds["scope"] = AccountCredentialIdentity.value(src, ["scope"]) ?? (src["scopes"] as? [String])?.joined(separator: " ")
+            ?? ["cloud-platform", "userinfo.email", "userinfo.profile"].map { "https://www.googleapis.com/auth/" + $0 }.joined(separator: " ")
+        return creds
     }
 
     private func writeGoogleAuth(from src: [String: Any], email: String?) throws {
-        guard let access = nonEmpty(src["access_token"]) else {
-            throw SwitchError.missingToken("access_token")
-        }
-        var creds: [String: Any] = ["access_token": access, "token_type": "Bearer"]
-        if let refresh = nonEmpty(src["refresh_token"]) { creds["refresh_token"] = refresh }
-        if let idToken = nonEmpty(src["id_token"]) { creds["id_token"] = idToken }
-        if let expiry = expiryMillis(from: src) { creds["expiry_date"] = expiry }
-        creds["scope"] = "https://www.googleapis.com/auth/cloud-platform"
-
+        guard let creds = Self.geminiCredentials(from: src) else { throw SwitchError.missingLogin }
         let credURL = home.appendingPathComponent(".gemini/oauth_creds.json")
-        try ensureParent(credURL)
-        try backupThenWrite(json: creds, to: credURL)
-
-        // Update the active-account pointer.
-        if let email {
-            let accountsURL = home.appendingPathComponent(".gemini/google_accounts.json")
-            var accounts = readJSON(accountsURL) ?? [:]
-            var old = (accounts["old"] as? [String]) ?? []
-            if let previous = accounts["active"] as? String,
-               !previous.isEmpty,
-               previous.lowercased() != email.lowercased(),
-               !old.contains(previous)
-            {
-                old.append(previous)
+        let accountsURL = home.appendingPathComponent(".gemini/google_accounts.json")
+        var accounts = try PrivateFile.readJSON(at: accountsURL) ?? [:]
+        let backup = LoginBackup()
+        do {
+            try backup.keep(credURL)
+            try PrivateFile.writeJSON(creds, to: credURL)
+            // Update the active-account pointer.
+            if let email {
+                var old = (accounts["old"] as? [String]) ?? []
+                if let previous = nonEmpty(accounts["active"]), !old.contains(previous) { old.append(previous) }
+                old.removeAll { $0.lowercased() == email.lowercased() }
+                accounts["active"] = email
+                accounts["old"] = old
+                try backup.keep(accountsURL)
+                try PrivateFile.writeJSON(accounts, to: accountsURL)
             }
-            old.removeAll { $0.lowercased() == email.lowercased() }
-            accounts["active"] = email
-            accounts["old"] = old
-            try backupThenWrite(json: accounts, to: accountsURL)
+        } catch {
+            backup.restore()
+            throw error
         }
+        backup.discard()
     }
 
     /// Inject OAuth into Antigravity IDE `state.vscdb` (same wire format Cockpit uses) and
     /// update Cockpit's `current_account.json` pointer for detection.
     private func writeAntigravityAuth(from src: [String: Any], email: String?) throws -> AntigravitySideStores {
-        guard let access = nonEmpty(src["access_token"]) else {
-            throw SwitchError.missingToken("access_token")
-        }
+        guard let access = nonEmpty(src["access_token"]) else { throw SwitchError.missingLogin }
         let refresh = nonEmpty(src["refresh_token"])
-        let expirySeconds = antigravityExpirySeconds(from: src)
+        let expirySeconds = Int((TokenRefreshService.accessTokenExpiry(from: src) ?? Date().addingTimeInterval(3600)).timeIntervalSince1970)
 
-        let existing = readAntigravityStateValue(key: Self.antigravityOAuthTokenKey)
+        let existing = VscdbStore.readString(dbURL: antigravityStateDBURL, key: Self.antigravityOAuthTokenKey)
         let tokenValue = try Self.buildAntigravityOAuthTokenValue(
             accessToken: access,
             refreshToken: refresh,
             expirySeconds: expirySeconds,
             existingValue: existing
         )
-        try writeAntigravityStateValue(key: Self.antigravityOAuthTokenKey, value: tokenValue)
+        try VscdbStore.writeString(dbURL: antigravityStateDBURL, key: Self.antigravityOAuthTokenKey, value: tokenValue)
 
         if let email {
-            let url = home.appendingPathComponent(".antigravity_cockpit/current_account.json")
-            try ensureParent(url)
-            let payload: [String: Any] = [
-                "email": email,
-                "updated_at": Int(Date().timeIntervalSince1970),
-            ]
-            try backupThenWrite(json: payload, to: url)
+            // Only a hint for other tools; the IDE's own login decides which account is active.
+            try? PrivateFile.writeJSON(["email": email, "updated_at": Int(Date().timeIntervalSince1970)],
+                                       to: home.appendingPathComponent(".antigravity_cockpit/current_account.json"))
         }
 
         let expiry = Date(timeIntervalSince1970: TimeInterval(expirySeconds))
@@ -746,47 +782,6 @@ final class NativeSessionManager: ObservableObject {
         return AntigravitySideStores(cli: cli, acp: acp)
     }
 
-    private func writeCursorAuth(from src: [String: Any]) throws {
-        guard let access = nonEmpty(src["access_token"]) ?? nonEmpty(src["accessToken"]) else {
-            throw SwitchError.missingToken("access_token")
-        }
-        let db = home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/state.vscdb")
-        try VscdbStore.writeString(dbURL: db, key: "cursorAuth/accessToken", value: access)
-        try VscdbStore.writeString(dbURL: db, key: "cursor.accessToken", value: access)
-        if let refresh = nonEmpty(src["refresh_token"]) ?? nonEmpty(src["refreshToken"]) {
-            try VscdbStore.writeString(dbURL: db, key: "cursorAuth/refreshToken", value: refresh)
-        }
-        if let email = nonEmpty(src["email"]) ?? nonEmpty(src["cachedEmail"]) {
-            try VscdbStore.writeString(dbURL: db, key: "cursorAuth/cachedEmail", value: email)
-            try VscdbStore.writeString(dbURL: db, key: "cursor.email", value: email)
-        }
-        if let plan = nonEmpty(src["membership_type"]) ?? nonEmpty(src["plan_type"]) {
-            try VscdbStore.writeString(dbURL: db, key: "cursorAuth/stripeMembershipType", value: plan)
-        }
-    }
-
-    private func antigravityExpirySeconds(from src: [String: Any]) -> Int {
-        if let expired = nonEmpty(src["expired"]) {
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let plain = ISO8601DateFormatter()
-            plain.formatOptions = [.withInternetDateTime]
-            if let date = iso.date(from: expired) ?? plain.date(from: expired) {
-                return Int(date.timeIntervalSince1970)
-            }
-        }
-        if let expiresIn = src["expires_in"] as? Int, expiresIn > 0 {
-            return Int(Date().addingTimeInterval(TimeInterval(expiresIn)).timeIntervalSince1970)
-        }
-        if let ts = src["expiry_timestamp"] as? Double, ts > 0 {
-            return Int(ts)
-        }
-        if let ts = src["expiry_timestamp"] as? Int, ts > 0 {
-            return ts
-        }
-        return Int(Date().addingTimeInterval(3600).timeIntervalSince1970)
-    }
-
     // MARK: - Antigravity IDE state.vscdb (Cockpit-compatible)
 
     private static let antigravityOAuthTokenKey = "antigravityUnifiedStateSync.oauthToken"
@@ -800,80 +795,6 @@ final class NativeSessionManager: ObservableObject {
         home.appendingPathComponent(
             "Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb"
         )
-    }
-
-    private func readAntigravityStateValue(key: String) -> String? {
-        let path = antigravityStateDBURL.path
-        guard fileManager.fileExists(atPath: path) else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return nil
-        }
-        defer { sqlite3_close(db) }
-
-        let sql = "SELECT value FROM ItemTable WHERE key = ? LIMIT 1"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-        if let cstr = sqlite3_column_text(stmt, 0) {
-            return String(cString: cstr)
-        }
-        let bytes = sqlite3_column_bytes(stmt, 0)
-        if bytes > 0, let blob = sqlite3_column_blob(stmt, 0) {
-            let data = Data(bytes: blob, count: Int(bytes))
-            return String(data: data, encoding: .utf8)
-        }
-        return nil
-    }
-
-    private func writeAntigravityStateValue(key: String, value: String) throws {
-        let url = antigravityStateDBURL
-        try ensureParent(url)
-        let path = url.path
-        // Create empty DB + table if IDE has never been launched.
-        if !fileManager.fileExists(atPath: path) {
-            var createDB: OpaquePointer?
-            guard sqlite3_open(path, &createDB) == SQLITE_OK else {
-                sqlite3_close(createDB)
-                throw SwitchError.resolveFailed("Could not create Antigravity IDE state database")
-            }
-            defer { sqlite3_close(createDB) }
-            let createSQL = "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)"
-            if sqlite3_exec(createDB, createSQL, nil, nil, nil) != SQLITE_OK {
-                throw SwitchError.resolveFailed("Could not initialize Antigravity IDE state database")
-            }
-        }
-
-        var db: OpaquePointer?
-        guard sqlite3_open(path, &db) == SQLITE_OK else {
-            sqlite3_close(db)
-            throw SwitchError.resolveFailed("Could not open Antigravity IDE state database (is Antigravity IDE fully closed?)")
-        }
-        defer { sqlite3_close(db) }
-
-        let sql = "INSERT INTO ItemTable (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw SwitchError.resolveFailed("Could not prepare Antigravity state write")
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT)
-        let valueData = Data(value.utf8)
-        valueData.withUnsafeBytes { raw in
-            let ptr = raw.bindMemory(to: UInt8.self).baseAddress
-            sqlite3_bind_blob(stmt, 2, ptr, Int32(valueData.count), SQLITE_TRANSIENT)
-        }
-
-        guard sqlite3_step(stmt) == SQLITE_DONE else {
-            let msg = db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown SQLite error"
-            throw SwitchError.resolveFailed("Antigravity state write failed: \(msg)")
-        }
     }
 
     /// Build the base64 `antigravityUnifiedStateSync.oauthToken` blob Cockpit/IDE expect.
@@ -914,6 +835,12 @@ final class NativeSessionManager: ObservableObject {
         else { return nil }
         let fields = protoParseLengthDelimited(infoData)
         return fields.first(where: { $0.field == 1 }).flatMap { String(data: $0.payload, encoding: .utf8) }
+    }
+
+    static func parseAntigravityRefreshToken(fromOAuthTokenValue value: String) -> String? {
+        parseAntigravitySentinelMap(value)[antigravityOAuthInfoSentinel].flatMap { Data(base64Encoded: $0) }
+            .flatMap { info in protoParseLengthDelimited(info).first { $0.field == 3 } }
+            .flatMap { String(data: $0.payload, encoding: .utf8) }
     }
 
     static func extractEmailFromAntigravityUserStatus(_ raw: String) -> String? {
@@ -1091,261 +1018,6 @@ final class NativeSessionManager: ObservableObject {
         protoEncodeBytes(field: field, bytes: Data(string.utf8))
     }
 
-    // MARK: - App restart (quit + relaunch) — Cockpit-style
-
-    private struct AppRestartSpec {
-        let label: String
-        let bundleIDs: [String]
-        let names: [String]
-        let pathFragments: [String]
-        let processNames: [String]
-    }
-
-    private func restartSpec(for type: ServiceType) -> AppRestartSpec? {
-        switch type {
-        case .codex:
-            return AppRestartSpec(
-                label: "Codex",
-                bundleIDs: ["com.openai.codex", "com.openai.chat"],
-                names: ["Codex", "ChatGPT"],
-                pathFragments: [
-                    "Codex.app/Contents/MacOS/Codex",
-                    "ChatGPT.app/Contents/MacOS/ChatGPT",
-                ],
-                processNames: ["codex"]
-            )
-        case .claude:
-            return AppRestartSpec(
-                label: "Claude",
-                bundleIDs: ["com.anthropic.claudefordesktop", "com.anthropic.claude"],
-                names: ["Claude"],
-                pathFragments: ["Claude.app/Contents/MacOS/Claude"],
-                processNames: ["claude"]
-            )
-        case .gemini:
-            return AppRestartSpec(
-                label: "Gemini",
-                bundleIDs: [],
-                names: [],
-                pathFragments: [],
-                processNames: ["gemini"]
-            )
-        case .antigravity:
-            return AppRestartSpec(
-                label: "Antigravity IDE",
-                bundleIDs: ["com.google.antigravity-ide", "com.google.antigravity"],
-                names: ["Antigravity IDE", "Antigravity"],
-                pathFragments: [
-                    "Antigravity IDE.app/Contents/MacOS",
-                    "Antigravity.app/Contents/MacOS",
-                ],
-                processNames: []
-            )
-        case .cursor:
-            return AppRestartSpec(
-                label: "Cursor",
-                bundleIDs: ["com.todesktop.230313mzl4w4u92"],
-                names: ["Cursor"],
-                pathFragments: ["Cursor.app/Contents/MacOS/Cursor"],
-                processNames: []
-            )
-        default:
-            return nil
-        }
-    }
-
-    /// Kill provider desktop apps (and matching helper processes), then relaunch so they
-    /// re-read native auth. Mirrors Cockpit: close Codex processes → rewrite auth already
-    /// done → start Codex.app again.
-    @MainActor
-    private func restartApps(for type: ServiceType) async -> [String] {
-        guard let spec = restartSpec(for: type) else { return [] }
-        return await killAndRelaunch(
-            label: spec.label,
-            bundleIDs: spec.bundleIDs,
-            names: spec.names,
-            pathFragments: spec.pathFragments,
-            processNames: spec.processNames
-        )
-    }
-
-    /// Quit only (no relaunch) — used before Antigravity state.vscdb writes.
-    @MainActor
-    private func quitApps(for type: ServiceType) async -> [String] {
-        guard let spec = restartSpec(for: type) else { return [] }
-        return await killAndRelaunch(
-            label: spec.label,
-            bundleIDs: spec.bundleIDs,
-            names: spec.names,
-            pathFragments: spec.pathFragments,
-            processNames: spec.processNames,
-            relaunch: false
-        )
-    }
-
-    /// Relaunch only (no kill) — used after Antigravity was quit + auth written.
-    @MainActor
-    private func relaunchApps(for type: ServiceType) async -> [String] {
-        guard let spec = restartSpec(for: type) else { return [] }
-        return await killAndRelaunch(
-            label: spec.label,
-            bundleIDs: spec.bundleIDs,
-            names: spec.names,
-            pathFragments: spec.pathFragments,
-            processNames: spec.processNames,
-            killRunning: false
-        )
-    }
-
-    /// Returns human labels of apps that were restarted (or "CLI helpers" if only processes died).
-    @MainActor
-    private func killAndRelaunch(
-        label: String,
-        bundleIDs: [String],
-        names: [String],
-        pathFragments: [String],
-        processNames: [String],
-        killRunning: Bool = true,
-        relaunch: Bool = true
-    ) async -> [String] {
-        var relaunchURLs: [URL] = []
-        var sawRunning = false
-
-        let apps: [NSRunningApplication]
-        if killRunning {
-            apps = NSWorkspace.shared.runningApplications.filter { app in
-                if let bundle = app.bundleIdentifier, bundleIDs.contains(bundle) { return true }
-                if let name = app.localizedName,
-                   names.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame })
-                {
-                    return true
-                }
-                return false
-            }
-            for app in apps {
-                sawRunning = true
-                if let url = app.bundleURL { relaunchURLs.append(url) }
-                app.terminate()
-            }
-
-            // Path-fragment kill (Cockpit uses pgrep -f "Codex.app/Contents/MacOS/Codex").
-            let pgrepPIDs = Self.pgrepPIDs(pathFragments: pathFragments, processNames: processNames)
-            if !pgrepPIDs.isEmpty {
-                sawRunning = true
-                Self.signalPIDs(pgrepPIDs, sig: SIGTERM)
-            }
-
-            // Wait up to ~6s for graceful quit, then SIGKILL stragglers.
-            for _ in 0..<12 {
-                let stillApps = apps.contains(where: { !$0.isTerminated })
-                let stillPIDs = pgrepPIDs.contains(where: { Self.isPIDAlive($0) })
-                if !stillApps && !stillPIDs { break }
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
-            for app in apps where !app.isTerminated { app.forceTerminate() }
-            let leftover = pgrepPIDs.filter { Self.isPIDAlive($0) }
-            if !leftover.isEmpty { Self.signalPIDs(leftover, sig: SIGKILL) }
-        } else {
-            apps = []
-        }
-
-        guard relaunch else {
-            return sawRunning ? ["\(label) processes"] : []
-        }
-
-        // Resolve launch URLs even if the app wasn't running (open from /Applications).
-        if relaunchURLs.isEmpty {
-            for name in names {
-                let candidate = URL(fileURLWithPath: "/Applications/\(name).app")
-                if fileManager.fileExists(atPath: candidate.path) {
-                    relaunchURLs.append(candidate)
-                }
-            }
-            for bundleID in bundleIDs {
-                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-                    relaunchURLs.append(url)
-                }
-            }
-        }
-
-        // Deduplicate by path.
-        var seen = Set<String>()
-        let uniqueURLs = relaunchURLs.filter { seen.insert($0.path).inserted }
-
-        guard !uniqueURLs.isEmpty else {
-            // Only CLI processes were killed — nothing to relaunch.
-            return sawRunning ? ["\(label) processes"] : []
-        }
-
-        // Always relaunch when restart-on-switch is on (Cockpit "launch on switch"), so the
-        // user lands on the new subscription without a manual open.
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = false
-        var launched: [String] = []
-        for url in uniqueURLs {
-            do {
-                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
-                launched.append(url.deletingPathExtension().lastPathComponent)
-            } catch {
-                // Fall through — auth is still written.
-            }
-        }
-        if launched.isEmpty, sawRunning {
-            return ["\(label) processes"]
-        }
-        return launched
-    }
-
-    private static func pgrepPIDs(pathFragments: [String], processNames: [String]) -> [Int32] {
-        var pids = Set<Int32>()
-        for fragment in pathFragments where !fragment.isEmpty {
-            for pid in runPgrep(arguments: ["-f", fragment]) { pids.insert(pid) }
-        }
-        for name in processNames where !name.isEmpty {
-            for pid in runPgrep(arguments: ["-x", name]) { pids.insert(pid) }
-        }
-        // Never signal ourselves.
-        let selfPID = ProcessInfo.processInfo.processIdentifier
-        pids.remove(selfPID)
-        return Array(pids)
-    }
-
-    private static func runPgrep(arguments: [String]) -> [Int32] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return []
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
-        return text.split(whereSeparator: \.isNewline).compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-    }
-
-    private static func signalPIDs(_ pids: [Int32], sig: Int32) {
-        for pid in pids where pid > 1 {
-            kill(pid, sig)
-        }
-    }
-
-    private static func isPIDAlive(_ pid: Int32) -> Bool {
-        guard pid > 1 else { return false }
-        return kill(pid, 0) == 0
-    }
-
-    // MARK: - Keychain (Claude)
-
-    private func writeClaudeKeychain(_ json: String) -> Bool {
-        NativeKeychain.write(Data(json.utf8), service: "Claude Code-credentials", account: NSUserName())
-    }
-
     // MARK: - IO helpers
 
     private func readJSON(_ url: URL) -> [String: Any]? {
@@ -1355,62 +1027,19 @@ final class NativeSessionManager: ObservableObject {
         return json
     }
 
-    private func ensureParent(_ url: URL) throws {
-        let dir = url.deletingLastPathComponent()
-        if !fileManager.fileExists(atPath: dir.path) {
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-    }
-
-    /// Back up the existing native file once, then write the new JSON atomically.
-    /// These files hold OAuth tokens, so keep them owner-only (0600).
-    private func backupThenWrite(json: [String: Any], to url: URL) throws {
-        if fileManager.fileExists(atPath: url.path) {
-            let backup = url.appendingPathExtension("viberouter-bak")
-            if !fileManager.fileExists(atPath: backup.path) {
-                try? fileManager.copyItem(at: url, to: backup)
-                try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
-            }
-        }
-        let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: url, options: .atomic)
-        // atomic write replaces the file, resetting perms to the umask default (often 0644);
-        // restore owner-only so tokens aren't world/group readable.
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    }
-
     private func nonEmpty(_ value: Any?) -> String? {
         guard let string = value as? String else { return nil }
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private func expiryMillis(from src: [String: Any]) -> Int? {
-        if let expiresIn = src["expires_in"] as? Int, expiresIn > 0 {
-            return Int(Date().addingTimeInterval(TimeInterval(expiresIn)).timeIntervalSince1970 * 1000)
-        }
-        if let expired = nonEmpty(src["expired"]) {
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = iso.date(from: expired) ?? {
-                let plain = ISO8601DateFormatter(); plain.formatOptions = [.withInternetDateTime]
-                return plain.date(from: expired)
-            }() {
-                return Int(date.timeIntervalSince1970 * 1000)
-            }
-        }
-        return nil
-    }
-
     enum SwitchError: LocalizedError {
-        case missingToken(String)
+        case missingLogin
         case resolveFailed(String)
         var errorDescription: String? {
             switch self {
-            case .missingToken(let name):
-                return "stored account is missing \(name)"
-            case .resolveFailed(let message):
-                return message
+            case .missingLogin: return "This account has no complete saved login. Sign in to it again."
+            case .resolveFailed(let message): return message
             }
         }
     }

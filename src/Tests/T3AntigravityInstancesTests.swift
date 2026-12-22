@@ -2,6 +2,7 @@ import XCTest
 @testable import CLIProxyMenuBar
 
 final class T3AntigravityInstancesTests: XCTestCase {
+    // Gmail names have at least six characters, so nobody owns this address.
     func testMainProviderFollowsAgyAccountAndOldPerAccountProvidersRetireOnce() throws {
         let root: [String: Any] = ["keep": true, "providerInstances": [
             "antigravity": ["driver": "antigravity", "config": ["authMethod": "oauth-personal"]],
@@ -25,10 +26,10 @@ final class T3AntigravityInstancesTests: XCTestCase {
         var retired = try XCTUnwrap(reenabled["antigravity-vr-a-gmail-com"]); retired["enabled"] = true
         reenabled["antigravity-vr-a-gmail-com"] = retired
         let switched = try XCTUnwrap(T3AntigravityInstances.refreshedSettings(
-            root: ["providerInstances": reenabled], activeEmail: "dev@company.com"))
+            root: ["providerInstances": reenabled], activeEmail: "dev@example.com"))
         let after = try XCTUnwrap(switched["providerInstances"] as? [String: [String: Any]])
         XCTAssertEqual(after["antigravity-vr-a-gmail-com"]?["enabled"] as? Bool, true)
-        XCTAssertEqual(after["antigravity"]?["displayName"] as? String, "Antigravity Team · dev@company.com")
+        XCTAssertEqual(after["antigravity"]?["displayName"] as? String, "Antigravity Team · dev@example.com")
         XCTAssertEqual((after["antigravity"]?["environment"] as? [[String: Any]])?.count, 1)
     }
 }

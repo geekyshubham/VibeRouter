@@ -31,26 +31,54 @@ struct AuthLoginStaging {
         }
     }
 
-    func importAccounts() throws -> [URL] {
+    /// - Parameter lookUp: Asks Anthropic whose login it is, when the sign-in did not record that.
+    func importAccounts(lookUp: (String) -> [String: Any]? = { ClaudeAccountIdentity.fetchProfileBlocking(access: $0) }) throws -> [URL] {
         let files = try FileManager.default.contentsOfDirectory(at: authDirectory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasPrefix(".") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         var saved: [URL] = []
         for file in files {
-            guard let record = NativeUsageFetcher.readAuthPayload(at: file) else { throw StagingError.invalidCredentials }
+            guard var record = NativeUsageFetcher.readAuthPayload(at: file) else { throw StagingError.invalidCredentials }
+            if (record["type"] as? String)?.lowercased() == "claude" { try identifyClaude(&record, lookUp: lookUp) }
             saved.append(try AccountCredentialStore.save(record, in: targetDirectory))
         }
         AuthAccountLifecycle.clearTombstonesForPresentCodexSeats(authDirectory: targetDirectory)
         return saved
     }
 
+    /// One address can hold several Claude organisations. Without knowing which one signed in, the
+    /// new login could replace another organisation's.
+    private func identifyClaude(_ record: inout [String: Any], lookUp: (String) -> [String: Any]?) throws {
+        if record[ClaudeAccountIdentity.oauthAccountKey] == nil, let access = AccountCredentialIdentity.access(record),
+           let profile = lookUp(access), !AccountCredentialIdentity.hasConflict(record, profile) {
+            ClaudeAccountIdentity.adoptDetails(from: profile, onto: &record)
+        }
+        let incoming = record
+        let unnamed = ((try? FileManager.default.contentsOfDirectory(at: targetDirectory, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "json" }
+            .compactMap { file in NativeUsageFetcher.readAuthPayload(at: file).map { (file, $0) } }
+            .filter { AccountCredentialIdentity.provider($0.1) == "claude" && ClaudeAccountIdentity.organization($0.1) == nil
+                && AccountCredentialIdentity.mayBeSameAccount($0.1, incoming) }
+        for (file, stored) in unnamed {
+            // A login that has ended is what this sign-in replaces.
+            guard AccountHealth.needsSignInReason(file.lastPathComponent) != nil else {
+                guard ClaudeAccountIdentity.organization(incoming) != nil else { throw StagingError.unknownAccount }
+                continue
+            }
+            var named = stored
+            ClaudeAccountIdentity.adoptDetails(from: incoming, onto: &named)
+            _ = AccountFile.replace(stored, with: named, at: file)
+        }
+    }
+
     func cleanup() { try? FileManager.default.removeItem(at: rootDirectory) }
 
     enum StagingError: LocalizedError {
-        case invalidConfig, invalidCredentials
+        case invalidConfig, invalidCredentials, unknownAccount
         var errorDescription: String? {
             switch self {
             case .invalidConfig: return "Could not prepare the OAuth login configuration."
+            case .unknownAccount: return "Could not look up this account with Anthropic. Check your connection, then sign in again."
             case .invalidCredentials: return "The login did not save valid account credentials."
             }
         }

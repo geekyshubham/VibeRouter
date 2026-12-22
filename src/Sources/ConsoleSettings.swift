@@ -309,32 +309,7 @@ enum ConsoleSettings {
     }
 
     static func save(_ root: [String: Any], to url: URL) throws {
+        try PrivateFile.makeFolder(url.deletingLastPathComponent())
         try PrivateFile.write(Data(Yams.dump(object: root, sortKeys: true).utf8), to: url)
-    }
-}
-
-/// Files that hold keys. They are created readable by the owner only, so there is no moment when
-/// another user of this Mac can open them.
-enum PrivateFile {
-    static func write(_ data: Data, to url: URL) throws {
-        try makeFolder(url.deletingLastPathComponent())
-        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
-        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard descriptor >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-        do {
-            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-            try handle.write(contentsOf: data)
-            try handle.close()
-            guard rename(temporary.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        } catch {
-            try? FileManager.default.removeItem(at: temporary)
-            throw error
-        }
-    }
-
-    static func makeFolder(_ url: URL) throws {
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        // An older version may have created it open to everyone.
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
 }

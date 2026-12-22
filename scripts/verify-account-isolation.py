@@ -75,6 +75,10 @@ test_classes = [
     "RateLimitResetTests",
     "UsageIntegrationWiringTests",
     "ProviderWiringTests",
+    "AccountRenewalTests",
+    "ClaudeAccountStoreTests",
+    "AccountSwitchTests",
+    "CodexSeatSwitchTests",
 ]
 only = sys.argv[1:]
 if only: test_classes = only
@@ -83,6 +87,7 @@ methods = [(name, method, asynchronous, throwing) for name, source in test_sourc
            for method, asynchronous, throwing in re.findall(r"func (test\w+)\(\)( async)?( throws)?\s*\{", source)]
 shim = r'''
 import Foundation
+@testable import CLIProxyMenuBar
 class XCTestCase {}
 struct XCTSkip: Error {
     let message: String
@@ -142,6 +147,11 @@ calls = "\n".join(
 runner = '''
 @main struct AccountIsolationChecks {
     static func main() async throws {
+        // No case may touch the real app's bookkeeping, even one that forgets to say so.
+        let bookkeeping = FileManager.default.temporaryDirectory.appendingPathComponent("viberouter-bookkeeping-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: bookkeeping) }
+        AccountRenewal.directory = bookkeeping.appendingPathComponent("renewal")
+        AccountHealth.storeURL = bookkeeping.appendingPathComponent("health.json")
 ''' + calls + rf'''
         if failures > 0 {{ exit(1) }}
         print("Passed \({len(methods)} - skips) regression cases; \(skips) opt-in cases skipped")
@@ -165,7 +175,7 @@ with tempfile.TemporaryDirectory(prefix="viberouter-account-verification-") as d
     environment = {**os.environ, "CFFIXED_USER_HOME": str(home)}
     subprocess.run([str(binary)], cwd=root, check=True, env=environment)
     if only: sys.exit()
-    for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec", "ClaudeLoginExpirySpec"]:
+    for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec", "AntigravityACPTokenSpec", "ClaudeLoginExpirySpec"]:
         spec_source = Path(directory) / f"{name}.swift"
         spec_binary = Path(directory) / name
         spec_source.write_text("@testable import CLIProxyMenuBar\n" + (root / f"src/Verification/{name}.swift").read_text())

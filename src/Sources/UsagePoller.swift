@@ -1,6 +1,5 @@
 import Foundation
 
-
 /// Runs every provider's limits check: at most one at a time per account, none while the provider
 /// has asked for fewer, and the last good limits when a check fails. Quota checks share a budget
 /// with the provider's own clients, so auth-file events and manual refreshes must not turn a

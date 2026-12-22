@@ -240,7 +240,7 @@ final class CodexSeatSwitchTests: XCTestCase {
     func testSameTeamDifferentEmailsOnlyNativeLoginIsCurrent() {
         let teamID = teamAccountID
         let identity = NativeSessionIdentity(
-            email: "shubhamt@olap.site",
+            email: "teammate-a@example.com",
             accountID: teamID,
             plan: "team"
         )
@@ -248,7 +248,7 @@ final class CodexSeatSwitchTests: XCTestCase {
         XCTAssertTrue(
             NativeSessionManager.matchesSession(
                 accountType: .codex,
-                accountEmail: "shubhamt@olap.site",
+                accountEmail: "teammate-a@example.com",
                 accountSeatID: teamID,
                 identity: identity
             )
@@ -257,7 +257,7 @@ final class CodexSeatSwitchTests: XCTestCase {
         XCTAssertFalse(
             NativeSessionManager.matchesSession(
                 accountType: .codex,
-                accountEmail: "shuham@olap.site",
+                accountEmail: "teammate-b@example.com",
                 accountSeatID: teamID,
                 identity: identity
             )
@@ -307,12 +307,12 @@ final class CodexSeatSwitchTests: XCTestCase {
             auth: ["chatgpt_account_id": teamAccountID, "chatgpt_plan_type": "team"],
             exp: Date().addingTimeInterval(3600)
         )
-        try writeAuth(at: goURL, email: "shubham.takankhar@gmail.com", access: goJWT, accountID: goAccountID, plan: "go")
-        try writeAuth(at: teamURL, email: "shubham.takankhar@gmail.com", access: teamJWT, accountID: teamAccountID, plan: "team")
+        try writeAuth(at: goURL, email: "user@example.com", access: goJWT, accountID: goAccountID, plan: "go")
+        try writeAuth(at: teamURL, email: "user@example.com", access: teamJWT, accountID: teamAccountID, plan: "team")
 
         let goAccount = AuthAccount(
             id: goURL.lastPathComponent,
-            email: "shubham.takankhar@gmail.com",
+            email: "user@example.com",
             login: nil,
             type: .codex,
             expired: nil,
@@ -322,7 +322,7 @@ final class CodexSeatSwitchTests: XCTestCase {
         )
         let teamAccount = AuthAccount(
             id: teamURL.lastPathComponent,
-            email: "shubham.takankhar@gmail.com",
+            email: "user@example.com",
             login: nil,
             type: .codex,
             expired: nil,
@@ -334,11 +334,27 @@ final class CodexSeatSwitchTests: XCTestCase {
         let goKey = AuthManager.identityKey(for: goAccount)
         let teamKey = AuthManager.identityKey(for: teamAccount)
         XCTAssertNotEqual(goKey, teamKey, "Go and Team seats must not share UI identity")
-        XCTAssertTrue(goKey.contains(goAccountID.lowercased()))
-        XCTAssertTrue(teamKey.contains(teamAccountID.lowercased()))
+        // The key is a digest, so it can be logged and compared without naming the account.
+        XCTAssertFalse(goKey.contains("user@example.com") || goKey.contains(goAccountID))
     }
 
-    func testResolveFreshFailsWhenAccessExpiredAndRefreshDead() async {
+    /// Without an answer from OpenAI the newest token may still be the live one. Sending an older
+    /// copy then would end the login.
+    func testNoAnswerStopsInsteadOfTryingOlderTokens() async throws {
+        let store = try TemporaryAccounts(); defer { store.remove() }
+        let dead = Self.makeUnsignedJWT(auth: ["chatgpt_account_id": goAccountID], exp: Date().addingTimeInterval(-7200))
+        let log = GrantLog(), email = "no-answer-\(UUID().uuidString)@example.com"
+        let result = await CodexWorkspaceCredentials.resolveFresh(
+            preferredAccountID: goAccountID,
+            seed: ["type": "codex", "access_token": dead, "refresh_token": "rt-newest", "account_id": goAccountID, "email": email],
+            email: email, refresh: { log.add($0); return .failed })
+        guard case .failure(let error) = result else { return XCTFail("expected a failure") }
+        XCTAssertEqual(error, .unreachable)
+        XCTAssertEqual(log.sent, ["rt-newest"])
+    }
+
+    func testResolveFreshFailsWhenAccessExpiredAndRefreshDead() async throws {
+        let store = try TemporaryAccounts(); defer { store.remove() }
         let expiredJWT = Self.makeUnsignedJWT(
             auth: ["chatgpt_account_id": goAccountID, "chatgpt_plan_type": "go"],
             exp: Date().addingTimeInterval(-7200)
@@ -353,7 +369,8 @@ final class CodexSeatSwitchTests: XCTestCase {
         let result = await CodexWorkspaceCredentials.resolveFresh(
             preferredAccountID: goAccountID,
             seed: seed,
-            email: seed["email"] as? String
+            email: seed["email"] as? String,
+            refresh: { _ in .refused(.signedOut) }
         )
         switch result {
         case .success:
@@ -367,7 +384,8 @@ final class CodexSeatSwitchTests: XCTestCase {
         }
     }
 
-    func testResolveFreshSucceedsWhenAccessStillValidWithoutRefresh() async {
+    func testResolveFreshSucceedsWhenAccessStillValidWithoutRefresh() async throws {
+        let store = try TemporaryAccounts(); defer { store.remove() }
         let liveJWT = Self.makeUnsignedJWT(
             auth: ["chatgpt_account_id": teamAccountID, "chatgpt_plan_type": "team"],
             exp: Date().addingTimeInterval(7200)
@@ -416,12 +434,10 @@ final class CodexSeatSwitchTests: XCTestCase {
     /// Minimal unsigned JWT (header.payload.sig) — only payload is parsed by production code.
     private static func makeUnsignedJWT(auth: [String: Any], exp: Date) -> String {
         let header = Data(#"{"alg":"none","typ":"JWT"}"#.utf8).base64URL()
-        var payloadObj: [String: Any] = [
+        let payloadObj: [String: Any] = [
             "https://api.openai.com/auth": auth,
             "exp": Int(exp.timeIntervalSince1970),
         ]
-        // silence unused mutation warning if any
-        _ = payloadObj
         let payloadData = try! JSONSerialization.data(withJSONObject: payloadObj)
         let payload = payloadData.base64URL()
         return "\(header).\(payload).sig"

@@ -162,7 +162,7 @@ final class AppSettings: ObservableObject {
         confirmBeforeSwitch = defaults.bool(forKey: Keys.confirmBeforeSwitch, default: true)
         autoWakeEnabled = defaults.bool(forKey: Keys.autoWakeEnabled, default: false)
         autoWakeGraceMinutes = defaults.number(forKey: Keys.autoWakeGraceMinutes, default: 3)
-        antigravityAutoSwitchEnabled = defaults.bool(forKey: Keys.antigravityAutoSwitchEnabled, default: true)
+        antigravityAutoSwitchEnabled = defaults.bool(forKey: Keys.antigravityAutoSwitchEnabled, default: false)
         antigravityExhaustionThreshold = defaults.number(forKey: Keys.antigravityExhaustionThreshold, default: 95)
 
         if let stored = defaults.array(forKey: Keys.autoWakeProviderIDs) as? [String] {

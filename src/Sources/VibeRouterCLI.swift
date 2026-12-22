@@ -220,6 +220,8 @@ enum VibeRouterCLI {
             let account = try resolveAccount(selector, in: filterAccounts(all, provider: provider))
             try requireConfirmation("Delete \(account.displayName) and all files for this seat?", options: options)
             guard manager.deleteAccount(account) else { throw Failure("account_delete_failed", "Could not delete \(account.displayName).") }
+            // The sign-out at the provider runs in the background, and exiting would cut it off.
+            await AuthAccountLifecycle.lastRevocation?.value
             emit(["account": account.id, "deleted": true], human: "Deleted \(account.displayName)", options: options)
         case "refresh":
             let allFlag = takeFlag("--all", from: &args)

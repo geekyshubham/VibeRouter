@@ -457,11 +457,9 @@ enum KiroDirectProvider {
             if let token = payload["access_token"] as? String, !token.isEmpty, !isExpired(payload) {
                 return (token, credential)
             }
-            if let refreshed = await KiroAWSAuth.refresh(payload) {
-                if let out = try? JSONSerialization.data(withJSONObject: refreshed, options: [.prettyPrinted, .sortedKeys]) {
-                    try? out.write(to: file, options: .atomic)
-                }
-                if let token = refreshed["access_token"] as? String, !token.isEmpty { return (token, credential) }
+            if await TokenRefreshService.refreshAccountFile(file),
+               let token = NativeUsageFetcher.readAuthPayload(at: file)?["access_token"] as? String, !token.isEmpty {
+                return (token, credential)
             }
         }
         return nil

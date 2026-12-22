@@ -56,40 +56,14 @@ enum KiroAWSAuth {
         }
     }
 
-    static func refresh(_ payload: [String: Any]) async -> [String: Any]? {
+    static func refreshRequest(_ payload: [String: Any]) -> (url: String, body: [String: Any])? {
         guard isAWSSession(payload),
               let refresh = stringValue(payload, keys: ["refresh_token", "refreshToken"]),
               let clientID = stringValue(payload, keys: ["client_id", "clientId"]),
               let clientSecret = stringValue(payload, keys: ["client_secret", "clientSecret"])
         else { return nil }
-        let region = stringValue(payload, keys: ["region"]) ?? defaultRegion
-        let body: [String: Any] = [
-            "clientId": clientID,
-            "clientSecret": clientSecret,
-            "grantType": "refresh_token",
-            "refreshToken": refresh,
-        ]
-        guard let json = await postJSON(url: oidcBase(region) + "/token", body: body),
-              let access = stringValue(json, keys: ["accessToken", "access_token"])
-        else { return nil }
-        var updated = payload
-        updated["access_token"] = access
-        updated["accessToken"] = access
-        if let newRefresh = stringValue(json, keys: ["refreshToken", "refresh_token"]) {
-            updated["refresh_token"] = newRefresh
-            updated["refreshToken"] = newRefresh
-        }
-        let expiresIn = (json["expiresIn"] as? Int)
-            ?? (json["expires_in"] as? Int)
-            ?? 3600
-        let exp = Date().addingTimeInterval(TimeInterval(expiresIn))
-        updated["expires_in"] = expiresIn
-        updated["expired"] = isoString(exp)
-        updated["expires_at"] = isoString(exp)
-        updated["last_refresh"] = isoString(Date())
-        updated["auth_method"] = stringValue(payload, keys: ["auth_method", "authMethod"]) ?? "idc"
-        updated["provider"] = stringValue(payload, keys: ["provider"]) ?? "AWS"
-        return await withProfileArn(updated)
+        return (oidcBase(stringValue(payload, keys: ["region"]) ?? defaultRegion) + "/token",
+                ["clientId": clientID, "clientSecret": clientSecret, "grantType": "refresh_token", "refreshToken": refresh])
     }
 
     // MARK: - Profile ARN

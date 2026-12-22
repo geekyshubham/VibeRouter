@@ -25,7 +25,11 @@ enum AuthAccountLifecycle {
         authDirectory: URL? = nil
     ) -> (deleted: [URL], failed: [URL]) {
         let dir = authDirectory ?? defaultAuthDirectory()
+        let live = dir.standardizedFileURL == TokenRefreshService.liveAuthDirectory.standardizedFileURL
         let targets = filesToDelete(for: account, in: dir)
+        let payloads = targets.compactMap(NativeUsageFetcher.readAuthPayload)
+        // Read before the files go: the key comes from their contents.
+        let removedSeat = seatKey(for: account)
         var deleted: [URL] = []
         var failed: [URL] = []
 
@@ -44,8 +48,13 @@ enum AuthAccountLifecycle {
             }
         }
 
-        if let seatKey = seatKey(for: account) {
-            addTombstone(seatKey, authDirectory: dir)
+        if let removedSeat {
+            addTombstone(removedSeat, authDirectory: dir)
+        }
+        if failed.isEmpty {
+            forgetCopies(of: payloads, files: deleted, authDirectory: dir,
+                         home: live ? FileManager.default.homeDirectoryForCurrentUser : nil)
+            if live { revoke(payloads, authDirectory: dir) }
         }
 
         return (deleted, failed)
@@ -71,7 +80,8 @@ enum AuthAccountLifecycle {
             return nil
         }
         if let email = account.email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
-            return "\(account.type.rawValue):email:\(email.lowercased())"
+            let organization = NativeUsageFetcher.readAuthPayload(at: account.filePath).flatMap(ClaudeAccountIdentity.organization)
+            return seatKey(type: account.type, email: email, organization: organization)
         }
         return "\(account.type.rawValue):file:\(account.id.lowercased())"
     }
@@ -88,6 +98,11 @@ enum AuthAccountLifecycle {
             return "codex:\(email)|\(id)"
         }
         return "codex:" + id
+    }
+
+    /// Everything but Codex. One Claude address can hold several organisations, each its own account.
+    static func seatKey(type: ServiceType, email: String, organization: String?) -> String {
+        "\(type.rawValue):email:\(email.lowercased())" + (type == .claude ? organization.map { "|" + $0.lowercased() } ?? "" : "")
     }
 
     static func clearTombstone(forAccountID accountID: String, email: String? = nil, authDirectory: URL? = nil) {
@@ -336,7 +351,7 @@ enum AuthAccountLifecycle {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted])
         else { return }
-        try? data.write(to: url, options: .atomic)
+        try? PrivateFile.write(data, to: url)
     }
 
     static func defaultAuthDirectory() -> URL {

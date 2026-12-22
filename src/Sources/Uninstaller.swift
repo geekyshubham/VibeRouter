@@ -198,7 +198,7 @@ struct Uninstaller {
             VibeRouterDistributedCommand.serverStop, object: nil, userInfo: nil, deliverImmediately: true)
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         var problems = await Task.detached {
-            uninstaller.remove(reclaim: AppInstanceManager.delete, deleteKeychainItem: deleteFromKeychain)
+            uninstaller.remove(reclaim: { _ = AppInstanceManager.delete($0) }, deleteKeychainItem: deleteFromKeychain)
         }.value
         if SMAppService.mainApp.status == .enabled {
             do { try await SMAppService.mainApp.unregister() }
