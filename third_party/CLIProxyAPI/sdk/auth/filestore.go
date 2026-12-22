@@ -264,7 +264,7 @@ func (s *FileTokenStore) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("auth filestore: delete failed: %w", err)
 	}
 	s.mu.Lock()
-	delete(s.known, path)
+	s.remember(path, map[string]any{}) // known to be gone, so a late save does not bring it back
 	s.mu.Unlock()
 	return nil
 }

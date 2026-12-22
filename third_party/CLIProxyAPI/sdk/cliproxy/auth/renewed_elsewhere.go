@@ -41,14 +41,18 @@ func withRenewedAuth[T any](ctx context.Context, m *Manager, auth **Auth, run fu
 	return run(renewed)
 }
 
+// CredentialFields change together when a sign-in is renewed, so they are never mixed from two
+// versions of a file.
+var CredentialFields = []string{
+	"access_token", "refresh_token", "id_token", "token", "token_type",
+	"expires_in", "expires_at", "expired", "expiry", "timestamp", "last_refresh",
+}
+
 // reloadAuth reads the auth file and returns the account when it holds another token than
-// used does. It returns nil when there is nothing newer to try.
+// used does. It returns nil when there is nothing newer to try. Only the credentials are taken:
+// the watcher loads everything else.
 func (m *Manager) reloadAuth(ctx context.Context, used *Auth) *Auth {
-	current, ok := m.GetByID(used.ID)
-	if !ok {
-		return nil
-	}
-	path := current.Attributes["path"]
+	path := used.Attributes["path"]
 	if path == "" {
 		return nil
 	}
@@ -57,26 +61,46 @@ func (m *Manager) reloadAuth(ctx context.Context, used *Auth) *Auth {
 		log.WithError(err).Warnf("failed to read the sign-in of %s again", used.ID)
 		return nil
 	}
-	metadata := map[string]any{}
-	if err = json.Unmarshal(data, &metadata); err != nil {
+	file := map[string]any{}
+	if err = json.Unmarshal(data, &file); err != nil {
 		log.WithError(err).Warnf("failed to read the sign-in of %s again", used.ID)
 		return nil
 	}
-	provider, _ := metadata["type"].(string)
-	token := accessTokenOf(metadata)
-	if !strings.EqualFold(provider, current.Provider) || token == "" || token == authAccessToken(used) {
+	provider, _ := file["type"].(string)
+	token := accessTokenOf(file)
+	if paused, _ := file["disabled"].(bool); paused || !strings.EqualFold(provider, used.Provider) || token == "" || token == authAccessToken(used) {
 		return nil
 	}
-	if token == authAccessToken(current) {
-		return current // loaded since this request started
-	}
 
-	now := time.Now()
-	current.Metadata = metadata
-	current.LastRefreshedAt = now
-	current.NextRefreshAfter = time.Time{}
-	current.UpdatedAt = now
-	updated, _ := m.Update(WithSkipPersist(ctx), current) // nothing is saved, so nothing can fail
+	var loaded *Auth
+	updated, _ := m.replace(WithSkipPersist(ctx), used.ID, func(current *Auth) *Auth {
+		if current == nil || current.Disabled || current.Status == StatusDisabled {
+			return nil
+		}
+		if token == authAccessToken(current) {
+			loaded = current.Clone() // since this request started
+			return nil
+		}
+		renewed := current.Clone()
+		if renewed.Metadata == nil {
+			renewed.Metadata = make(map[string]any)
+		}
+		for _, field := range CredentialFields {
+			if value, ok := file[field]; ok {
+				renewed.Metadata[field] = value
+			} else {
+				delete(renewed.Metadata, field)
+			}
+		}
+		now := time.Now()
+		renewed.LastRefreshedAt = now
+		renewed.NextRefreshAfter = time.Time{}
+		renewed.UpdatedAt = now
+		return renewed
+	}) // nothing is saved, so nothing can fail
+	if updated == nil {
+		return loaded
+	}
 	return updated
 }
 

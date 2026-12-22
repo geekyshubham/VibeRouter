@@ -3,14 +3,9 @@ package auth
 import (
 	"encoding/json"
 	"time"
-)
 
-// credentialFields change together when a sign-in is renewed, so they are never mixed from
-// two versions of a file.
-var credentialFields = []string{
-	"access_token", "refresh_token", "id_token", "token", "token_type",
-	"expires_in", "expires_at", "expired", "expiry", "timestamp", "last_refresh",
-}
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+)
 
 // settingFields are what the user chose for an account. Signing in again keeps them.
 var settingFields = []string{
@@ -29,9 +24,9 @@ func mergeAuthFile(base, mine, disk map[string]any) map[string]any {
 		}
 	}
 
-	credentials := make(map[string]bool, len(credentialFields))
+	credentials := make(map[string]bool, len(cliproxyauth.CredentialFields))
 	mineRenewed, diskRenewed := false, false
-	for _, field := range credentialFields {
+	for _, field := range cliproxyauth.CredentialFields {
 		credentials[field] = true
 		mineRenewed = mineRenewed || !sameField(mine, base, field)
 		diskRenewed = diskRenewed || !sameField(disk, base, field)
@@ -40,7 +35,7 @@ func mergeAuthFile(base, mine, disk map[string]any) map[string]any {
 	if diskRenewed && (!mineRenewed || renewedAfter(disk, mine)) {
 		source = disk
 	}
-	for _, field := range credentialFields {
+	for _, field := range cliproxyauth.CredentialFields {
 		pick(source, field)
 	}
 

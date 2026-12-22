@@ -194,3 +194,39 @@ func TestStopWaitsForARenewalAndSavesIt(t *testing.T) {
 		t.Fatalf("the renewed token was lost: %+v", auth.Metadata)
 	}
 }
+
+func TestARenewalDoesNotUndoWhatHappenedMeanwhile(t *testing.T) {
+	m, executor, _ := newTokenManager(t, "claude", false)
+	executor.refresh = func(ctx context.Context, auth *Auth) (*Auth, error) {
+		paused, _ := m.GetByID("a.json")
+		paused.Disabled, paused.Status = true, StatusDisabled
+		paused.Metadata["disabled"], paused.Metadata["note"] = true, "work"
+		if _, err := m.Update(WithSkipPersist(ctx), paused); err != nil {
+			return nil, err
+		}
+		auth.Metadata["access_token"] = "new"
+		return auth, nil
+	}
+	m.refreshAuth(t.Context(), "a.json")
+	auth, _ := m.GetByID("a.json")
+	if !auth.Disabled || auth.Status != StatusDisabled || auth.Metadata["note"] != "work" {
+		t.Errorf("the renewal undid the pause or the note: %+v", auth)
+	}
+	if authAccessToken(auth) != "new" {
+		t.Errorf("access token = %q, want the renewed one", authAccessToken(auth))
+	}
+}
+
+func TestAnAccountPausedInTheFileIsNotTriedAgain(t *testing.T) {
+	m, executor, _ := newTokenManager(t, "claude", true)
+	auth, _ := m.GetByID("a.json")
+	if err := os.WriteFile(auth.Attributes["path"], []byte(`{"type":"claude","access_token":"new","disabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Execute(t.Context(), []string{"claude"}, cliproxyexecutor.Request{}, cliproxyexecutor.Options{}); err == nil {
+		t.Error("a paused account answered")
+	}
+	if got := executor.requests.Load(); got != 1 {
+		t.Errorf("%d requests, want 1", got)
+	}
+}

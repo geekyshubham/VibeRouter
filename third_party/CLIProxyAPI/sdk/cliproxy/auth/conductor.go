@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -1150,13 +1151,13 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 	authClone := auth.Clone()
 	m.mu.Lock()
 	m.auths[auth.ID] = authClone
+	errPersist := m.persist(ctx, auth) // under the lock, so an older entry is never saved over a newer one
 	m.mu.Unlock()
 	m.rebuildAPIKeyModelAliasFromRuntimeConfig()
 	if m.scheduler != nil {
 		m.scheduler.upsertAuth(authClone)
 	}
 	m.queueRefreshReschedule(auth.ID)
-	errPersist := m.persist(ctx, auth)
 	m.hook.OnAuthRegistered(ctx, auth.Clone())
 	return auth.Clone(), errPersist
 }
@@ -1167,8 +1168,59 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 	if auth == nil || auth.ID == "" {
 		return nil, nil
 	}
+	return m.replace(ctx, auth.ID, func(*Auth) *Auth { return auth })
+}
+
+// SaveRenewal saves what a renewal changed between before and after. The account may have been
+// paused, edited or removed while the provider answered, and a renewal must not undo that.
+func (m *Manager) SaveRenewal(ctx context.Context, before, after *Auth) (*Auth, error) {
+	return m.replace(ctx, before.ID, func(current *Auth) *Auth {
+		if current == nil {
+			return nil
+		}
+		renewed := current.Clone()
+		renewed.Metadata = applyChanges(renewed.Metadata, before.Metadata, after.Metadata)
+		renewed.Attributes = applyChanges(renewed.Attributes, before.Attributes, after.Attributes)
+		if after.Runtime != nil {
+			renewed.Runtime = after.Runtime
+		}
+		if after.LastError != before.LastError {
+			renewed.LastError = after.LastError
+		}
+		renewed.LastRefreshedAt = after.LastRefreshedAt
+		renewed.NextRefreshAfter = after.NextRefreshAfter
+		renewed.UpdatedAt = after.UpdatedAt
+		return renewed
+	})
+}
+
+// applyChanges makes the changes from before to after in target.
+func applyChanges[V any](target, before, after map[string]V) map[string]V {
+	if target == nil {
+		target = make(map[string]V, len(after))
+	}
+	for key, value := range after {
+		if old, ok := before[key]; !ok || !reflect.DeepEqual(old, value) {
+			target[key] = value
+		}
+	}
+	for key := range before {
+		if _, ok := after[key]; !ok {
+			delete(target, key)
+		}
+	}
+	return target
+}
+
+// replace swaps an entry for the one next makes from it. It does nothing when next returns nil.
+func (m *Manager) replace(ctx context.Context, id string, next func(current *Auth) *Auth) (*Auth, error) {
 	var resumed []string
 	m.mu.Lock()
+	auth := next(m.auths[id])
+	if auth == nil {
+		m.mu.Unlock()
+		return nil, nil
+	}
 	if existing, ok := m.auths[auth.ID]; ok && existing != nil {
 		if !auth.indexAssigned && auth.Index == "" {
 			auth.Index = existing.Index
@@ -1189,6 +1241,7 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 	auth.EnsureIndex()
 	authClone := auth.Clone()
 	m.auths[auth.ID] = authClone
+	errPersist := m.persist(ctx, auth) // under the lock, so an older entry is never saved over a newer one
 	m.mu.Unlock()
 	for _, model := range resumed {
 		registry.GetGlobalRegistry().ResumeClientModel(auth.ID, model)
@@ -1198,7 +1251,6 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 		m.scheduler.upsertAuth(authClone)
 	}
 	m.queueRefreshReschedule(auth.ID)
-	errPersist := m.persist(ctx, auth)
 	m.hook.OnAuthUpdated(ctx, auth.Clone())
 	return auth.Clone(), errPersist
 }
@@ -1739,6 +1791,7 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 		return target, nil
 	}
 
+	before := target.Clone()
 	updated, errPrepare := preparer.PrepareRequestAuth(ctx, target)
 	if errPrepare != nil {
 		return auth, errPrepare
@@ -1747,7 +1800,7 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 		return target, nil
 	}
 
-	saved, errUpdate := m.Update(ctx, updated)
+	saved, errUpdate := m.SaveRenewal(ctx, before, updated)
 	if errUpdate != nil {
 		logEntryWithRequestID(ctx).WithError(errUpdate).Errorf("failed to save the account %s", id)
 	}
@@ -3971,6 +4024,7 @@ func (m *Manager) tryAntigravityCreditsExecuteStream(ctx context.Context, req cl
 	return nil, false
 }
 
+// persist saves the entry. Callers hold m.mu.
 func (m *Manager) persist(ctx context.Context, auth *Auth) error {
 	if m.store == nil || auth == nil {
 		return nil
@@ -4312,6 +4366,7 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 		m.reloadAuth(ctx, cloned)
 		return
 	}
+	before := cloned.Clone()
 	updated, err := exec.Refresh(ctx, cloned)
 	if err != nil && errors.Is(err, context.Canceled) {
 		log.Debugf("refresh canceled for %s, %s", auth.Provider, auth.ID)
@@ -4360,7 +4415,7 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 	if m.shouldRefresh(updated, now) {
 		updated.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
 	}
-	if _, errUpdate := m.Update(ctx, updated); errUpdate != nil {
+	if _, errUpdate := m.SaveRenewal(ctx, before, updated); errUpdate != nil {
 		log.WithError(errUpdate).Errorf("failed to save the renewed sign-in of %s", id)
 	}
 }

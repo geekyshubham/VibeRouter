@@ -406,6 +406,7 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 		return "", fmt.Errorf("antigravity oauth token refresh returned empty access_token")
 	}
 
+	before := auth.Clone()
 	if auth.Metadata == nil {
 		auth.Metadata = make(map[string]any)
 	}
@@ -424,7 +425,7 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 	if h != nil && h.authManager != nil {
 		auth.LastRefreshedAt = now
 		auth.UpdatedAt = now
-		if _, err := h.authManager.Update(ctx, auth); err != nil {
+		if _, err := h.authManager.SaveRenewal(ctx, before, auth); err != nil {
 			log.WithError(err).Errorf("failed to save the renewed sign-in of %s", auth.ID)
 		}
 	}

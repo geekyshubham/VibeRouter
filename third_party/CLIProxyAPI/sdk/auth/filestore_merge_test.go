@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -85,7 +86,7 @@ func TestSaveMergesWithTheFile(t *testing.T) {
 		"a setting removed here": {
 			mine: signIn("old", early, fields{"priority": 1}),
 			disk: base,
-			want: signIn("old", early, fields{"priority": 1, "disabled": false}),
+			want: signIn("old", early, fields{"priority": 1}),
 		},
 		"a damaged file": {
 			mine: base,
@@ -95,7 +96,7 @@ func TestSaveMergesWithTheFile(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, auth, path := loadedAuth(t, base)
-			auth.Metadata = test.mine
+			auth.Metadata = maps.Clone(test.mine) // saving adds to it
 			writeAuth(t, path, test.disk)
 			// The second save must not undo what the first one took from the file.
 			for range 2 {
@@ -114,14 +115,19 @@ func TestSaveMergesWithTheFile(t *testing.T) {
 
 func TestSaveDoesNotBringBackADeletedAccount(t *testing.T) {
 	store, auth, path := loadedAuth(t, signIn("old", "2026-01-01T00:00:00Z", nil))
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Save(t.Context(), auth); err != nil {
-		t.Fatal(err)
-	}
-	if readAuth(t, path) != nil {
-		t.Fatal("the deleted account is back")
+	for name, remove := range map[string]func() error{
+		"by the app":   func() error { return os.Remove(path) },
+		"by the store": func() error { return store.Delete(t.Context(), path) },
+	} {
+		if err := remove(); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if _, err := store.Save(t.Context(), auth); err != nil {
+			t.Fatal(err)
+		}
+		if readAuth(t, path) != nil {
+			t.Fatalf("the account deleted %s is back", name)
+		}
 	}
 	// Signing in to it again does create it.
 	fresh := &cliproxyauth.Auth{ID: "claude-a.json", FileName: "claude-a.json", Metadata: signIn("new", "2026-01-02T00:00:00Z", nil)}
