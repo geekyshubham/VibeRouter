@@ -1,157 +1,56 @@
-# Amp CLI Setup Guide
+# Use Amp with VibeRouter
 
-This guide explains how to configure Amp CLI to work with VibeRouter, enabling you to use your existing subscriptions (Claude Max, ChatGPT Plus, Gemini) through Amp CLI.
+This sends Amp's model requests through the proxy on your Mac, so they use the accounts and keys you added to VibeRouter.
 
-## Overview
+**Read [Before you connect an account](README.md#before-you-connect-an-account) first.** Several providers do not allow their subscription logins to be used this way, and they can suspend accounts for it. API keys do not have this problem.
 
-VibeRouter integrates with Amp CLI by:
-- Routing Amp login directly to ampcode.com (preserves OAuth cookies)
-- Routing model requests through CLIProxyAPI (uses your local subscriptions)
-- **No fallback** - you must authenticate the providers you want to use
+## Set it up
 
-## Prerequisites
+1. [Install VibeRouter](INSTALLATION.md) and add at least one account in **Settings**.
+2. Point Amp at VibeRouter. This changes one setting and keeps the rest:
 
-- VibeRouter installed and running
-- Amp CLI installed (`amp --version` to verify)
-- Active subscription (Claude Max, ChatGPT Plus, or Gemini)
+   ```bash
+   python3 - <<'PY'
+   import json, pathlib, shutil
+   path = pathlib.Path.home() / ".config/amp/settings.json"
+   path.parent.mkdir(parents=True, exist_ok=True)
+   settings = {}
+   if path.exists():
+       shutil.copy2(path, path.with_name(path.name + ".backup"))
+       settings = json.loads(path.read_text())
+   settings["amp.url"] = "http://localhost:8317"
+   path.write_text(json.dumps(settings, indent=2) + "\n")
+   PY
+   ```
 
-## Setup
+   If it reports a JSON error, the file has comments or a mistake in it and was not changed. Open it and add `"amp.url": "http://localhost:8317"` yourself.
+3. Run `amp login` while VibeRouter is running. Your browser opens ampcode.com.
+4. Try it: `amp "Say hello"`.
 
-### 1. Configure Amp URL
+## Where Amp's requests go
 
-```bash
-mkdir -p ~/.config/amp
-echo '{"amp.url": "http://localhost:8317"}' > ~/.config/amp/settings.json
-```
+| Request | Goes to |
+|---|---|
+| Model requests for a provider you added | That provider, from your Mac |
+| Sign-in, threads and account settings | ampcode.com, through VibeRouter |
 
-### 2. Authenticate Your Providers (Required)
+VibeRouter sends Amp's traffic to ampcode.com only while `amp.url` in Amp's settings points to VibeRouter. If no account can serve a model, the request fails with a message. It is not sent to Amp's paid credits instead.
 
-You must authenticate at least one provider to use Amp through VibeRouter:
+To choose which providers Amp can use, turn providers on or off in **Settings**. You stay signed in to the ones you turn off.
 
-```bash
-# Claude (Anthropic) - uses your Claude Max/Pro subscription
-/Applications/VibeRouter.app/Contents/Resources/cli-proxy-api-plus \
-  -config /Applications/VibeRouter.app/Contents/Resources/config.yaml \
-  -claude-login
+## If something goes wrong
 
-# ChatGPT (OpenAI) - uses your ChatGPT Plus/Pro subscription
-/Applications/VibeRouter.app/Contents/Resources/cli-proxy-api-plus \
-  -config /Applications/VibeRouter.app/Contents/Resources/config.yaml \
-  -codex-login
+| Problem | What to do |
+|---|---|
+| No account available for a model | Add or turn on an account for that provider in **Settings** |
+| An account asks for a new sign-in | Open **Settings** and sign in to that account again |
+| `amp login` does not finish | Check that VibeRouter is running, then run it again |
+| The key is refused | See below |
 
-# Gemini (Google) - uses your Google AI subscription
-/Applications/VibeRouter.app/Contents/Resources/cli-proxy-api-plus \
-  -config /Applications/VibeRouter.app/Contents/Resources/config.yaml \
-  -login
-```
+VibeRouter asks every tool for its own key, and Amp sends the key it got from ampcode.com. If Amp's model requests are refused, please [report it](https://github.com/Geekyshubham/VibeRouter/issues) with the version of Amp and VibeRouter, without any keys.
 
-### 3. Login to Amp (Optional)
+## Stop using VibeRouter
 
-If you want to use Amp's management features:
+Remove the `amp.url` line from `~/.config/amp/settings.json`. Amp then talks to ampcode.com directly.
 
-```bash
-amp login
-```
-
-Your browser will open to ampcode.com for authentication.
-
-### 4. Restart VibeRouter
-
-Quit and relaunch VibeRouter from the menu bar.
-
-### 5. Test
-
-```bash
-amp "Say hello"
-```
-
-## How It Works
-
-```text
-Amp CLI
-  │
-  ▼
-http://localhost:8317 (VibeRouter)
-  │
-  ├─► /auth/cli-login ──────────► https://ampcode.com (direct redirect)
-  │
-  ├─► /provider/* ──────────────► CLIProxyAPI:8318
-  │                                      │
-  │                               Local OAuth token?
-  │                                      │
-  │                               ┌──────┴──────┐
-  │                               │             │
-  │                              YES           NO
-  │                               │             │
-  │                         Use your        ERROR
-  │                         subscription   (auth_unavailable)
-  │
-  └─► /api/* (management) ──────► https://ampcode.com
-```
-
-## Provider Priority
-
-When logged into multiple providers (Claude, ChatGPT, Gemini, etc.), Amp may pick models from any of them. Use **Provider Priority** to control which providers are active.
-
-### Enable/Disable Providers
-
-In VibeRouter Settings, each provider has a toggle switch:
-- **Enabled** (default) - Provider's models are available to Amp
-- **Disabled** - Provider's models are excluded from Amp
-
-Changes apply instantly via hot reload - no restart needed.
-
-### Use Cases
-
-- **Single provider mode** - Disable all but one provider to ensure Amp always uses that provider
-- **Avoid rate limits** - Disable providers you've hit rate limits on
-- **Testing** - Quickly switch between providers to compare responses
-
-### Notes
-
-- When all providers are disabled, Amp falls back to its free tier (rate limited)
-- Provider toggles only affect model availability, not authentication status
-- You remain logged into disabled providers and can re-enable them anytime
-
-## Troubleshooting
-
-### "auth_unavailable: no auth available"
-
-You haven't authenticated the provider for the model you're trying to use.
-
-**Solution:** Run the appropriate login command:
-- For Claude models: `-claude-login`
-- For GPT models: `-codex-login`
-- For Gemini models: `-login`
-
-Then restart VibeRouter.
-
-### OAuth token expired
-
-Re-authenticate the provider:
-
-```bash
-# Check token files
-ls -la ~/.cli-proxy-api/*.json
-
-# Re-login (example for Claude)
-/Applications/VibeRouter.app/Contents/Resources/cli-proxy-api-plus \
-  -config /Applications/VibeRouter.app/Contents/Resources/config.yaml \
-  -claude-login
-```
-
-### Login fails in browser
-
-Make sure VibeRouter is running before attempting `amp login`.
-
-## Benefits
-
-- **Use your subscriptions** - Claude Max, ChatGPT Plus, Gemini work through Amp
-- **No surprise charges** - No fallback to Amp credits
-- **Full transparency** - Clear error if provider not authenticated
-- **One proxy** - Factory and Amp share the same setup
-
-## Additional Resources
-
-- [Amp CLI Documentation](https://ampcode.com/manual)
-- [Factory Setup Guide](FACTORY_SETUP.md)
+More about Amp: [Amp manual](https://ampcode.com/manual).

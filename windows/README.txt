@@ -1,17 +1,25 @@
 VibeRouter for Windows
 
-Double-click VibeRouter.exe. It stays on the taskbar and starts the local
-proxy. Close the window, or choose Quit, to stop it.
+This is a small version you build yourself: the local proxy and its
+management console. It has no usage panel. It is not signed, so Windows
+warns before it opens, and it does not update itself.
 
-Open console opens http://127.0.0.1:8318/management.html
-API base is http://127.0.0.1:8318/v1
+Double-click VibeRouter.exe. It stays on the taskbar and starts the proxy.
+Close the window, or choose Quit, to stop it.
 
-There is no macOS menu bar and no Thinking Proxy on port 8317.
+Console:                  http://127.0.0.1:8318/management.html
+Address for your tools:   http://127.0.0.1:8318/v1
 
-Accounts live in %USERPROFILE%\.cli-proxy-api
-The first launch copies config.yaml there. Later edits belong in that copy.
+Accounts are kept in %USERPROFILE%\.cli-proxy-api
+The first launch copies config.yaml there. Change that copy, not the one
+next to the program.
 
 The console asks for a management key. Click Copy key, or choose Copy
-management key from the taskbar menu. Each install gets its own random key,
-kept in %USERPROFILE%\.cli-proxy-api\management-key.txt. To change it, edit
-that file and restart VibeRouter.
+management key from the taskbar menu. Every PC has its own key, in
+%USERPROFILE%\.cli-proxy-api\management-key.txt. To change it, edit that
+file and start VibeRouter again.
+
+Several providers do not allow their subscription logins to be used in
+other tools, and they can suspend accounts for it. The README has links to
+their rules:
+https://github.com/Geekyshubham/VibeRouter#before-you-connect-an-account

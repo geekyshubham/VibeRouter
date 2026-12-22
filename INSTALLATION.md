@@ -1,88 +1,81 @@
-# Installing VibeRouter
+# Install, update and remove VibeRouter
 
-**Requirements:** macOS 13+ · Apple Silicon *or* Intel builds on Releases.
+VibeRouter needs macOS 13 or later, on Apple silicon or Intel.
 
-## Option 1: Download Pre-built (Recommended)
+## Install
 
-1. Open **[Geekyshubham/VibeRouter Releases](https://github.com/Geekyshubham/VibeRouter/releases)**
-2. Download for your Mac:
-   - Apple Silicon: `VibeRouter-arm64.dmg` or `VibeRouter-arm64.zip`
-   - Intel: `VibeRouter-x86_64.dmg` or `VibeRouter-x86_64.zip`
-3. Optional: `shasum -a 256 -c VibeRouter-arm64.zip.sha256`
+1. Open [Releases](https://github.com/Geekyshubham/VibeRouter/releases) and download the file for your Mac: `VibeRouter-arm64.dmg` for Apple silicon (M1 and later), or `VibeRouter-x86_64.dmg` for Intel. Apple menu > About This Mac shows which one you have.
+2. Open the disk image and drag **VibeRouter** to **Applications**.
+3. Open VibeRouter from Applications. Its icon appears in the menu bar.
 
-### Install
+To check a download, put the `.sha256` file next to it and run `shasum -a 256 -c VibeRouter-arm64.dmg.sha256` in that folder.
 
-**ZIP:** extract → drag `VibeRouter.app` to `/Applications` → launch
+### If macOS says it cannot check VibeRouter
 
-**DMG:** open → drag to Applications → eject → launch
+Versions up to 1.4.0 were not checked by Apple, so macOS blocks them. Later releases should open normally. If one does not, download it again from the page above before you go on.
 
-### Gatekeeper
+To open a copy you trust:
 
-Releases are **ad-hoc signed**:
+1. Try to open VibeRouter once, then close the message.
+2. Open **System Settings > Privacy & Security** and scroll to **Security**.
+3. Click **Open Anyway** next to VibeRouter and enter your Mac password. The button is there for about an hour after step 1.
 
-```bash
-xattr -cr /Applications/VibeRouter.app
-# or
-xattr -cr "/Applications/VibeRouter.app"
-```
+[Apple describes the same steps](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac). Control-clicking the app no longer works on macOS 15 and later.
 
-Or **Right-click → Open → Open**.
+## Update
 
----
+VibeRouter looks for a new version once a day. **Check for Updates** does it right away. Copies from the Releases page install the update themselves. Copies built from source show a link to the download page.
 
-## Option 2: Build from Source
+If you used VibeProxy or an early VibeRouter, version 1.5.0 copies your settings and usage history the first time it opens. It does not change or remove the old app.
 
-- macOS 13.0+ · Swift 5.9+ · Xcode Command Line Tools · Git
-
-```bash
-git clone https://github.com/Geekyshubham/VibeRouter.git
-cd VibeRouter
-make app
-# or
-make install
-```
-
-Multi-arch packages:
-
-```bash
-APP_VERSION=1.1.0 ./scripts/build-release-artifacts.sh
-```
-
----
-
-## After install
-
-1. Menu bar icon → **Settings**
-2. Connect providers (Claude Code, Codex, Gemini, Kiro, Copilot, …)
-3. Use **usage limits**, **analytics**, and **status** in the popover
-
-### Optional CLI and terminal dashboard
+## Command line
 
 ```bash
 /Applications/VibeRouter.app/Contents/MacOS/CLIProxyMenuBar cli install-cli
-export PATH="$HOME/.local/bin:$PATH"  # add once to ~/.zshrc if needed
-viberouter doctor
 ```
 
-Source completions from your shell profile:
+This adds `~/.local/bin/viberouter`. If the command is not found, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and open a new terminal window. [docs/CLI.md](docs/CLI.md) lists the commands.
+
+## Build from source
+
+You need the Xcode command line tools (`xcode-select --install`), [Go](https://go.dev/dl/) 1.26 or later and [Node.js](https://nodejs.org) 22 or later.
 
 ```bash
-# zsh
-source <(viberouter completion zsh)
-
-# bash: source <(viberouter completion bash)
-# fish: viberouter completion fish | source
+git clone --depth 1 https://github.com/Geekyshubham/VibeRouter.git
+cd VibeRouter
+make app
 ```
 
-Source builds can use `make install-cli`. Override the destination with
-`CLI_INSTALL_DIR=/some/bin make install-cli`. See [docs/CLI.md](docs/CLI.md) for the
-full command and JSON automation contract.
+`--depth 1` skips more than 1 GB of old history. The first build also builds the backend and takes several minutes. `make install` puts the app in Applications, and `make help` lists the rest. An app you build yourself opens on your Mac, but other Macs block it.
 
----
+## Remove
 
-## Support
+1. In **Settings**, disconnect the tools you connected and use the uninstall section. This puts the tools' settings back. If you delete the app first, tools can be left pointing at a proxy that is gone.
+2. Quit VibeRouter and move it from Applications to the Trash.
+3. Delete what is left. **The first folder holds your saved logins, and deleting it signs those accounts out of VibeRouter.**
 
-- Issues: [github.com/Geekyshubham/VibeRouter/issues](https://github.com/Geekyshubham/VibeRouter/issues)
-- Releases: [github.com/Geekyshubham/VibeRouter/releases](https://github.com/Geekyshubham/VibeRouter/releases)
+| What | Where |
+|---|---|
+| Logins, keys and proxy settings | `~/.cli-proxy-api` |
+| Usage history and app copies | `~/Library/Application Support/VibeRouter` |
+| Logs | `~/Library/Logs/VibeRouter` |
+| Cached numbers | `~/Library/Caches/VibeRouter` and `~/Library/Caches/com.viberouter.app` |
+| Preferences | run `defaults delete com.viberouter.app` |
+| Command line tool | `~/.local/bin/viberouter` |
+| Claude Code through the proxy | `~/bin/claude-viberouter`, `~/.local/bin/claude-viberouter`, `~/.claude-viberouter`, `~/.claude/settings.viberouter.json` |
+| Launch at login | System Settings > General > Login Items |
 
-© 2026 Geekyshubham · VibeRouter · MIT
+If a tool still tries to use VibeRouter, look for `localhost:8317` in its settings and remove that entry: `~/.codex/config.toml`, `~/.config/opencode/opencode.json`, `~/.gemini/settings.json`, `~/.factory/config.json` or `~/.config/amp/settings.json`. VibeRouter's copy of the earlier settings is next to each file and ends in `.viberouter-bak`.
+
+Other programs based on CLIProxyAPI also use `~/.cli-proxy-api`. Keep that folder if you use one.
+
+## Windows
+
+Nobody publishes or tests a Windows download. On a Mac with Go and Node.js you can build one:
+
+```bash
+./scripts/build-windows.sh          # dist/VibeRouter-windows-amd64.zip
+./scripts/build-windows.sh arm64    # Windows on ARM
+```
+
+It has the proxy and its management console, not the usage panel. Tools connect to `http://127.0.0.1:8318/v1`. `README.txt` in the zip explains the rest. The program is not signed, so Windows warns before it opens.

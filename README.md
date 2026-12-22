@@ -5,150 +5,96 @@
 </p>
 
 <p align="center">
-  <strong>macOS menu bar app</strong> for AI coding tools — live <em>usage limits</em>, quotas, analytics, multi-account switch, and a local proxy.
+  A macOS menu bar app that shows what you have left on your AI coding plans, when it resets and what it costs.<br>
+  It can also switch accounts and run a local proxy for your coding tools.
 </p>
 
 <p align="center">
-<a href="https://github.com/Geekyshubham/VibeRouter/releases"><img alt="Download VibeRouter" src="https://img.shields.io/github/v/release/Geekyshubham/VibeRouter?label=Download&color=6c5ce7"></a>
-<a href="https://github.com/Geekyshubham/VibeRouter/blob/main/LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-28a745"></a>
-<a href="https://github.com/Geekyshubham/VibeRouter/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Geekyshubham/VibeRouter?style=social"></a>
-<a href="https://github.com/Geekyshubham/VibeRouter/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Geekyshubham/VibeRouter/total?label=downloads"></a>
+<a href="https://github.com/Geekyshubham/VibeRouter/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/Geekyshubham/VibeRouter?label=Download&color=6c5ce7"></a>
+<a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-28a745"></a>
 </p>
 
-**VibeRouter** by **Geekyshubham** — use Claude Code, ChatGPT/Codex, Gemini, Antigravity, Kiro, Grok, Z.AI, OpenCode, and more with local tools. **No separate API keys** for OAuth providers. GitHub Copilot is tracked for usage only — the bundled proxy cannot route requests to it.
+VibeRouter is based on [VibeProxy](https://github.com/automazeio/vibeproxy) by Automaze, Ltd., and includes a modified copy of [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
 
-> Live usage limits · reset countdowns · token/credit analytics · account import & switch · session keep-alive · provider status
-
----
-
-## Features
+## What it does
 
 | Area | What you get |
 |------|----------------|
-| **Usage limits** | Live per-account cards, streaming updates, reset countdowns |
-| **Codex / ChatGPT** | Plan limits, multi-subscription ranking |
-| **Claude Code** | Local proxy + log analytics (tokens, models, est. $) |
-| **Gemini / Antigravity** | Quota groups (Gemini vs Claude/Opus) |
-| **Kiro** | Serves `kiro/*` models to Claude Code, plus `kiro-cli /usage` credits and local session metering (Kiro reports credits, never token counts) |
-| **OpenCode Go** | 5-hour, weekly, and monthly subscription limits with reset countdowns |
-| **Analytics** | Volume + estimated API-equivalent $ by provider/model |
-| **Accounts** | Import configured apps; one-click native account switch |
-| **Sessions** | Proactive token refresh · auto “wake 5h window” |
-| **Status** | Provider status pages + incidents |
-| **Menu bar** | Overview · Status · Analytics · optional peak-quota badge |
-| **CLI + TUI** | Stable JSON automation contract, terminal dashboard, account actions, server control, and shell completions |
+| **Usage limits** | A card per account with the current limits and a countdown to each reset |
+| **Costs** | Tokens and estimated API prices by day, provider and model, counted from the logs on your Mac |
+| **Accounts** | Import logins from apps you already use, add more, and switch the account an app is signed in to |
+| **Local proxy** | One address on this Mac that Claude Code, Codex, OpenCode, Gemini CLI, Factory and Amp can use |
+| **Provider status** | Current incidents from the providers' status pages |
+| **Command line** | `viberouter` with JSON output for scripts, and a terminal dashboard. See [docs/CLI.md](docs/CLI.md) |
 
-Also: one-click server start/stop, multi-account round-robin, provider enable/disable, Vercel AI Gateway option, self-contained `.app` bundle.
+| Provider | Usage | Through the proxy |
+|---|---|---|
+| Claude, Codex, Gemini, Antigravity, Kiro, Grok, Z.AI, OpenCode Go, Experiential Labs | Yes | Yes |
+| Cursor, GitHub Copilot | Yes | No |
+| Kimi, Vercel AI Gateway, other OpenAI-compatible services | No | Yes |
 
----
+Most providers do not document a way to read plan limits, so many numbers come from the same private addresses their own apps use. They can stop working when a provider changes something.
 
-## Download
+## Before you connect an account
 
-| Architecture | DMG | ZIP |
-|--------------|-----|-----|
-| **Apple Silicon** (M1–M4) | [arm64.dmg](https://github.com/Geekyshubham/VibeRouter/releases/latest) | [arm64.zip](https://github.com/Geekyshubham/VibeRouter/releases/latest) |
-| **Intel** (x86_64) | [x86_64.dmg](https://github.com/Geekyshubham/VibeRouter/releases/latest) | [x86_64.zip](https://github.com/Geekyshubham/VibeRouter/releases/latest) |
+**Several providers do not allow their subscription logins to be used in other tools, and they can suspend accounts for it.** This covers the local proxy, and for some providers also storing or switching logins. An API key from the provider does not have this problem. Read the rules for the accounts you use:
 
-**Releases:** [github.com/Geekyshubham/VibeRouter/releases](https://github.com/Geekyshubham/VibeRouter/releases)
+| Provider | What the provider says | Source |
+|---|---|---|
+| Anthropic (Claude) | Other developers may not collect or store Claude.ai logins, or route requests through Free, Pro, Max or Ultra plans | [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), [Usage policy](https://www.anthropic.com/legal/aup) |
+| OpenAI (ChatGPT, Codex) | Apps that use Sign in with ChatGPT may not rotate accounts, get around limits or offer general API access. VibeRouter uses the Codex sign-in, which those terms do not mention | [Sign in with ChatGPT terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) |
+| Google Antigravity | Logins may not be used directly in other software | [Terms](https://antigravity.google/terms) |
+| Google Gemini CLI | Other software may not use the services behind Gemini CLI | [Terms and privacy](https://geminicli.com/docs/resources/tos-privacy/) |
+| Kiro | Requests may not be routed outside Kiro's own apps by other tools | [FAQ](https://kiro.dev/faq/) |
+| Z.AI coding plan | Works only in the tools Z.AI supports, and may not be passed on to others | [Subscription terms](https://docs.z.ai/legal-agreement/subscription-terms), [Usage policy](https://docs.z.ai/devpack/usage-policy) |
+| OpenCode Go | Several accounts may not be used to get around limits | [Terms](https://opencode.ai/legal/terms-of-service) |
+| Kimi | Tools may not hide which client they are | [Community guidelines](https://www.kimi.com/code/docs/en/kimi-code/community-guidelines.html) |
+| Cursor | Data may not be extracted from the service | [Terms](https://cursor.com/terms-of-service) |
 
-Ad-hoc signed. First open: **Right-click → Open**, or `xattr -cr /Applications/VibeRouter.app`.
+This is a summary from December 2026, not legal advice. The providers' own pages decide, and they change.
 
-### Windows
+## Install
 
-On Windows, double-click `VibeRouter.exe`. The app sits on the taskbar and starts the same local proxy. Open console is `http://127.0.0.1:8318/management.html`. The API is `http://127.0.0.1:8318/v1`. There is no Thinking Proxy on port 8317. Click **Copy key** to get the console login key.
+You need macOS 13 or later. Download the disk image for your Mac from [Releases](https://github.com/Geekyshubham/VibeRouter/releases), open it and drag VibeRouter to Applications. [INSTALLATION.md](INSTALLATION.md) covers what to do if macOS blocks it, updates, building from source and removing it.
 
-```bash
-./scripts/build-windows.sh          # dist/VibeRouter-windows-amd64.zip
-./scripts/build-windows.sh arm64    # Windows on ARM
-```
+There is no Windows download. The code for a small Windows version is in this repository, and [INSTALLATION.md](INSTALLATION.md#windows) explains how to build it.
 
----
+## Use
 
-## Requirements
+1. Open VibeRouter. Its icon appears in the menu bar.
+2. Click the icon, open **Settings** and add an account. VibeRouter can import the logins of apps you already use.
+3. Click the icon at any time to see your limits.
 
-- macOS 13.0 (Ventura) or later
-- Build from source: Xcode CLT / Swift 5.9+
+To send a coding tool through the proxy, connect it in **Settings**. VibeRouter keeps a copy of the tool's settings first. Step-by-step guides: [Factory](FACTORY_SETUP.md), [Amp](AMPCODE_SETUP.md).
 
-## Installation
-
-### Pre-built
-
-1. Open **[Releases](https://github.com/Geekyshubham/VibeRouter/releases)**
-2. Download arm64 or x86_64 DMG/ZIP
-3. Drag `VibeRouter.app` to **Applications** → launch
-
-### From source
+The proxy listens only on this Mac, at `http://localhost:8317`, and asks for a key that is different on every Mac. A tool you set up by hand needs that key. This copies it:
 
 ```bash
-git clone https://github.com/Geekyshubham/VibeRouter.git
-cd VibeRouter
-make app
-make run
-# or
-make install
+pbcopy < ~/.cli-proxy-api/local-api-key.txt
 ```
 
-Multi-arch packages:
+### Claude Code
+
+Connecting Claude Code adds a second command, `claude-viberouter`. It uses the proxy and keeps its own sessions in `~/.claude-viberouter`. The normal `claude` command is not changed.
+
+In auto mode, `claude-viberouter` checks actions with Claude Code's local safety check, because translated models such as Kiro and GPT cannot return Anthropic's own verdict. These checks use your plan's tokens. With a Claude account you can use Anthropic's check instead:
 
 ```bash
-APP_VERSION=1.1.0 ./scripts/build-release-artifacts.sh
+CLAUDE_CODE_AUTO_MODE_SERVER=1 claude-viberouter --permission-mode auto
 ```
 
-See [INSTALLATION.md](INSTALLATION.md).
+Anthropic explains [how these checks are billed](https://code.claude.com/docs/en/auto-mode-classifier-billing).
 
-## Usage
+## Privacy
 
-1. Launch — menu bar icon appears
-2. Click for **Overview / Status / Analytics**
-3. **Settings** → connect providers, import accounts, start proxy
-4. Point coding tools (Factory, Amp, etc.) at the local proxy
+There is no VibeRouter server, no analytics and no crash reporting. Your logins stay on your Mac. [PRIVACY.md](PRIVACY.md) lists what the app reads, changes, stores and contacts.
 
-Guides: [Factory CLI](FACTORY_SETUP.md) · [Amp CLI](AMPCODE_SETUP.md)
+## Help
 
-### Claude Code auto mode
-
-`claude-viberouter --permission-mode auto` defaults to Claude Code's local safety
-classifier because translated routes such as Kiro and GPT cannot return Anthropic's
-server-side safety verdicts. Auto mode remains active without the gateway billing
-notice; local classifier requests still use the provider's tokens or credits.
-
-For a compatible native Claude upstream, opt into server review with
-`CLAUDE_CODE_AUTO_MODE_SERVER=1 claude-viberouter --permission-mode auto`.
-VibeRouter forwards Claude's safeguards and results; no-charge checks depend on
-the upstream's rollout and credential eligibility. See Anthropic's
-[classifier billing guide](https://code.claude.com/docs/en/auto-mode-classifier-billing).
-Restart Claude Code after updating the launcher; an existing session retains its
-classifier fallback.
-
-### Command line
-
-Install the optional shell command from an installed app:
-
-```bash
-/Applications/VibeRouter.app/Contents/MacOS/CLIProxyMenuBar cli install-cli
-export PATH="$HOME/.local/bin:$PATH"
-viberouter status
-```
-
-Running `viberouter` with no arguments opens the terminal dashboard. Automation should
-use `--json`; start with `viberouter capabilities --json` for the versioned command
-contract. See the [CLI and TUI guide](docs/CLI.md) for account switching, OAuth/import,
-server control, exit behavior, and completions.
-
----
+Report a problem in [Issues](https://github.com/Geekyshubham/VibeRouter/issues). Never paste tokens, keys or files from `~/.cli-proxy-api` there. Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-**MIT** · © 2026 Geekyshubham / VibeRouter — see [LICENSE](LICENSE).
+[MIT](LICENSE). © 2025 Automaze, Ltd. © 2026 Geekyshubham. The app includes other open source software; its notices are in About VibeRouter.
 
-Not affiliated with OpenAI, Anthropic, Google, xAI, GitHub, or other AI providers.
-Proxying subscriptions may violate provider ToS — use at your own risk.
-
-## Support
-
-- **Issues:** [Geekyshubham/VibeRouter/issues](https://github.com/Geekyshubham/VibeRouter/issues)
-- **Releases:** [Geekyshubham/VibeRouter/releases](https://github.com/Geekyshubham/VibeRouter/releases)
-
----
-
-© 2026 Geekyshubham · **VibeRouter**
+VibeRouter is not made, endorsed or supported by any AI provider. Product names and logos belong to their owners.
