@@ -11,54 +11,57 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/vertex"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
 )
+
+const serviceAccountInvalidMessage = "That is not a Google Cloud service account file. Download a new key for the service account as JSON and choose that."
 
 // ImportVertexCredential handles uploading a Vertex service account JSON and saving it as an auth record.
 func (h *Handler) ImportVertexCredential(c *gin.Context) {
 	if h == nil || h.cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "config unavailable"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": notReadyMessage})
 		return
 	}
 	if h.cfg.AuthDir == "" {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth directory not configured"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": accountsUnreadableMessage})
 		return
 	}
 
 	fileHeader, err := c.FormFile("file")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "file required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose the service account file from Google Cloud."})
 		return
 	}
 
 	file, err := fileHeader.Open()
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("failed to read file: %v", err)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "That file could not be read. Choose it again."})
 		return
 	}
 	defer file.Close()
 
 	data, err := io.ReadAll(file)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("failed to read file: %v", err)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "That file could not be read. Choose it again."})
 		return
 	}
 
 	var serviceAccount map[string]any
 	if err := json.Unmarshal(data, &serviceAccount); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid json", "message": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": serviceAccountInvalidMessage})
 		return
 	}
 
 	normalizedSA, err := vertex.NormalizeServiceAccountMap(serviceAccount)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid service account", "message": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": serviceAccountInvalidMessage})
 		return
 	}
 	serviceAccount = normalizedSA
 
 	projectID := strings.TrimSpace(valueAsString(serviceAccount["project_id"]))
 	if projectID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "project_id missing"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": serviceAccountInvalidMessage})
 		return
 	}
 	email := strings.TrimSpace(valueAsString(serviceAccount["client_email"]))
@@ -103,7 +106,8 @@ func (h *Handler) ImportVertexCredential(c *gin.Context) {
 	}
 	savedPath, err := h.saveTokenRecord(ctx, record)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "save_failed", "message": err.Error()})
+		log.WithError(err).Error("failed to save the service account")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": saveFailedMessage})
 		return
 	}
 

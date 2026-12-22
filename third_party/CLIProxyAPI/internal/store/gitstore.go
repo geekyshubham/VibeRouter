@@ -15,6 +15,7 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/client"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	"github.com/go-git/go-git/v6/plumbing/transport/http"
@@ -121,14 +122,14 @@ func (s *GitTokenStore) EnsureRepository() error {
 	authDir := filepath.Join(repoDir, "auths")
 	configDir := filepath.Join(repoDir, "config")
 	gitDir := filepath.Join(repoDir, ".git")
-	authMethod := s.gitAuth()
+	auth := s.gitAuth()
 	var initPaths []string
 	if _, err := os.Stat(gitDir); errors.Is(err, fs.ErrNotExist) {
 		if errMk := os.MkdirAll(repoDir, 0o700); errMk != nil {
 			s.dirLock.Unlock()
 			return fmt.Errorf("git token store: create repo dir: %w", errMk)
 		}
-		cloneOpts := &git.CloneOptions{Auth: authMethod, URL: s.remote}
+		cloneOpts := &git.CloneOptions{ClientOptions: auth, URL: s.remote}
 		if s.branch != "" {
 			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(s.branch)
 		}
@@ -196,20 +197,20 @@ func (s *GitTokenStore) EnsureRepository() error {
 			return fmt.Errorf("git token store: worktree: %w", errWorktree)
 		}
 		if s.branch != "" {
-			if errCheckout := s.checkoutConfiguredBranch(repo, worktree, authMethod); errCheckout != nil {
+			if errCheckout := s.checkoutConfiguredBranch(repo, worktree, auth); errCheckout != nil {
 				s.dirLock.Unlock()
 				return errCheckout
 			}
 		} else {
 			// When branch is unset, ensure the working tree follows the remote default branch
-			if err := checkoutRemoteDefaultBranch(repo, worktree, authMethod); err != nil {
+			if err := checkoutRemoteDefaultBranch(repo, worktree, auth); err != nil {
 				if !shouldFallbackToCurrentBranch(repo, err) {
 					s.dirLock.Unlock()
 					return fmt.Errorf("git token store: checkout remote default: %w", err)
 				}
 			}
 		}
-		pullOpts := &git.PullOptions{Auth: authMethod, RemoteName: "origin"}
+		pullOpts := &git.PullOptions{ClientOptions: auth, RemoteName: "origin"}
 		if s.branch != "" {
 			pullOpts.ReferenceName = plumbing.NewBranchReferenceName(s.branch)
 		}
@@ -574,7 +575,7 @@ func (s *GitTokenStore) repoDirSnapshot() string {
 	return s.repoDir
 }
 
-func (s *GitTokenStore) gitAuth() transport.AuthMethod {
+func (s *GitTokenStore) gitAuth() []client.Option {
 	if s.username == "" && s.password == "" {
 		return nil
 	}
@@ -582,7 +583,24 @@ func (s *GitTokenStore) gitAuth() transport.AuthMethod {
 	if user == "" {
 		user = "git"
 	}
-	return &http.BasicAuth{Username: user, Password: s.password}
+	return []client.Option{client.WithHTTPAuth(&http.BasicAuth{Username: user, Password: s.password})}
+}
+
+// leaveCommitsUnsigned keeps the user's global commit.gpgSign setting from failing the commits
+// of this store, which has no key to sign them with.
+func leaveCommitsUnsigned(repo *git.Repository) error {
+	cfg, err := repo.Config()
+	if err != nil {
+		return fmt.Errorf("git token store: repo config: %w", err)
+	}
+	if cfg.Commit.GpgSign == config.OptBoolFalse {
+		return nil
+	}
+	cfg.Commit.GpgSign = config.OptBoolFalse
+	if err = repo.SetConfig(cfg); err != nil {
+		return fmt.Errorf("git token store: set repo config: %w", err)
+	}
+	return nil
 }
 
 func (s *GitTokenStore) relativeToRepo(path string) (string, error) {
@@ -608,7 +626,7 @@ func (s *GitTokenStore) relativeToRepo(path string) (string, error) {
 	return rel, nil
 }
 
-func (s *GitTokenStore) checkoutConfiguredBranch(repo *git.Repository, worktree *git.Worktree, authMethod transport.AuthMethod) error {
+func (s *GitTokenStore) checkoutConfiguredBranch(repo *git.Repository, worktree *git.Worktree, auth []client.Option) error {
 	branchRefName := plumbing.NewBranchReferenceName(s.branch)
 	headRef, errHead := repo.Head()
 	switch {
@@ -624,18 +642,18 @@ func (s *GitTokenStore) checkoutConfiguredBranch(repo *git.Repository, worktree 
 		return fmt.Errorf("git token store: checkout branch %s: %w", s.branch, err)
 	} else if !errors.Is(errRef, plumbing.ErrReferenceNotFound) {
 		return fmt.Errorf("git token store: inspect branch %s: %w", s.branch, errRef)
-	} else if err := s.checkoutConfiguredRemoteTrackingBranch(repo, worktree, branchRefName, authMethod); err != nil {
+	} else if err := s.checkoutConfiguredRemoteTrackingBranch(repo, worktree, branchRefName, auth); err != nil {
 		return fmt.Errorf("git token store: checkout branch %s: %w", s.branch, err)
 	}
 
 	return nil
 }
 
-func (s *GitTokenStore) checkoutConfiguredRemoteTrackingBranch(repo *git.Repository, worktree *git.Worktree, branchRefName plumbing.ReferenceName, authMethod transport.AuthMethod) error {
+func (s *GitTokenStore) checkoutConfiguredRemoteTrackingBranch(repo *git.Repository, worktree *git.Worktree, branchRefName plumbing.ReferenceName, auth []client.Option) error {
 	remoteRefName := plumbing.ReferenceName("refs/remotes/origin/" + s.branch)
 	remoteRef, err := repo.Reference(remoteRefName, true)
 	if errors.Is(err, plumbing.ErrReferenceNotFound) {
-		if errSync := syncRemoteReferences(repo, authMethod); errSync != nil {
+		if errSync := syncRemoteReferences(repo, auth); errSync != nil {
 			return fmt.Errorf("sync remote refs: %w", errSync)
 		}
 		remoteRef, err = repo.Reference(remoteRefName, true)
@@ -662,8 +680,8 @@ func (s *GitTokenStore) checkoutConfiguredRemoteTrackingBranch(repo *git.Reposit
 	return nil
 }
 
-func syncRemoteReferences(repo *git.Repository, authMethod transport.AuthMethod) error {
-	if err := repo.Fetch(&git.FetchOptions{Auth: authMethod, RemoteName: "origin"}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+func syncRemoteReferences(repo *git.Repository, auth []client.Option) error {
+	if err := repo.Fetch(&git.FetchOptions{ClientOptions: auth, RemoteName: "origin"}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return err
 	}
 	return nil
@@ -671,15 +689,15 @@ func syncRemoteReferences(repo *git.Repository, authMethod transport.AuthMethod)
 
 // resolveRemoteDefaultBranch queries the origin remote to determine the remote's default branch
 // (the target of HEAD) and returns the corresponding local branch reference name (e.g. refs/heads/master).
-func resolveRemoteDefaultBranch(repo *git.Repository, authMethod transport.AuthMethod) (resolvedRemoteBranch, error) {
-	if err := syncRemoteReferences(repo, authMethod); err != nil {
+func resolveRemoteDefaultBranch(repo *git.Repository, auth []client.Option) (resolvedRemoteBranch, error) {
+	if err := syncRemoteReferences(repo, auth); err != nil {
 		return resolvedRemoteBranch{}, fmt.Errorf("resolve remote default: sync remote refs: %w", err)
 	}
 	remote, err := repo.Remote("origin")
 	if err != nil {
 		return resolvedRemoteBranch{}, fmt.Errorf("resolve remote default: get remote: %w", err)
 	}
-	refs, err := remote.List(&git.ListOptions{Auth: authMethod})
+	refs, err := remote.List(&git.ListOptions{ClientOptions: auth})
 	if err != nil {
 		if resolved, ok := resolveRemoteDefaultBranchFromLocal(repo); ok {
 			return resolved, nil
@@ -746,8 +764,8 @@ func shouldFallbackToCurrentBranch(repo *git.Repository, err error) bool {
 // checkoutRemoteDefaultBranch ensures the working tree is checked out to the remote's default branch
 // (the branch target of origin/HEAD). If the local branch does not exist it will be created to track
 // the remote branch.
-func checkoutRemoteDefaultBranch(repo *git.Repository, worktree *git.Worktree, authMethod transport.AuthMethod) error {
-	resolved, err := resolveRemoteDefaultBranch(repo, authMethod)
+func checkoutRemoteDefaultBranch(repo *git.Repository, worktree *git.Worktree, auth []client.Option) error {
+	resolved, err := resolveRemoteDefaultBranch(repo, auth)
 	if err != nil {
 		return err
 	}
@@ -836,6 +854,9 @@ func (s *GitTokenStore) commitAndPushLocked(message string, relPaths ...string) 
 	if strings.TrimSpace(message) == "" {
 		message = "Update auth store"
 	}
+	if err = leaveCommitsUnsigned(repo); err != nil {
+		return err
+	}
 	signature := &object.Signature{
 		Name:  "CLIProxyAPI",
 		Email: "cliproxy@local",
@@ -858,7 +879,7 @@ func (s *GitTokenStore) commitAndPushLocked(message string, relPaths ...string) 
 	} else if errRewrite := s.rewriteHeadAsSingleCommit(repo, headRef.Name(), commitHash, message, signature); errRewrite != nil {
 		return errRewrite
 	}
-	pushOpts := &git.PushOptions{Auth: s.gitAuth(), Force: true}
+	pushOpts := &git.PushOptions{ClientOptions: s.gitAuth(), Force: true}
 	if s.branch != "" {
 		pushOpts.RefSpecs = []config.RefSpec{config.RefSpec("refs/heads/" + s.branch + ":refs/heads/" + s.branch)}
 	} else {

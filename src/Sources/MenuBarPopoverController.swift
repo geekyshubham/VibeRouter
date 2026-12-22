@@ -1,17 +1,19 @@
 import AppKit
+import Combine
 import SwiftUI
 
+@MainActor
 final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
     private weak var statusItem: NSStatusItem?
 
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
+    private var textSize: AnyCancellable?
 
     private let serverManager: ServerManager
     private let authManager: AuthManager
     private let usageStore: UsageStore
-    private let thinkingProxy: ThinkingProxy
     private let onOpenSettings: () -> Void
     private let onQuit: () -> Void
 
@@ -19,14 +21,12 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
         serverManager: ServerManager,
         authManager: AuthManager,
         usageStore: UsageStore,
-        thinkingProxy: ThinkingProxy,
         onOpenSettings: @escaping () -> Void,
         onQuit: @escaping () -> Void
     ) {
         self.serverManager = serverManager
         self.authManager = authManager
         self.usageStore = usageStore
-        self.thinkingProxy = thinkingProxy
         self.onOpenSettings = onOpenSettings
         self.onQuit = onQuit
         super.init()
@@ -37,9 +37,14 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
         popover.animates = true
         popover.delegate = self
         applyAppearance()
+        // The panel is wider at larger text sizes.
+        textSize = AppSettings.shared.$textScale.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, self.popover.isShown else { return }
+            self.popover.contentSize = NSSize(width: MenuBarDesign.panelWidth, height: self.popover.contentSize.height)
+        }
         NotificationCenter.default.addObserver(
             forName: .appearanceModeChanged, object: nil, queue: .main
-        ) { [weak self] _ in self?.applyAppearance() }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.applyAppearance() } }
     }
 
     /// NSPopover takes the menu bar's appearance unless told otherwise; nil follows the system.
@@ -98,20 +103,10 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
             serverManager: serverManager,
             authManager: authManager,
             usageStore: usageStore,
-            proxyPort: Int(thinkingProxy.proxyPort),
             panelHeight: panelHeight,
             onOpenSettings: { [weak self] in
                 self?.closePopover()
                 self?.onOpenSettings()
-            },
-            onToggleServer: { [weak self] in
-                self?.toggleServer()
-            },
-            onCopyURL: { [weak self] in
-                self?.copyServerURL()
-            },
-            onOpenDashboard: { [weak self] in
-                self?.openDashboard()
             },
             onQuit: { [weak self] in
                 self?.closePopover()
@@ -190,52 +185,34 @@ final class MenuBarPopoverController: NSObject, NSPopoverDelegate {
 
     private func showContextMenu() {
         let menu = NSMenu()
-        menu.addItem(withTitle: serverManager.isRunning ? "Stop Server" : "Start Server", action: #selector(toggleServerAction), keyEquivalent: "")
+        // Items say themselves whether they can be used.
+        menu.autoenablesItems = false
+        let state = ProxyController.shared.state
+        let isUp = state.isRunning || state.isBusy
+        add("Settings…", #selector(openSettingsAction), to: menu)
+        add("Open Console", #selector(openConsoleAction), to: menu).isEnabled = state.isRunning
+        add("Copy Proxy Address", #selector(copyAddressAction), to: menu)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Open Settings", action: #selector(openSettingsAction), keyEquivalent: "")
-        menu.addItem(withTitle: "Copy Server URL", action: #selector(copyURLAction), keyEquivalent: "")
-        menu.addItem(withTitle: "Open Dashboard", action: #selector(openDashboardAction), keyEquivalent: "")
+        add(isUp ? "Stop Proxy" : "Start Proxy", isUp ? #selector(stopAction) : #selector(startAction), to: menu)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit VibeRouter", action: #selector(quitAction), keyEquivalent: "q")
-
-        for item in menu.items {
-            item.target = self
-            if item.title == "Copy Server URL" || item.title == "Open Dashboard" {
-                item.isEnabled = serverManager.isRunning
-            }
-        }
+        add("Quit VibeRouter", #selector(quitAction), to: menu)
 
         statusItem?.menu = menu
         statusItem?.button?.performClick(nil)
         statusItem?.menu = nil
     }
 
-    @objc private func toggleServerAction() { toggleServer() }
+    @discardableResult
+    private func add(_ title: String, _ action: Selector, to menu: NSMenu) -> NSMenuItem {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func startAction() { ProxyController.shared.start() }
+    @objc private func stopAction() { ProxyActions.stop() }
     @objc private func openSettingsAction() { onOpenSettings() }
-    @objc private func copyURLAction() { copyServerURL() }
-    @objc private func openDashboardAction() { openDashboard() }
+    @objc private func copyAddressAction() { AccountActions.copy(ProxyActions.address) }
+    @objc private func openConsoleAction() { ConsoleOpener.open() }
     @objc private func quitAction() { onQuit() }
-
-    private func toggleServer() {
-        if serverManager.isRunning {
-            thinkingProxy.stop()
-            serverManager.stop()
-        } else {
-            thinkingProxy.start()
-            serverManager.start { _ in }
-        }
-    }
-
-    private func copyServerURL() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString("http://localhost:\(thinkingProxy.proxyPort)", forType: .string)
-    }
-
-    private func openDashboard() {
-        // Management key for /management.html login (empty key disables the API with 404).
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(ManagementCredentials.secretKey, forType: .string)
-        NSWorkspace.shared.open(ManagementCredentials.managementHTMLURL)
-    }
 }

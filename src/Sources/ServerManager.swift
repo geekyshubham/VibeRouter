@@ -3,58 +3,16 @@ import Combine
 import AppKit
 import Yams
 
-/// A fixed-capacity circular buffer that overwrites the oldest element when full.
-///
-/// When `count` reaches capacity, appending a new element overwrites the element at `head`,
-/// and both `head` and `tail` advance. This ensures the buffer always contains the most
-/// recent `capacity` elements, with older elements being discarded.
-private struct RingBuffer<Element> {
-    private var storage: [Element?]
-    private var head = 0
-    private var tail = 0
-    private(set) var count = 0
-    
-    init(capacity: Int) {
-        let safeCapacity = max(1, capacity)
-        storage = Array(repeating: nil, count: safeCapacity)
-    }
-    
-    mutating func append(_ element: Element) {
-        let capacity = storage.count
-        storage[tail] = element
-        
-        if count == capacity {
-            head = (head + 1) % capacity
-        } else {
-            count += 1
-        }
-        
-        tail = (tail + 1) % capacity
-    }
-    
-    func elements() -> [Element] {
-        let capacity = storage.count
-        guard count > 0 else { return [] }
-        
-        var result: [Element] = []
-        result.reserveCapacity(count)
-        
-        for index in 0..<count {
-            let storageIndex = (head + index) % capacity
-            if let value = storage[storageIndex] {
-                result.append(value)
-            }
-        }
-        
-        return result
-    }
-}
-
+/// The backend process, and the configuration it runs with.
 class ServerManager: ObservableObject {
+    /// Only used on `processQueue`, where starting and stopping wait for each other.
     private var process: Process?
+    /// Only used on `authQueue`.
     private var activeAuthProcess: Process?
+    /// True once the backend answers.
     @Published private(set) var isRunning = false
-    private(set) var port = 8317
+    /// The backend ended without being asked to.
+    var onUnexpectedStop: (() -> Void)?
     @Published private(set) var customProviders: [CustomProviderDefinition] = []
     @Published private(set) var customProviderCredentials: [String: [CustomProviderCredential]] = [:]
     @Published private(set) var configErrorMessage: String?
@@ -62,6 +20,7 @@ class ServerManager: ObservableObject {
     /// Provider enabled states - when disabled, models are excluded via oauth-excluded-models
     @Published var enabledProviders: [String: Bool] = [:] {
         didSet {
+            guard enabledProviders != oldValue else { return }
             UserDefaults.standard.set(enabledProviders, forKey: "enabledProviders")
         }
     }
@@ -69,12 +28,14 @@ class ServerManager: ObservableObject {
     /// Vercel AI Gateway configuration for Claude requests
     @Published var vercelGatewayEnabled: Bool = false {
         didSet {
+            guard vercelGatewayEnabled != oldValue else { return }
             UserDefaults.standard.set(vercelGatewayEnabled, forKey: "vercelGatewayEnabled")
             onVercelConfigChanged?()
         }
     }
     @Published var vercelApiKey: String = "" {
         didSet {
+            guard vercelApiKey != oldValue else { return }
             UserDefaults.standard.set(vercelApiKey, forKey: "vercelApiKey")
             onVercelConfigChanged?()
         }
@@ -95,16 +56,16 @@ class ServerManager: ObservableObject {
             lock.unlock()
         }
     }
-    private var logBuffer: RingBuffer<String>
-    private let maxLogLines = 1000
     private let processQueue = DispatchQueue(label: "com.viberouter.server-process", qos: .userInitiated)
+    private var activeAuthTask: Task<Void, Never>?
+    private let authQueue = DispatchQueue(label: "com.viberouter.auth-process", qos: .userInitiated)
+    private let stopRequests = StopCounter()
     private let credentialMutationQueue = DispatchQueue(label: "com.viberouter.credential-mutations", qos: .userInitiated)
     private let configInputStateQueue = DispatchQueue(label: "com.viberouter.config-input-state", qos: .userInitiated)
     private let configResolutionQueue = DispatchQueue(label: "com.viberouter.config-resolution", qos: .userInitiated)
-    private lazy var zaiAPIKeyStore = ZAIAPIKeyStore(directoryURL: authDirectoryURL())
-    private lazy var customProviderCredentialStore = CustomProviderCredentialStore(directoryURL: authDirectoryURL())
-    private var activeConfigPath = ""
-    private var isRestartingForConfigUpdate = false
+    private lazy var zaiAPIKeyStore = ZAIAPIKeyStore(directoryURL: directory)
+    private lazy var customProviderCredentialStore = CustomProviderCredentialStore(directoryURL: directory)
+    private lazy var configStore = RuntimeConfigStore(directory: directory)
     private var isResolvingConfigUpdate = false
     private var hasPendingConfigUpdate = false
     private var observedConfigInputsFingerprint = ""
@@ -113,9 +74,11 @@ class ServerManager: ObservableObject {
     private var modelDiscoveryTimer: Timer?
 
     private enum Timing {
-        static let readinessCheckDelay: TimeInterval = 1.0
-        static let gracefulTerminationTimeout: TimeInterval = 2.0
-        static let terminationPollInterval: TimeInterval = 0.05
+        /// Longest wait for the backend's first answer. A Mac that just booted can be slow.
+        /// The backend finishes renewals that are under way, for up to 20 seconds. Ending it sooner can
+        /// lose a login whose old token has already been replaced.
+        static let backendStopGrace: TimeInterval = 22
+        static let readinessTimeout: TimeInterval = 30
         /// Delay before sending newline to accept Gemini's default project choice
         static let geminiDefaultProjectAcceptDelay: TimeInterval = 3.0
         /// Delay before sending newline to keep Codex login waiting for browser callback
@@ -124,12 +87,12 @@ class ServerManager: ObservableObject {
     
     private enum CustomProviderConstants {
         static let userConfigFilename = "config.yaml"
-        static let mergedConfigFilename = "merged-config.yaml"
     }
 
     private struct LoadedBaseConfig {
         let root: [String: Any]
-        let isUserConfig: Bool
+        /// What the console changed, already part of `root`.
+        var overlay: [String: Any] = [:]
     }
 
     private struct ConfigResolutionFailure: Error {
@@ -141,10 +104,23 @@ class ServerManager: ObservableObject {
         let apiKey: String
     }
     
-    var onLogUpdate: (([String]) -> Void)?
+    /// Counts requests to stop, so a start that is still waiting for the backend can give up.
+    private final class StopCounter {
+        private let lock = NSLock()
+        private var count = 0
+        var current: Int { lock.lock(); defer { lock.unlock() }; return count }
+        func add() { lock.lock(); defer { lock.unlock() }; count += 1 }
+    }
 
-    init() {
-        logBuffer = RingBuffer(capacity: maxLogLines)
+    private let directory: URL
+    private let resources: URL?
+    private let backendPort: Int
+
+    /// `resources` holds the backend program and the bundled `config.yaml`, which names `backendPort`.
+    init(directory: URL = LocalAPIKey.directory, resources: URL? = Bundle.main.resourceURL, backendPort: Int = ProxyPorts.backend) {
+        self.directory = directory
+        self.resources = resources
+        self.backendPort = backendPort
         if let saved = UserDefaults.standard.dictionary(forKey: "enabledProviders") as? [String: Bool] {
             enabledProviders = saved
         }
@@ -214,13 +190,6 @@ class ServerManager: ObservableObject {
         requestConfigUpdate()
     }
     
-    deinit {
-        // Ensure cleanup on deallocation
-        terminateActiveAuthProcessIfNeeded(reason: "deinit cleanup")
-        stop()
-        killOrphanedProcesses()
-    }
-    
     private static func refreshHarnessModelPickersWhenReady(attempt: Int = 0) {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + (attempt == 0 ? 1 : 3)) {
             if !CLIHarnessAutoconfigure.refreshManagedModelPickers(), attempt < 10 {
@@ -229,154 +198,149 @@ class ServerManager: ObservableObject {
         }
     }
 
-    func start(completion: @escaping (Bool) -> Void) {
-        guard !isRunning else {
-            completion(true)
-            return
-        }
-
-        // Clean up any orphaned processes from previous crashes
-        killOrphanedProcesses()
-
-        // Use bundled binary from app bundle
-        guard let resourcePath = Bundle.main.resourcePath else {
-            addLog("❌ Error: Could not find resource path")
-            completion(false)
-            return
-        }
-        
-        let bundledPath = (resourcePath as NSString).appendingPathComponent("cli-proxy-api-plus")
-        guard FileManager.default.fileExists(atPath: bundledPath) else {
-            addLog("❌ Error: cli-proxy-api-plus binary not found at \(bundledPath)")
-            completion(false)
-            return
-        }
-        
-        // Use config path (merged with Z.AI if keys exist)
-        let configPath = getConfigPath()
-        guard !configPath.isEmpty && FileManager.default.fileExists(atPath: configPath) else {
-            addLog("❌ Error: \(configErrorMessage ?? "Could not resolve active config path")")
-            completion(false)
-            return
-        }
-        
-        process = Process()
-        process?.executableURL = URL(fileURLWithPath: bundledPath)
-        process?.arguments = ["-config", configPath]
-        
-        // Setup pipes for output
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        process?.standardOutput = outputPipe
-        process?.standardError = errorPipe
-        
-        // Handle output
-        outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
+    /// Starts the backend and reports on the main queue once it answers, or why it does not.
+    func launch(completion: @escaping (Result<Void, ServerStartError>) -> Void) {
+        let states = enabledProviders, stopCount = stopRequests.current
+        processQueue.async { [self] in
+            if let process, process.isRunning {
+                DispatchQueue.main.async { completion(.success(())) }
                 return
             }
-            if let output = String(data: data, encoding: .utf8), !output.isEmpty {
-                self?.addLog(output)
-            }
-        }
-        
-        errorPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-                return
-            }
-            if let output = String(data: data, encoding: .utf8), !output.isEmpty {
-                self?.addLog("⚠️ \(output)")
-            }
-        }
-        
-        // Handle termination
-        process?.terminationHandler = { [weak self] process in
-            // Clear pipe handlers to prevent memory leaks
-            outputPipe.fileHandleForReading.readabilityHandler = nil
-            errorPipe.fileHandleForReading.readabilityHandler = nil
-            
-            DispatchQueue.main.async {
-                self?.isRunning = false
-                self?.activeConfigPath = ""
-                self?.addLog("Server stopped with code: \(process.terminationStatus)")
-                NotificationCenter.default.post(name: .serverStatusChanged, object: nil)
-            }
-        }
-        
-        do {
-            try process?.run()
-            DispatchQueue.main.async {
-                self.isRunning = true
-                self.activeConfigPath = configPath
-            }
-            addLog("✓ Server started on port \(port)")
-            
-            // Wait a bit to ensure it started successfully
-            DispatchQueue.main.asyncAfter(deadline: .now() + Timing.readinessCheckDelay) { [weak self] in
-                guard let self = self else { return }
-                if let process = self.process, process.isRunning {
+            let result = Result { try startProcess(enabledProviderStates: states, stopCount: stopCount) }
+                .mapError { $0 as? ServerStartError ?? .failed($0.localizedDescription) }
+            DispatchQueue.main.async { [self] in
+                switch result {
+                case .success(let process) where process.isRunning:
+                    isRunning = true
+                    NSLog("[Server] Running on port %d", backendPort)
                     NotificationCenter.default.post(name: .serverStatusChanged, object: nil)
                     Self.refreshHarnessModelPickersWhenReady()
-                    self.startModelDiscovery()
-                    completion(true)
-                } else {
-                    self.addLog("⚠️ Server exited before becoming ready")
-                    completion(false)
+                    startModelDiscovery()
+                    completion(.success(()))
+                case .success:
+                    completion(.failure(Self.stoppedDuringStart))
+                case .failure(let error):
+                    completion(.failure(error))
                 }
             }
-        } catch {
-            addLog("❌ Failed to start server: \(error.localizedDescription)")
-            completion(false)
         }
     }
-    
+
+    private static let stoppedDuringStart = ServerStartError.failed(
+        "VibeRouter's server stopped while it was starting. Start it again. If that does not help, export diagnostics and send them to support."
+    )
+
+    private func startProcess(enabledProviderStates: [String: Bool], stopCount: Int) throws -> Process {
+        guard let executable = backendExecutable else {
+            throw ServerStartError.failed("Part of VibeRouter is missing. Install it again.")
+        }
+        LocalProcess.stopLeftover(recordedIn: backendPIDFile, executable: executable)
+        // Older versions did not record the process.
+        if PortHolder.isInUse(backendPort) {
+            guard let holder = PortHolder.find(port: backendPort),
+                  LocalProcess.stopLeftover(holder.pid, executable: executable) else {
+                throw ServerStartError.portInUse(backendPort)
+            }
+        }
+        let configPath = try currentConfigPath(enabledProviderStates: enabledProviderStates)
+
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["-config", configPath]
+        // The console shows this address, and its Playground sends requests there.
+        process.environment = ProcessInfo.processInfo.environment.merging(["VIBEROUTER_CLIENT_PORT": "\(ProxyPorts.client)"]) { $1 }
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        LineLogger { NSLog("[backend] %@", $0) }.attach(to: output)
+        process.terminationHandler = { [weak self] process in
+            NSLog("[Server] The backend ended with code %d", process.terminationStatus)
+            DispatchQueue.main.async { self?.processEnded(process) }
+        }
+        do { try process.run() } catch {
+            throw ServerStartError.failed("VibeRouter could not start its server: \(error.localizedDescription)")
+        }
+        LocalProcess.save(process.processIdentifier, to: backendPIDFile)
+        self.process = process
+
+        let health = URL(string: "http://127.0.0.1:\(backendPort)/healthz")!
+        LocalProcess.wait(upTo: Timing.readinessTimeout) {
+            !process.isRunning || stopRequests.current != stopCount || Self.answers(health)
+        }
+        guard process.isRunning, stopRequests.current == stopCount else {
+            stopProcess()
+            throw Self.stoppedDuringStart
+        }
+        guard Self.answers(health) else {
+            stopProcess()
+            throw ServerStartError.failed("VibeRouter's server did not answer within \(Int(Timing.readinessTimeout)) seconds. Start it again.")
+        }
+        return process
+    }
+
+    private static func answers(_ url: URL) -> Bool {
+        var request = URLRequest(url: url, timeoutInterval: 2)
+        request.httpMethod = "HEAD"
+        let done = DispatchSemaphore(value: 0)
+        var status = 0
+        AppHTTP.session.dataTask(with: request) { _, response, _ in
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            done.signal()
+        }.resume()
+        done.wait()
+        return status == 200
+    }
+
+    private func processEnded(_ ended: Process) {
+        guard isRunning else { return }
+        processQueue.async { [self] in
+            // `stopProcess` clears it first, so a process that is still here ended by itself.
+            guard process === ended else { return }
+            process = nil
+            try? FileManager.default.removeItem(at: backendPIDFile)
+            DispatchQueue.main.async { [self] in
+                isRunning = false
+                NotificationCenter.default.post(name: .serverStatusChanged, object: nil)
+                onUnexpectedStop?()
+            }
+        }
+    }
+
     func stop(completion: (() -> Void)? = nil) {
-        guard let process = process else {
-            DispatchQueue.main.async {
-                self.isRunning = false
-                NotificationCenter.default.post(name: .serverStatusChanged, object: nil)
-                completion?()
-            }
-            return
-        }
-        
-        let pid = process.processIdentifier
-        addLog("Stopping server (PID: \(pid))...")
-        processQueue.async { [weak self] in
-            guard let self = self else { return }
-            
-            // First try graceful termination (SIGTERM)
-            process.terminate()
-            
-            // Wait up to configured interval for graceful termination
-            let deadline = Date().addingTimeInterval(Timing.gracefulTerminationTimeout)
-            while process.isRunning && Date() < deadline {
-                Thread.sleep(forTimeInterval: Timing.terminationPollInterval)
-            }
-            
-            // If still running, force kill (SIGKILL)
-            if process.isRunning {
-                self.addLog("⚠️ Server didn't stop gracefully, force killing...")
-                kill(pid, SIGKILL)
-            }
-            
-            process.waitUntilExit()
-            
-            DispatchQueue.main.async {
-                self.process = nil
-                self.isRunning = false
-                self.activeConfigPath = ""
-                self.addLog("✓ Server stopped")
+        stopRequests.add()
+        processQueue.async { [self] in
+            stopProcess()
+            DispatchQueue.main.async { [self] in
+                isRunning = false
                 NotificationCenter.default.post(name: .serverStatusChanged, object: nil)
                 completion?()
             }
         }
     }
-    
+
+    private func stopProcess() {
+        guard let process else { return }
+        self.process = nil
+        if process.isRunning { LocalProcess.stop(process.processIdentifier, grace: Timing.backendStopGrace) { process.isRunning } }
+        try? FileManager.default.removeItem(at: backendPIDFile)
+    }
+
+    private var backendExecutable: URL? {
+        guard let url = resources?.appendingPathComponent("cli-proxy-api-plus"),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
+    }
+
+    private var backendPIDFile: URL { directory.appendingPathComponent("backend.pid") }
+    private var loginPIDFile: URL { directory.appendingPathComponent("login.pid") }
+
+    /// Ends the sign-in that is waiting for the browser.
+    func cancelSignIn() {
+        activeAuthTask?.cancel()
+        activeAuthTask = nil
+        authQueue.async { [self] in stopAuthProcess() }
+    }
+
     /// With `opensBrowser: false` the OAuth URL is handed to `onAuthURL` instead of the default browser.
     func runAuthCommand(
         _ command: AuthCommand,
@@ -384,11 +348,10 @@ class ServerManager: ObservableObject {
         onAuthURL: ((String) -> Void)? = nil,
         completion: @escaping (Bool, String) -> Void
     ) {
-        terminateActiveAuthProcessIfNeeded(reason: "starting a new auth attempt")
-        cleanupStaleAuthProcesses()
+        cancelSignIn()
 
         if command.kiroOrganization != nil || command == .kiroLogin || command == .kiroGoogleLogin || command == .kiroGitHubLogin {
-            Task {
+            activeAuthTask = Task {
                 let result: ConfiguredAccountImportResult
                 if let organization = command.kiroOrganization {
                     result = await KiroAWSAuth.addAccount(region: organization.region, startURL: organization.startURL,
@@ -431,32 +394,34 @@ class ServerManager: ObservableObject {
             return
         }
 
-        // Use bundled binary from app bundle
-        guard let resourcePath = Bundle.main.resourcePath else {
-            completion(false, "Could not find resource path")
+        guard let executable = backendExecutable else {
+            completion(false, "Part of VibeRouter is missing. Install it again.")
             return
         }
-        
-        let bundledPath = (resourcePath as NSString).appendingPathComponent("cli-proxy-api-plus")
-        guard FileManager.default.fileExists(atPath: bundledPath) else {
-            completion(false, "Binary not found at \(bundledPath)")
-            return
+        let states = enabledProviders
+        authQueue.async { [self] in
+            startLogin(command, flag: loginFlag, executable: executable, enabledProviderStates: states,
+                       opensBrowser: opensBrowser, onAuthURL: onAuthURL, completion: AuthCompletionBox(completion: completion))
         }
-        
+    }
+
+    /// Runs on `authQueue`, because preparing the configuration can take seconds.
+    private func startLogin(
+        _ command: AuthCommand, flag loginFlag: String, executable: URL, enabledProviderStates: [String: Bool],
+        opensBrowser: Bool, onAuthURL: ((String) -> Void)?, completion completionOnce: AuthCompletionBox
+    ) {
         let authProcess = Process()
-        authProcess.executableURL = URL(fileURLWithPath: bundledPath)
-        
-        let configPath = getConfigPath()
-        guard !configPath.isEmpty else {
-            completion(false, configErrorMessage ?? "Could not resolve config path")
-            return
-        }
-        
+        authProcess.executableURL = executable
+
         let loginStaging: AuthLoginStaging
         do {
-            loginStaging = try AuthLoginStaging(configPath: configPath, targetDirectory: authDirectoryURL())
+            let configPath = try currentConfigPath(enabledProviderStates: enabledProviderStates)
+            loginStaging = try AuthLoginStaging(configPath: configPath, targetDirectory: directory)
+        } catch ServerStartError.failed(let message) {
+            completionOnce.finish(false, message)
+            return
         } catch {
-            completion(false, error.localizedDescription)
+            completionOnce.finish(false, error.localizedDescription)
             return
         }
         authProcess.arguments = ["--config", loginStaging.configURL.path, "-\(loginFlag)"]
@@ -502,7 +467,7 @@ class ServerManager: ObservableObject {
             }
         }
         
-        // Capture all provider output (not just Copilot) for diagnostics / device codes.
+        // Capture all provider output for diagnostics.
         outputPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
@@ -517,9 +482,6 @@ class ServerManager: ObservableObject {
                    authURLReported.claim()
                 {
                     DispatchQueue.main.async { onAuthURL(url) }
-                }
-                if case .copilotLogin = command {
-                    NSLog("[Auth] Copilot output: %@", str)
                 }
             }
         }
@@ -537,12 +499,10 @@ class ServerManager: ObservableObject {
         // Set environment to inherit from parent
         authProcess.environment = ProcessInfo.processInfo.environment
 
-        let completionOnce = AuthCompletionBox(completion: completion)
-
         authProcess.terminationHandler = { [weak self] process in
             let exitCode = process.terminationStatus
             NSLog("[Auth] Process terminated with exit code: %d", exitCode)
-            self?.clearActiveAuthProcess(process)
+            self?.authProcessEnded(process)
             outputPipe.fileHandleForReading.readabilityHandler = nil
             errorPipe.fileHandleForReading.readabilityHandler = nil
 
@@ -592,32 +552,17 @@ class ServerManager: ObservableObject {
         }
         
         do {
-            NSLog("[Auth] Starting process: %@ with args: %@", bundledPath, authProcess.arguments?.joined(separator: " ") ?? "none")
+            NSLog("[Auth] Starting process: %@ with args: %@", executable.path, authProcess.arguments?.joined(separator: " ") ?? "none")
             activeAuthProcess = authProcess
             try authProcess.run()
-            addLog(opensBrowser
-                ? "✓ Authentication process started (PID: \(authProcess.processIdentifier)) - browser should open shortly"
-                : "✓ Authentication process started (PID: \(authProcess.processIdentifier)) - waiting for login link")
+            LocalProcess.save(authProcess.processIdentifier, to: loginPIDFile)
             NSLog("[Auth] Process started with PID: %d", authProcess.processIdentifier)
 
-            // Early UX for Copilot device code only — final success still waits for credentials.
-            if case .copilotLogin = command {
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 2.0) {
-                    guard authProcess.isRunning else { return }
-                    if let code = Self.extractCopilotDeviceCode(from: capture.text) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(code, forType: .string)
-                        NSLog("[Auth] Copilot device code ready: %@", code)
-                    }
-                }
-            }
-
             // Hard timeout so Settings cannot spin forever if the browser is abandoned.
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10 * 60) { [weak self] in
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10 * 60) { 
                 guard authProcess.isRunning else { return }
                 NSLog("[Auth] Login timed out after 10 minutes — terminating")
                 authProcess.terminate()
-                self?.clearActiveAuthProcess(authProcess)
                 completionOnce.finish(
                     false,
                     "Authentication timed out after 10 minutes. Complete the browser login sooner, or try again."
@@ -625,7 +570,7 @@ class ServerManager: ObservableObject {
             }
         } catch {
             loginStaging.cleanup()
-            clearActiveAuthProcess(authProcess)
+            activeAuthProcess = nil
             NSLog("[Auth] Failed to start: %@", error.localizedDescription)
             completionOnce.finish(false, "Failed to start auth process: \(error.localizedDescription)")
         }
@@ -674,111 +619,32 @@ class ServerManager: ObservableObject {
         return nil
     }
 
-    private static func extractCopilotDeviceCode(from text: String) -> String? {
-        if let codeRange = text.range(of: "enter the code: "),
-           let endRange = text[codeRange.upperBound...].range(of: "\n")
-        {
-            let code = String(text[codeRange.upperBound..<endRange.lowerBound])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !code.isEmpty { return code }
-        }
-        for line in text.components(separatedBy: "\n") where line.contains("enter the code:") {
-            let parts = line.components(separatedBy: "enter the code:")
-            if parts.count > 1 {
-                let code = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !code.isEmpty { return code }
-            }
-        }
-        return nil
-    }
-
-    private func terminateActiveAuthProcessIfNeeded(reason: String) {
-        guard let authProcess = activeAuthProcess else {
-            return
-        }
-
-        if authProcess.isRunning {
-            addLog("⚠️ Terminating previous auth process (\(authProcess.processIdentifier)) before retry: \(reason)")
-            authProcess.terminate()
-
-            let deadline = Date().addingTimeInterval(Timing.gracefulTerminationTimeout)
-            while authProcess.isRunning && Date() < deadline {
-                Thread.sleep(forTimeInterval: Timing.terminationPollInterval)
-            }
-
-            if authProcess.isRunning {
-                kill(authProcess.processIdentifier, SIGKILL)
-            }
-        }
-
-        activeAuthProcess = nil
-    }
-
-    private func clearActiveAuthProcess(_ process: Process) {
-        if activeAuthProcess === process {
+    /// Ends a login that is still waiting, from this run or an earlier one. It would hold the callback port.
+    private func stopAuthProcess() {
+        if let authProcess = activeAuthProcess {
             activeAuthProcess = nil
-        }
-    }
-
-    private func cleanupStaleAuthProcesses() {
-        let backendPID = process?.processIdentifier
-        let patterns = [
-            "cli-proxy-api-plus.*-claude-login",
-            "cli-proxy-api-plus.*-codex-login",
-            "cli-proxy-api-plus.*-github-copilot-login",
-            "cli-proxy-api-plus.*-qwen-login",
-            "cli-proxy-api-plus.*-antigravity-login",
-            "cli-proxy-api-plus.*-kiro-login",
-            "cli-proxy-api-plus.*-kiro-import",
-            "cli-proxy-api-plus.*-xai-login",
-            "cli-proxy-api-plus.* -login"
-        ]
-
-        for pattern in patterns {
-            let checkTask = Process()
-            checkTask.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-            checkTask.arguments = ["-f", pattern]
-
-            let outputPipe = Pipe()
-            checkTask.standardOutput = outputPipe
-            checkTask.standardError = Pipe()
-
-            do {
-                try checkTask.run()
-                checkTask.waitUntilExit()
-                guard checkTask.terminationStatus == 0 else {
-                    continue
-                }
-
-                let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let output = String(data: data, encoding: .utf8) ?? ""
-                let pids = output.components(separatedBy: .newlines).compactMap { Int32($0) }
-
-                for pid in pids {
-                    if pid == backendPID {
-                        continue
-                    }
-                    kill(pid, SIGKILL)
-                    addLog("⚠️ Cleaned up stale auth listener process: \(pid)")
-                }
-            } catch {
-                // best-effort cleanup only
+            if authProcess.isRunning {
+                NSLog("[Auth] Ending the previous login")
+                LocalProcess.stop(authProcess.processIdentifier, grace: 2) { authProcess.isRunning }
             }
+            try? FileManager.default.removeItem(at: loginPIDFile)
+        } else if let executable = backendExecutable {
+            LocalProcess.stopLeftover(recordedIn: loginPIDFile, executable: executable)
         }
     }
-    
+
+    private func authProcessEnded(_ process: Process) {
+        authQueue.async { [self] in
+            guard activeAuthProcess === process else { return }
+            activeAuthProcess = nil
+            try? FileManager.default.removeItem(at: loginPIDFile)
+        }
+    }
+
     private func addLog(_ message: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            
-            let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
-            let logLine = "[\(timestamp)] \(message)"
-            
-            self.logBuffer.append(logLine)
-            self.onLogUpdate?(self.logBuffer.elements())
-        }
+        NSLog("[Server] %@", message)
     }
-    
+
     /// Saves a Z.AI API key to the auth directory
     func saveZaiApiKey(_ apiKey: String, completion: @escaping (Bool, String) -> Void) {
         credentialMutationQueue.async { [weak self] in
@@ -888,7 +754,7 @@ class ServerManager: ObservableObject {
                 return
             }
             self.isDiscoveringModels = true
-            let mergedConfigPath = self.authDirectoryURL().appendingPathComponent(CustomProviderConstants.mergedConfigFilename).path
+            let mergedConfigPath = self.configStore.runtimeURL.path
             let baseRoot = try? self.loadBaseConfigRoot().get().root
             let runtimeResult = self.loadYAMLDictionary(atPath: mergedConfigPath)
             let optedOut = baseRoot.map(ProviderModelDiscovery.optedOutProviderIDs) ?? []
@@ -921,20 +787,6 @@ class ServerManager: ObservableObject {
                 }
             }
         }
-    }
-
-    /// Re-compose the config after the management-console password preference changes.
-    ///
-    /// `AppSettings.requireManagementPassword` is read at compose time and baked into the
-    /// merged config as `remote-management.disable-auth`. That file is only rewritten
-    /// during a config update, so without this the user would flip the switch in Settings
-    /// and still meet the old gate. Callers set the preference first (the SwiftUI binding
-    /// does), then call this.
-    func applyManagementAuthChange() {
-        addLog(AppSettings.shared.requireManagementPassword
-            ? "✓ Management console now requires a password"
-            : "⚠️ Management console password disabled (local access only)")
-        requestConfigUpdate()
     }
 
     func handleObservedConfigInputsChanged() {
@@ -1013,179 +865,97 @@ class ServerManager: ObservableObject {
         }
     }
     
-    /// Returns the config path to use, merging the base config with provider state and API-key auth files.
-    func getConfigPath() -> String {
-        switch resolveConfigPath() {
+    /// Writes the configuration the backend runs with and returns its path.
+    private func currentConfigPath(enabledProviderStates: [String: Bool]) throws -> String {
+        // The same queue as `requestConfigUpdate`, so two of them never write at once.
+        switch configResolutionQueue.sync(execute: { resolveConfigPath(enabledProviderStates: enabledProviderStates) }) {
         case .success(let path):
             clearConfigError()
             return path
         case .failure(let error):
             publishConfigError(error.message)
-            return ""
+            throw ServerStartError.failed(error.message)
         }
-    }
-
-    private func resolveConfigPath() -> Result<String, ConfigResolutionFailure> {
-        resolveConfigPath(enabledProviderStates: enabledProviders)
     }
 
     private func resolveConfigPath(
         enabledProviderStates: [String: Bool]
     ) -> Result<String, ConfigResolutionFailure> {
-        guard bundledConfigPath() != nil else {
-            return .failure(ConfigResolutionFailure(message: "Could not locate the bundled config.yaml in the app bundle."))
-        }
-        let baseConfigResult = loadBaseConfigRoot()
-        guard case .success(let baseConfig) = baseConfigResult else {
-            if case .failure(let error) = baseConfigResult {
-                return .failure(error)
+        do {
+            // Looking for a Kiro login can wait for kiro-cli, so it comes before the file is read.
+            let kiroModelIDs = (enabledProviderStates["kiro"] ?? true) && KiroDirectProvider.hasCredentials()
+                ? KiroDirectProvider.advertisedModelIDs : []
+            let base = try loadBaseConfigRoot().get()
+            let inputs = configInputs(base: base.root, kiroModelIDs: kiroModelIDs, enabledProviderStates: enabledProviderStates)
+            for removed in try configStore.captureConsoleEdits(base: base.root, inputs: inputs) {
+                disableStoredKey(removed.key, provider: removed.provider)
             }
-            return .failure(ConfigResolutionFailure(message: "Could not load the base configuration."))
+            // The console's edits are part of the base now.
+            let edited = try loadBaseConfigRoot().get()
+            try configStore.write(ConfigComposer.runtimeRoot(
+                base: edited.root, overlay: edited.overlay,
+                inputs: configInputs(base: edited.root, kiroModelIDs: kiroModelIDs, enabledProviderStates: enabledProviderStates)
+            ))
+            return .success(configStore.runtimeURL.path)
+        } catch let failure as ConfigResolutionFailure {
+            return .failure(failure)
+        } catch {
+            return .failure(ConfigResolutionFailure(
+                message: "VibeRouter could not save its settings in \(configStore.directory.path): \(error.localizedDescription)"
+            ))
         }
-        
-        let authDir = authDirectoryURL()
-        let zaiApiKeys = loadZaiAPIKeys()
-        let customAuthRecords = loadCustomProviderCredentialRecords()
-        let managedCustomProviders = ConfigComposer.parseCustomProviders(
-            from: baseConfig.root,
-            reservedProviderIDs: ProviderCatalog.reservedCustomProviderKeys
-        )
-        let disabledProviders = ProviderCatalog.oauthProviderKeys.compactMap { serviceKey, oauthKey in
-            isProviderEnabled(
-                serviceKey,
-                baseConfigRoot: baseConfig.root,
-                enabledProviderStates: enabledProviderStates
-            ) ? nil : oauthKey
+    }
+
+    private func configInputs(
+        base: [String: Any], kiroModelIDs: [String], enabledProviderStates: [String: Bool]
+    ) -> RuntimeConfigInputs {
+        let isEnabled = { [self] (key: String) in
+            isProviderEnabled(key, baseConfigRoot: base, enabledProviderStates: enabledProviderStates)
         }
-        let disabledCustomProviderIDs = Set(managedCustomProviders.map { $0.id }).filter {
-            !isProviderEnabled(
-                $0,
-                baseConfigRoot: baseConfig.root,
-                enabledProviderStates: enabledProviderStates
-            )
-        }
-        var mergedRoot = ConfigComposer.composeRuntimeConfig(
-            baseRoot: baseConfig.root,
+        let customProviderIDs = ConfigComposer.parseCustomProviders(
+            from: base, reservedProviderIDs: ProviderCatalog.reservedCustomProviderKeys
+        ).map(\.id)
+        return RuntimeConfigInputs(
             reservedCustomProviderKeys: ProviderCatalog.reservedCustomProviderKeys,
-            disabledCustomProviderIDs: disabledCustomProviderIDs,
-            disabledOAuthProviderKeys: disabledProviders,
-            zaiAPIKeys: zaiApiKeys,
-            customProviderAuthRecords: customAuthRecords.map {
+            disabledCustomProviderIDs: Set(customProviderIDs.filter { !isEnabled($0) }),
+            disabledOAuthProviderKeys: ProviderCatalog.oauthProviderKeys.compactMap { isEnabled($0.key) ? nil : $0.value },
+            zaiAPIKeys: loadZaiAPIKeys(),
+            customProviderAuthRecords: loadCustomProviderCredentialRecords().map {
                 ConfigProviderAuthRecord(
                     providerID: $0.providerID,
                     apiKey: OpenCodeConsoleSession.bearer(stored: $0.apiKey, providerID: $0.providerID),
                     isDisabled: $0.isDisabled
                 )
             },
-            includeManagedZAIProvider: isProviderEnabled(
-                ProviderCatalog.managedZAIProviderName,
-                baseConfigRoot: baseConfig.root,
-                enabledProviderStates: enabledProviderStates
-            ),
-            managedZAIProviderName: ProviderCatalog.managedZAIProviderName
+            includeManagedZAIProvider: isEnabled(ProviderCatalog.managedZAIProviderName),
+            kiroModelIDs: isEnabled("kiro") ? kiroModelIDs : [],
+            proxyPort: ProxyPorts.client,
+            localAPIKey: LocalAPIKey.current,
+            ownAccessKeys: [LocalAPIKey.current] + (LocalAPIKey.acceptsLegacyShared ? [LocalAPIKey.legacyShared] : []),
+            discoveredModels: ProviderModelDiscovery.load(),
+            managementKey: ManagementCredentials.secretKey
         )
-
-        // Kiro is served by ThinkingProxy (8317). Listing it in the backend lets
-        // the console, the OpenAI routes, and model failover reach it.
-        let kiroModels = isProviderEnabled("kiro", baseConfigRoot: baseConfig.root, enabledProviderStates: enabledProviderStates)
-            && KiroDirectProvider.hasCredentials()
-            ? KiroDirectProvider.advertisedModelIDs : []
-        mergedRoot = ConfigComposer.settingKiroBridge(in: mergedRoot, modelIDs: kiroModels, proxyPort: 8317)
-        mergedRoot = ProviderModelDiscovery.applying(
-            ProviderModelDiscovery.load(),
-            to: mergedRoot,
-            optedOut: ProviderModelDiscovery.optedOutProviderIDs(in: baseConfig.root)
-        )
-
-        let mergedConfigPath = authDir.appendingPathComponent(CustomProviderConstants.mergedConfigFilename)
-        if case .success(let existingRuntimeRoot) = loadYAMLDictionary(atPath: mergedConfigPath.path) {
-            mergedRoot = ConfigComposer.preservingRuntimeEditableTopLevelKeys(
-                in: mergedRoot,
-                from: existingRuntimeRoot
-            )
-        }
-
-        // Management UI requires a non-empty secret-key; empty → 404 "Management API not found".
-        // The console is loopback-only, so the password gate is opt-in (Settings).
-        ConfigComposer.ensureManagementSecretKey(
-            in: &mergedRoot,
-            plaintextKey: ManagementCredentials.secretKey,
-            requireAuth: AppSettings.shared.requireManagementPassword
-        )
-
-        do {
-            try FileManager.default.createDirectory(at: authDir, withIntermediateDirectories: true)
-            let mergedContent = try Yams.dump(object: mergedRoot)
-            try mergedContent.write(to: mergedConfigPath, atomically: true, encoding: String.Encoding.utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: mergedConfigPath.path)
-            return .success(mergedConfigPath.path)
-        } catch {
-            return .failure(
-                ConfigResolutionFailure(
-                    message: "Failed to write merged config to \(mergedConfigPath.path): \(error.localizedDescription)"
-                )
-            )
-        }
     }
-    
-    func getLogs() -> [String] {
-        return logBuffer.elements()
-    }
-    
-    /// Kill any orphaned cli-proxy-api-plus processes that might be running
-    private func killOrphanedProcesses() {
-        // First check if any processes exist using pgrep
-        let checkTask = Process()
-        checkTask.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        checkTask.arguments = ["-f", "cli-proxy-api-plus"]
-        
-        let outputPipe = Pipe()
-        checkTask.standardOutput = outputPipe
-        checkTask.standardError = Pipe() // Suppress errors
-        
-        do {
-            try checkTask.run()
-            checkTask.waitUntilExit()
-            
-            // If pgrep found processes (exit code 0), kill them
-            if checkTask.terminationStatus == 0 {
-                let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let output = String(data: data, encoding: .utf8) ?? ""
-                let pids = output.components(separatedBy: .newlines).filter { !$0.isEmpty }
-                
-                if !pids.isEmpty {
-                    addLog("⚠️ Found orphaned server process(es): \(pids.joined(separator: ", "))")
-                    
-                    // Now kill them
-                    let killTask = Process()
-                    killTask.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-                    killTask.arguments = ["-9", "-f", "cli-proxy-api-plus"]
-                    
-                    try killTask.run()
-                    killTask.waitUntilExit()
-                    
-                    // Wait a moment for cleanup
-                    Thread.sleep(forTimeInterval: 0.5)
-                    addLog("✓ Cleaned up orphaned processes")
-                }
+
+    /// The console removed a key that the app keeps in its own file. Off rather than deleted, so
+    /// the user can turn it on again in Settings.
+    private func disableStoredKey(_ key: String, provider: String) {
+        for record in loadCustomProviderCredentialRecords() where record.providerID == provider
+            && !record.isDisabled && OpenCodeConsoleSession.bearer(stored: record.apiKey, providerID: provider) == key {
+            do {
+                try customProviderCredentialStore.setDisabled(providerID: provider, apiKey: record.apiKey, isDisabled: true)
+                NSLog("[Server] Turned off a key for %@ that was removed in the console", provider)
+            } catch {
+                NSLog("[Server] Could not turn off a key for %@: %@", provider, error.localizedDescription)
             }
-            // Exit code 1 means no processes found - this is fine, no need to log
-        } catch {
-            // Silently fail - this is not critical
         }
+        reloadCustomProviders()
     }
-    
+
     private func bundledConfigPath() -> String? {
-        guard let resourcePath = Bundle.main.resourcePath else {
-            return nil
-        }
-        return (resourcePath as NSString).appendingPathComponent("config.yaml")
+        resources?.appendingPathComponent("config.yaml").path
     }
-    
-    private func authDirectoryURL() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cli-proxy-api")
-    }
-    
+
     private func loadBaseConfigRoot() -> Result<LoadedBaseConfig, ConfigResolutionFailure> {
         guard let bundledConfigPath = bundledConfigPath() else {
             return .failure(ConfigResolutionFailure(message: "Could not locate the bundled config.yaml in the app bundle."))
@@ -1198,11 +968,12 @@ class ServerManager: ObservableObject {
             return .failure(ConfigResolutionFailure(message: "Could not load the bundled config at \(bundledConfigPath)."))
         }
         
-        let userConfigPath = authDirectoryURL()
+        let overlay = configStore.overlay
+        let userConfigPath = directory
             .appendingPathComponent(CustomProviderConstants.userConfigFilename)
             .path
         guard FileManager.default.fileExists(atPath: userConfigPath) else {
-            return validatedLoadedBaseConfig(root: bundledRoot, isUserConfig: false)
+            return validatedLoadedBaseConfig(root: bundledRoot, overlay: overlay)
         }
         
         let userRootResult = loadYAMLDictionary(atPath: userConfigPath)
@@ -1218,7 +989,7 @@ class ServerManager: ObservableObject {
             userRoot: userRoot
         )
         
-        return validatedLoadedBaseConfig(root: mergedRoot, isUserConfig: true)
+        return validatedLoadedBaseConfig(root: mergedRoot, overlay: overlay)
     }
     
     private func loadYAMLDictionary(atPath path: String) -> Result<[String: Any], ConfigResolutionFailure> {
@@ -1238,7 +1009,7 @@ class ServerManager: ObservableObject {
 
     private func validatedLoadedBaseConfig(
         root: [String: Any],
-        isUserConfig: Bool
+        overlay: [String: Any]
     ) -> Result<LoadedBaseConfig, ConfigResolutionFailure> {
         let validationErrors = ConfigComposer.validateCustomProviders(
             in: root,
@@ -1251,12 +1022,21 @@ class ServerManager: ObservableObject {
                 )
             )
         }
-        return .success(LoadedBaseConfig(root: root, isUserConfig: isUserConfig))
+        var overlay = overlay
+        var edited = ConsoleSettings.applying(overlay, to: root)
+        let problems = ConfigComposer.validateCustomProviders(in: edited, reservedProviderIDs: ProviderCatalog.reservedCustomProviderKeys)
+        if !problems.isEmpty {
+            // A provider the console saved half-finished must not keep everything else from starting.
+            NSLog("[Server] Leaving out the providers from the console: %@", problems.joined(separator: " "))
+            overlay[ConsoleSettings.providersKey] = nil
+            edited = ConsoleSettings.applying(overlay, to: root)
+        }
+        return .success(LoadedBaseConfig(root: edited, overlay: overlay))
     }
 
     private func currentObservedConfigInputsFingerprint() -> String {
         ConfigInputFingerprint.compute(
-            in: authDirectoryURL(),
+            in: directory,
             userConfigFilename: CustomProviderConstants.userConfigFilename
         )
     }
@@ -1393,11 +1173,6 @@ class ServerManager: ObservableObject {
     private func beginConfigUpdateEvaluation() {
         assert(Thread.isMainThread, "beginConfigUpdateEvaluation must run on the main thread")
 
-        guard !isRestartingForConfigUpdate else {
-            hasPendingConfigUpdate = true
-            return
-        }
-
         guard !isResolvingConfigUpdate else {
             hasPendingConfigUpdate = true
             return
@@ -1429,29 +1204,14 @@ class ServerManager: ObservableObject {
             return
         }
 
-        let configPath: String
         switch result {
-        case .success(let resolvedPath):
+        case .success:
             clearConfigError()
-            configPath = resolvedPath
         case .failure(let error):
             publishConfigError(error.message)
             return
         }
 
-        let shouldRestart = isRunning && !activeConfigPath.isEmpty && activeConfigPath != configPath
-        if shouldRestart {
-            isRestartingForConfigUpdate = true
-            hasPendingConfigUpdate = false
-            addLog("Config path changed; restarting server")
-            stop { [weak self] in
-                self?.start { [weak self] _ in
-                    self?.finishConfigUpdateRestart()
-                }
-            }
-            return
-        }
-        
         if isRunning {
             addLog("Config updated (hot reload)")
             // Picks up a provider or key added by this update; cached lists are not refetched.
@@ -1459,14 +1219,6 @@ class ServerManager: ObservableObject {
         }
     }
     
-    private func finishConfigUpdateRestart() {
-        isRestartingForConfigUpdate = false
-        guard hasPendingConfigUpdate else {
-            return
-        }
-        hasPendingConfigUpdate = false
-        requestConfigUpdate()
-    }
 }
 
 enum AuthCommand: Equatable {

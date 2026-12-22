@@ -2,6 +2,22 @@ import XCTest
 @testable import CLIProxyMenuBar
 
 final class ProviderWiringTests: XCTestCase {
+    /// `#filePath` may be relative, and the test script compiles a copy of this file elsewhere, so
+    /// look upwards from both this file and the working directory.
+    private static func source(_ name: String) throws -> String {
+        for start in [URL(fileURLWithPath: #filePath), URL(fileURLWithPath: FileManager.default.currentDirectoryPath)] {
+            var folder = start
+            while folder.path != "/" {
+                for candidate in ["Sources/\(name)", "src/Sources/\(name)"] {
+                    let file = folder.appendingPathComponent(candidate)
+                    if FileManager.default.fileExists(atPath: file.path) { return try String(contentsOf: file, encoding: .utf8) }
+                }
+                folder.deleteLastPathComponent()
+            }
+        }
+        throw CocoaError(.fileReadNoSuchFile)
+    }
+
     func testOpenCodeGoWindowsMapZenUsagePayload() {
         let json = """
         {"usage":{"rolling":{"status":"ok","percent":0,"resetsAt":"2026-08-30T01:04:17.875Z"},
@@ -57,6 +73,9 @@ final class ProviderWiringTests: XCTestCase {
             OpenCodeConsoleSession.bearer(stored: "sk-other", providerID: "other", databaseURL: missing),
             "sk-other"
         )
+        XCTAssertTrue(OpenCodeConsoleSession.isStandaloneAPIKey("oc_sk_abc"))
+        XCTAssertTrue(OpenCodeConsoleSession.isStandaloneAPIKey("sk-abc"))
+        XCTAssertFalse(OpenCodeConsoleSession.isStandaloneAPIKey("st_abc"))
         XCTAssertEqual(
             NativeUsageFetcher.openCodeGoHTTPError(
                 statusCode: 401,
@@ -122,16 +141,12 @@ final class ProviderWiringTests: XCTestCase {
 
     func testCloudCodeUsedPercentFromRemainingFraction() {
         // Live Antigravity summary: remainingFraction 0.948… → ~5% used (not 95%).
-        XCTAssertEqual(
-            NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: 0.94835293),
-            5.164707,
-            accuracy: 0.01
-        )
-        XCTAssertEqual(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: 1), 0, accuracy: 0.01)
-        XCTAssertEqual(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: 0), 100, accuracy: 0.01)
-        XCTAssertEqual(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: nil), 0, accuracy: 0.01)
+        XCTAssertEqual(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: 0.94835293) ?? -1, 5.164707, accuracy: 0.01)
+        XCTAssertEqual(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: 1), 0)
+        XCTAssertEqual(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: 0), 100)
+        XCTAssertNil(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: nil), "Missing is unknown, not full")
         // Remaining reported as 0…100 percent.
-        XCTAssertEqual(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: 95), 5, accuracy: 0.01)
+        XCTAssertEqual(NativeUsageFetcher.cloudCodeUsedPercent(remainingFraction: 95), 5)
         XCTAssertEqual(
             NativeUsageFetcher.cloudCodeBucketTitle("Weekly Limit Remaining"),
             "Weekly Limit"
@@ -340,17 +355,19 @@ final class ProviderWiringTests: XCTestCase {
                 ),
             ]
         )
-        XCTAssertEqual(snapshot.headlineUsedPercent() ?? -1, 97.27, accuracy: 0.05)
+        let beforeReset = Date(timeIntervalSince1970: 1_792_500_000)
+        XCTAssertEqual(snapshot.headlineUsedPercent(at: beforeReset) ?? -1, 97.27, accuracy: 0.05)
     }
 
     func testHeadlineTreatsElapsedResetAsRefilled() {
-        let past = Date().addingTimeInterval(-60)
+        let reset = Date(timeIntervalSince1970: 1_792_500_000)
         let snapshot = ProviderUsageSnapshot(
             id: "acct",
             providerID: "antigravity",
-            windows: [RateWindow(usedPercent: 100, windowMinutes: 300, resetsAt: past)]
+            windows: [RateWindow(usedPercent: 100, windowMinutes: 300, resetsAt: reset)]
         )
-        XCTAssertEqual(snapshot.headlineUsedPercent(), 0)
+        XCTAssertEqual(snapshot.headlineUsedPercent(at: reset.addingTimeInterval(-60)), 100)
+        XCTAssertEqual(snapshot.headlineUsedPercent(at: reset.addingTimeInterval(60)), 0)
     }
 
     func testCodexWindowLabelUsesDurationNotRole() {
@@ -455,7 +472,7 @@ final class ProviderWiringTests: XCTestCase {
     func testTokenRefreshGraceIntervalIsPositive() {
         XCTAssertGreaterThan(TokenRefreshService.graceInterval, 0)
         XCTAssertGreaterThanOrEqual(TokenRefreshService.graceInterval, 5 * 60)
-        XCTAssertLessThanOrEqual(TokenRefreshService.pollInterval, TokenRefreshService.graceInterval)
+        XCTAssertGreaterThanOrEqual(TokenRefreshService.graceInterval, TokenRefreshService.pollInterval)
     }
 
     func testOpenCodeGoIsNotReservedSoItAppearsAsCustomProvider() {
@@ -498,7 +515,9 @@ final class ProviderWiringTests: XCTestCase {
         XCTAssertNil(ServiceType.qwen.usageProviderID)
     }
 
-    func testConfiguredAccountDiscoveryDoesNotCrashForAllProviders() {
+    /// Opt-in: it reads the logins and the Keychain of the Mac it runs on.
+    func testConfiguredAccountDiscoveryDoesNotCrashForAllProviders() throws {
+        guard ProcessInfo.processInfo.environment["VIBE_REAL_DATA"] == "1" else { throw XCTSkip("VIBE_REAL_DATA not set") }
         for serviceType in ServiceType.allCases {
             _ = ConfiguredAccountDiscovery.discover(for: serviceType)
         }
@@ -510,11 +529,7 @@ final class ProviderWiringTests: XCTestCase {
     }
 
     func testConfiguredAccountDiscoveryIncludesZaiAndOpenCodeKinds() throws {
-        let discoveryURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/ConfiguredAccountDiscovery.swift")
-        let contents = try String(contentsOf: discoveryURL, encoding: .utf8)
+        let contents = try Self.source("ConfiguredAccountDiscovery.swift")
         XCTAssertTrue(contents.contains("discoverZai"))
         XCTAssertTrue(contents.contains("discoverOpenCodeCustomProviders"))
         XCTAssertTrue(contents.contains("zaiAPIKey"))
@@ -527,20 +542,12 @@ final class ProviderWiringTests: XCTestCase {
     }
 
     func testSourcesUseNativeUsageFetcher() throws {
-        let usageStoreURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/UsageStore.swift")
-        let contents = try String(contentsOf: usageStoreURL, encoding: .utf8)
+        let contents = try Self.source("UsageStore.swift")
         XCTAssertTrue(contents.contains("NativeUsageFetcher"))
     }
 
     func testNativeUsageFetcherImplementsAntigravityKiroAndGrok() throws {
-        let fetcherURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/NativeUsageFetcher.swift")
-        let contents = try String(contentsOf: fetcherURL, encoding: .utf8)
+        let contents = try Self.source("NativeUsageFetcher.swift")
         XCTAssertTrue(contents.contains("fetchKiroUsage"))
         XCTAssertTrue(contents.contains("mapCloudCodeBucket"))
         XCTAssertTrue(contents.contains("parseGrokBillingResponse"))
@@ -548,11 +555,7 @@ final class ProviderWiringTests: XCTestCase {
     }
 
     func testUsageStoreTracksUsagePerAccount() throws {
-        let usageStoreURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/UsageStore.swift")
-        let contents = try String(contentsOf: usageStoreURL, encoding: .utf8)
+        let contents = try Self.source("UsageStore.swift")
         XCTAssertTrue(contents.contains("usageByAccountID"))
         XCTAssertFalse(contents.contains(".first(where:"))
     }
@@ -581,7 +584,7 @@ final class ProviderWiringTests: XCTestCase {
             source: "Antigravity OAuth",
             windows: windows,
             accountEmail: "user@example.com",
-            updatedAt: Date(),
+            updatedAt: Date(timeIntervalSince1970: 1_792_500_000),
             errorMessage: nil,
             isRefreshing: false
         )
@@ -791,7 +794,7 @@ final class ProviderWiringTests: XCTestCase {
             accountEmail: "user@example.com",
             planType: "go",
             planLabel: go.title,
-            updatedAt: Date(),
+            updatedAt: Date(timeIntervalSince1970: 1_792_500_000),
             errorMessage: nil,
             isRefreshing: false
         )
@@ -818,7 +821,6 @@ final class ProviderWiringTests: XCTestCase {
 
     func testAuthAccountWithPastAccessExpiryButRefreshIsNotExpired() {
         // Access token clock can be past while refresh keeps the session alive.
-        let past = Date().addingTimeInterval(-3600)
         let account = AuthAccount(
             id: "antigravity-user.json",
             email: "user@example.com",
@@ -834,7 +836,7 @@ final class ProviderWiringTests: XCTestCase {
             email: "user@example.com",
             login: nil,
             type: .antigravity,
-            expired: past,
+            expired: .distantPast,
             filePath: URL(fileURLWithPath: "/tmp/antigravity-user2.json"),
             isDisabled: false
         )

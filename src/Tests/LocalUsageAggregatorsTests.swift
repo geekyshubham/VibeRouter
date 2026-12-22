@@ -3,21 +3,14 @@ import XCTest
 @testable import CLIProxyMenuBar
 
 final class LocalUsageAggregatorsTests: XCTestCase {
-    private var tempRoot: URL!
-
-    override func setUp() {
-        super.setUp()
-        tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vibe-agg-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    private let tempRoot: URL = {
         RemotePricingCatalog.replaceRatesForTesting([:])
-    }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("vibe-agg-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }()
 
-    override func tearDown() {
-        try? FileManager.default.removeItem(at: tempRoot)
-        RemotePricingCatalog.replaceRatesForTesting([:])
-        super.tearDown()
-    }
+    deinit { try? FileManager.default.removeItem(at: tempRoot) }
 
     private let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -229,7 +222,7 @@ final class LocalUsageAggregatorsTests: XCTestCase {
             (LocalKiroCredits.proxyEstimateSuffix, "proxy payload ÷ 4"),
         ]
         for (suffix, basis) in expected {
-            let ledger = try XCTUnwrap(snapshot.models.first { $0.model == "claude-opus-5.5" + suffix }, suffix)
+            let ledger = try XCTUnwrap(snapshot.models.first { $0.model == "claude-opus-5.5" + suffix })
             XCTAssertEqual(ledger.totalTokens, 1100)
             XCTAssertEqual(ledger.requestCount, 0)
             XCTAssertEqual(ledger.estimateBasis, basis)
@@ -262,7 +255,7 @@ final class LocalUsageAggregatorsTests: XCTestCase {
         // first turn from 0%: 2 × (0+10)/2 % × 1M = 100k instead of 200k
         XCTAssertEqual(snapshot.estimatedTokensLowerBound30d, 900_000)
         let pill = try XCTUnwrap(ProviderUsageCardView.estimatedTokensPill(snapshot))
-        XCTAssertEqual(pill.label, "Est. tokens 30d (range)")
+        XCTAssertEqual(pill.label, "Est. tokens (range)")
         XCTAssertEqual(pill.value, "900K–1M est")
     }
 
@@ -450,6 +443,72 @@ final class LocalUsageAggregatorsTests: XCTestCase {
         XCTAssertEqual(row.inputTokens, 0)
         XCTAssertEqual(row.cacheWriteTokens, 700)
         XCTAssertFalse(LocalOpenCodeUsage.dailyUsageScan(now: now, dbURL: tempRoot.appendingPathComponent("none.db")).isComplete)
+    }
+
+    /// Schema and key names as OpenCode has written them since October 2026.
+    private func makeNewOpenCodeDB(
+        old: [(id: String, tokens: Int)],
+        new: [(id: String, data: [String: Any])],
+        createdAt: Int64,
+        newTable: String = "session_message"
+    ) throws -> URL {
+        let url = tempRoot.appendingPathComponent("opencode-\(UUID().uuidString).db")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func text(_ json: [String: Any]) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self) }
+        sqlite3_exec(db, """
+        CREATE TABLE session (time_updated INTEGER);
+        CREATE TABLE message (id TEXT PRIMARY KEY, time_created INTEGER, data TEXT);
+        CREATE TABLE \(newTable) (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+        INSERT INTO session VALUES (\(createdAt));
+        """, nil, nil, nil)
+        for row in old {
+            let json = try text(["role": "assistant", "modelID": "glm-5.3", "providerID": "zai", "tokens": ["input": row.tokens, "output": 0]])
+            sqlite3_exec(db, "INSERT INTO message VALUES ('\(row.id)', \(createdAt), '\(json)')", nil, nil, nil)
+        }
+        for row in new {
+            sqlite3_exec(db, "INSERT INTO \(newTable) VALUES ('\(row.id)', 's', 'assistant', 1, \(createdAt), \(createdAt), '\(try text(row.data))')", nil, nil, nil)
+        }
+        sqlite3_exec(db, "INSERT INTO \(newTable) VALUES ('u1', 's', 'user', 1, \(createdAt), \(createdAt), '{}')", nil, nil, nil)
+        return url
+    }
+
+    func testOpenCodeReadsBothMessageTablesAndCountsEachReplyOnce() throws {
+        let now = Date()
+        let ms = Int64(now.timeIntervalSince1970 * 1000)
+        func reply(_ tokens: Int) -> [String: Any] {
+            ["model": ["id": "glm-5.3", "providerID": "zai"], "tokens": ["input": tokens, "output": 0, "reasoning": 0, "cache": ["read": 0, "write": 0]]]
+        }
+        let url = try makeNewOpenCodeDB(
+            old: [("a", 100), ("b", 20)],
+            new: [("a", reply(100)), ("c", reply(3)), ("failed", ["model": ["id": "glm-5.3", "providerID": "zai"], "error": ["name": "x"]])],
+            createdAt: ms
+        )
+        let snapshot = try XCTUnwrap(LocalOpenCodeUsage.costSnapshot(now: now, dbURL: url))
+        XCTAssertEqual(snapshot.last30DaysTokens, 123)
+        XCTAssertEqual(snapshot.sessionTokens, 123)
+        XCTAssertEqual(snapshot.models.map(\.model), ["zai/glm-5.3"])
+        XCTAssertGreaterThan(snapshot.last30DaysCostUSD ?? 0, 0)
+        XCTAssertNil(snapshot.notice)
+        let day = try XCTUnwrap(LocalOpenCodeUsage.dailyUsageScan(now: now, dbURL: url).days[UsageDayKey(date: now)])
+        XCTAssertEqual(day.totalVolume, 123)
+        XCTAssertEqual(day.fidelity, .exact)
+    }
+
+    func testOpenCodeSaysWhenItsFormatChanged() throws {
+        let now = Date()
+        let ms = Int64(now.timeIntervalSince1970 * 1000)
+        let unknownShape = try makeNewOpenCodeDB(old: [], new: [("a", ["usage": ["in": 5]])], createdAt: ms)
+        XCTAssertEqual(LocalOpenCodeUsage.costSnapshot(now: now, dbURL: unknownShape)?.notice, LocalOpenCodeUsage.changedFormatNotice)
+        let renamedTable = try makeNewOpenCodeDB(old: [], new: [("a", ["tokens": ["input": 5]])], createdAt: ms, newTable: "reply")
+        XCTAssertEqual(LocalOpenCodeUsage.costSnapshot(now: now, dbURL: renamedTable)?.notice, LocalOpenCodeUsage.changedFormatNotice)
+
+        // Unused for months, or every reply failed: nothing to report.
+        let idle = try makeNewOpenCodeDB(old: [], new: [("a", ["usage": ["in": 5]])], createdAt: ms - 90 * 86_400_000)
+        XCTAssertNil(LocalOpenCodeUsage.costSnapshot(now: now, dbURL: idle))
+        let failing = try makeNewOpenCodeDB(old: [], new: [("a", ["error": ["name": "x"]])], createdAt: ms)
+        XCTAssertNil(LocalOpenCodeUsage.costSnapshot(now: now, dbURL: failing))
     }
 
     func testOpenCodeStoredZeroCostStaysFreeForZenAndIsLabelledElsewhere() throws {

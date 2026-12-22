@@ -6,13 +6,100 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23
+
+This release closes security problems in every earlier version. Please update. Versions before 1.5.0 cannot update themselves, so download this one from the Releases page.
+
+### Security
+- The proxy accepts connections only from your own Mac and no longer passes on requests to manage your accounts.
+- Requests from websites are refused by the proxy and the management console.
+- Every install has its own key. Tools you connected are updated for you. An upgraded copy accepts the old shared key until you turn it off in Settings. A tool you set up by hand needs the new key, which [FACTORY_SETUP.md](FACTORY_SETUP.md#set-it-up-by-hand) shows how to copy.
+- The management console always asks for a key. Opening it from the app signs you in with a link that works once.
+- Only Amp's own requests go to ampcode.com, and only when Amp is set up to use VibeRouter.
+- Removing an account also deletes the copies of its login that VibeRouter kept. Logins no longer end up in the app's web cache.
+- Updated the libraries used for updates, networking and encryption.
+
 ### Added
+- Update checks. VibeRouter looks for a new version once a day and installs it after you agree. Copies built from source link to the download page.
+- A welcome screen that finds logins you already have.
+- Alerts when a limit is nearly used up, when it resets, and when an account needs a new sign-in. The panel also says when a limit will run out at the current pace.
+- A sign-in button on accounts whose login has ended, instead of "try again in a moment".
+- Each tool can be connected and disconnected in Settings. Disconnecting takes out what VibeRouter added and leaves your own settings. An uninstall section removes everything VibeRouter added.
+- A log file and a diagnostics export without keys and email addresses.
+- Settings and usage history from VibeProxy are copied the first time 1.5.0 opens, unless VibeRouter already has its own.
+- The menu bar can show only the icon, the closest limit, or the limit and when it resets.
+- A privacy page, a security policy, and the notices of the open source software in the app.
+
+### Changed
+- A new look, shared by the app and the management console: the same cards, buttons, switches, colors and provider marks in both, in light and dark. Settings, Welcome, About and the uninstall window use it too. In dark mode the selected tab is now the bright one.
+- Switching an account says which apps and sessions will close before it does anything. It no longer closes sessions that use another account.
+- When an Antigravity account is nearly used up, VibeRouter suggests a switch. It no longer closes and reopens Antigravity without asking.
+- Limits come first in the panel, ahead of costs. Spending has its own tab.
+- `codex` and `gemini` keep your own sign-in after you connect them. `codex --profile viberouter` and `gemini-viberouter` use VibeRouter, as `claude-viberouter` already did.
+- Requests from other tools go to Claude as those tools, without the look of Claude Code. Anthropic may refuse them or bill them as extra usage on a subscription.
+- The sign-in helper no longer asks other websites for your public IP address.
+- The README says which providers do not allow their subscription logins in other tools, with links to their rules.
+- The license, README and About window credit Automaze, Ltd., who wrote VibeProxy, the app VibeRouter is based on.
+
+### Fixed
+
+Accounts:
+- Switching a Claude account keeps Claude Code's MCP sign-ins and its full login.
+- Switching Codex to a subscription no longer leaves it billing an API key.
+- Claude and Gemini logins are saved with the right end time, so they are renewed in time.
+- The app and the proxy no longer renew the same login at once, which could sign you out.
+- A Claude login is saved only under its own account. Two organisations with one email address stay separate.
+- A sign-in can be cancelled, and starting a second one no longer reports a failure.
+
+Tools:
+- Connecting Codex writes settings that current Codex versions accept. Codex could stop starting before.
+- Connecting Claude Code keeps your own gateway settings.
+
+Proxy:
+- Requests end with an error when the backend stops, instead of hanging. The backend is started again, and you are told if that fails.
+- Stopping a reply in your tool also stops it at the provider, so it no longer uses up your plan.
+- If another program uses the port, Settings names it.
+- The health check reports a problem when requests cannot be served.
+- Kiro: images are sent once, not a second time as text. PDFs are sent as text, and later system messages are kept. Both used to be dropped without a word.
+- Kiro: `max_tokens`, stop sequences and `tool_choice` are followed.
+- Kiro: errors arrive as errors with a plain message, not inside a reply that looks successful. Long conversations are shortened faster.
+
+Management console:
+- Settings and provider keys are still there after a restart.
+- Adding a provider key adds one key. It no longer removes others or stops Kiro.
+- Adding an access key no longer locks out the tools VibeRouter set up.
+- The traffic chart shows traffic, switches that did nothing are gone, and the console works without an internet connection.
+
+Numbers:
+- Usage through `claude-viberouter` and separate app copies is counted.
+- OpenCode usage is counted again. It had stopped on October 15.
+- A limit that cannot be read says so, instead of showing 0% used.
+- Weekly limits for single Claude models are shown.
+- The last known limits stay on screen when a refresh fails, with their age.
+
+### Removed
+- Claims that VibeRouter can send requests through GitHub Copilot, and instructions for a Windows download that does not exist.
+
+## [1.4.0] - 2026-12-22
+
+### Added
+- The Claude card says whether usage is doubled right now, how long that lasts, and when it starts and ends in your time zone. It covers Anthropic's holiday offer (Dec 21, 2026, 11am PT to Jan 3, 2027, 4pm PT) and the deadline for its one-time limit reset. New offers are added in `UsagePromotion.swift`.
+- T3 Code's model list follows the management console. New models appear and turned-off ones disappear in every T3 provider that uses VibeRouter, without running a sync script.
+- Kiro Opus and Sonnet models and Codex models offer a reasoning level in Claude Code and T3 Code, and in Codex when it runs through VibeRouter. Models whose route ignores effort do not.
+- The Models page has Select all and Deselect all, which apply to the models shown by the current search and provider filter.
+- The Accounts page can add an Antigravity, Claude, Codex or Grok account from a sign-in link you copy or open.
+- A sign-in can finish on another computer. Paste the localhost address its browser ends on into the management console, or use Paste Address in Settings. Only the address that belongs to the waiting sign-in is accepted.
 - Experiential Labs as a bundled OpenAI-compatible gateway with 12 models, including its uncensored and roleplay models. Sampling parameters the gateway refuses are stripped before they are sent. The API key lives in `~/.cli-proxy-api`, not in the config.
 - An Experiential Labs card on the Overview shows the credit balance, spend today, this week, and this month, and the key's daily limit when one is set.
 - Instances can run as Claude Code, Codex CLI or Gemini CLI in Terminal, each with its own config folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`). A bound Claude account now signs Claude Code in through the instance's own Keychain entry. Gemini credentials go where Gemini CLI reads them. The Claude desktop app signs in with claude.ai, so it says so rather than pretending to inject an account.
 - A warning before Claude Code's sign-in ends. A Claude Code login lasts about four weeks, and renewing its token does not extend it, so Claude Code stops with "Login reached its time limit". VibeRouter reads the end date from `claude auth status --json` and sends a notification three days before and again twelve hours before, so you can run `/login` in time.
 
 ### Fixed
+- VibeRouter no longer ends running T3 Code sessions. T3 closes a provider's sessions when its settings change, so VibeRouter waits until the proxy has been idle for two minutes before it updates them, and the `viberouter` command leaves them alone.
+- T3 Code's Antigravity provider is named after the account `agy` is signed in to, and is retagged on a switch so that T3 starts new sessions on that account.
+- Google Workspace accounts can sign in to Antigravity. A login without a personal Cloud Code project used to be rejected.
+- Each OpenCode Go account uses its own key. Every key used to be replaced by the OpenCode desktop login, so a second account showed the first one's usage and was never used.
+- Kiro Identity Center accounts look up their profile ARN from Kiro, so they no longer need kiro-cli for it.
 - Switching the Antigravity account by hand sticks. Antigravity auto-switch used to move the IDE straight back to the first account with quota left, a few seconds after the switch. It now leaves an account you picked until a quota check shows it healthy, and only fails over from it once it runs out after that. This includes a switch made with the `viberouter` command: the app re-reads the IDE login before it acts.
 - Antigravity switches now reach `agy`, which is also the Antigravity IDE's agent. Its Keychain login is written by `/usr/bin/security` (go-keyring) and trusts only that tool, so VibeRouter's own Keychain reads were refused and the switch quietly updated only the token file. VibeRouter now reads and writes that item through `/usr/bin/security`, as `agy` does, and says so when the item cannot be updated. A refusal pauses only the item that refused, not Claude Code's.
 - `agy` signs in as the account you switch to. It takes the signed-in account from the `id_token_email` saved next to its token, not from the token, and a switch replaced only the token. `agy` kept announcing the first account it was ever signed into. The switch now writes that email too, and a login already left in this state is corrected at the next token renewal.

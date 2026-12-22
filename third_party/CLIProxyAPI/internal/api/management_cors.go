@@ -14,9 +14,7 @@ import (
 // full config read/write. The global corsMiddleware answers every route with
 // Access-Control-Allow-Origin: *, which is fine for the inference endpoints (they
 // require a per-request API key that a browser would not possess) but not for these:
-// the management API can be authorised purely by *where the request came from* —
-// localhost, when auth is disabled — and a browser attaches that ambient authority
-// automatically to requests any site can trigger.
+// no website has any business calling them.
 //
 // Suppressing the response headers alone would not be enough. gin's ShouldBindJSON
 // ignores Content-Type, so a cross-origin
@@ -33,9 +31,10 @@ import (
 //     form posts, so absence means "not a browser-driven cross-origin request".
 //   - Same origin as the request host — the embedded console at /management.html.
 //   - Loopback origins, so a `vite dev` server hitting the backend directly still works.
-//     A remote attacker cannot forge these: Origin is set by the browser, not the page,
-//     which is also what defeats DNS rebinding here (a rebound evil.com still sends
-//     Origin: https://evil.com).
+//     A remote attacker cannot forge these: Origin is set by the browser, not the page.
+//
+// This does not stop DNS rebinding by itself: a rebound evil.com is same-origin with its own
+// Host header, and its GETs carry no Origin at all. loopbackGuard refuses the foreign Host.
 
 // isManagementPath reports whether a request path belongs to the management API.
 //
@@ -141,7 +140,7 @@ func applyManagementCORS(c *gin.Context) bool {
 	if !allowed {
 		// No CORS headers on the way out, and the request never reaches the handler —
 		// which is what stops a no-preflight cross-origin write.
-		c.AbortWithStatus(http.StatusForbidden)
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Web pages may not use the console."})
 		return false
 	}
 

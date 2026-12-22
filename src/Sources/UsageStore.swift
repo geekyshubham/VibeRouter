@@ -1,8 +1,15 @@
+import AppKit
 import Combine
 import Foundation
 
 final class UsageStore: ObservableObject {
-    @Published private(set) var usageByAccountID: [String: ProviderUsageSnapshot] = [:]
+    /// Limits of the accounts that exist and are switched on right now. Filtered on read, so a
+    /// removed or disabled account stops counting at once instead of after the next sweep.
+    var usageByAccountID: [String: ProviderUsageSnapshot] {
+        let current = enabledAccountIDs()
+        return recordedUsage.filter { current.contains($0.key) }
+    }
+    @Published private var recordedUsage: [String: ProviderUsageSnapshot] = [:]
     @Published private(set) var costByProvider: [String: ProviderCostSnapshot] = [:]
     @Published private(set) var providerStatuses: [ProviderStatusSnapshot] = []
     @Published private(set) var analytics: AnalyticsOverview?
@@ -32,16 +39,40 @@ final class UsageStore: ObservableObject {
     /// One full-history rebuild attempt per launch; a failed one is retried next launch.
     private var fullRescanAttempted: Set<String> = []
 
-    init() {
-        // Cached per-file costs and day buckets depend on the price table and the timezone.
+    typealias FetchUsage = (ServiceType, AuthAccount) async -> ProviderUsageSnapshot
+    typealias ScanCosts = (_ historyDays: Int) async -> (costs: [ProviderCostSnapshot], daily: [ProviderDailyScan])
+    private let fetchUsage: FetchUsage
+    private let scanCosts: ScanCosts?
+    private let recordHistory: @MainActor ([ProviderUsageSnapshot]) -> Void
+
+    /// Tests pass all three closures; with a custom `scanCosts` nothing is written to the day store.
+    init(
+        fetchUsage: @escaping FetchUsage = {
+            await NativeUsageFetcher.fetchUsage(for: $0, authFile: $1.filePath, authAccountID: $1.id)
+        },
+        scanCosts: ScanCosts? = nil,
+        recordHistory: @escaping @MainActor ([ProviderUsageSnapshot]) -> Void = {
+            QuotaHistoryStore.shared.record($0)
+            UsageForecast.shared.record($0)
+        }
+    ) {
+        self.recordHistory = recordHistory
+        self.fetchUsage = fetchUsage
+        self.scanCosts = scanCosts
+        // Days are cut in the local timezone.
         observers.append(NotificationCenter.default.addObserver(
             forName: .NSSystemTimeZoneDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            LocalTokenCostScanner.invalidateFileCache()
             self?.invalidateCostScanThrottle()
         })
+        // Timers do not run while the Mac sleeps, so limits from before it would be shown as current.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in self?.refreshAfterWake() }
         AppSettings.shared.$autoUpdatePricing
             .dropFirst()
             .removeDuplicates()
@@ -51,6 +82,23 @@ final class UsageStore: ObservableObject {
 
     deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
+        wakeObserver.map(NSWorkspace.shared.notificationCenter.removeObserver)
+    }
+
+    private var wakeObserver: NSObjectProtocol?
+
+    /// Wi-Fi needs a few seconds after wake; a check before that only fails.
+    private func refreshAfterWake() {
+        guard timer != nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.timer != nil else { return }
+            Task { await self.refreshVisibleProviders(from: ServiceType.allCases, accounts: self.accountsProvider()) }
+            Task { await self.refreshStatus() }
+        }
+    }
+
+    private func enabledAccountIDs() -> Set<String> {
+        Set(accountsProvider().values.joined().filter { !$0.isDisabled }.map(\.id))
     }
 
     func configure(accountsProvider: @escaping () -> [ServiceType: [AuthAccount]]) {
@@ -59,58 +107,11 @@ final class UsageStore: ObservableObject {
 
     /// Last time we ran the expensive local session/cost filesystem scan.
     private var lastCostScanAt: Date?
-    private let costScanMinInterval: TimeInterval = 15 * 60
+    private static let costScanMinInterval: TimeInterval = 15 * 60
 
     /// Drop the cost-scan throttle so the next refresh re-reads local CLI logs.
     func invalidateCostScanThrottle() {
         lastCostScanAt = nil
-    }
-
-    /// Newest mtime under the local-usage roots. A parent directory's mtime does not
-    /// move when an existing session file is rewritten, and Kiro keeps thousands of
-    /// session files in one folder — a short listing missed the file that just changed
-    /// and the 30-day card stayed on the previous scan.
-    /// ponytail: walk at most three levels and 80k entries. If the cap trips, report
-    /// "now" so the next refresh rescans instead of skipping.
-    private func newestLocalUsageActivity() -> Date? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let roots = [
-            ".kiro/sessions/cli", ".grok/sessions", ".copilot/jb",
-            ".claude/projects", ".codex/sessions", ".gemini/tmp",
-            ".local/share/opencode", ".opencode",
-            ".gemini/antigravity-ide/conversations",
-            ".gemini/antigravity-ide/brain",
-            "Library/Application Support/Cursor/User/globalStorage",
-            ".cursor/projects",
-        ]
-        let fm = FileManager.default
-        var newest: Date?
-        var budget = 80_000
-        func consider(_ url: URL, depth: Int) {
-            guard budget > 0 else { return }
-            budget -= 1
-            if let m = modificationDate(at: url), newest == nil || m > newest! { newest = m }
-            guard depth < 3 else { return }
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue,
-                  let kids = try? fm.contentsOfDirectory(
-                      at: url,
-                      includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
-                      options: [.skipsHiddenFiles]
-                  )
-            else { return }
-            for kid in kids { consider(kid, depth: depth + 1) }
-        }
-        for rel in roots {
-            consider(home.appendingPathComponent(rel), depth: 0)
-        }
-        if budget == 0 { return Date() }
-        return newest
-    }
-
-    private func modificationDate(at url: URL) -> Date? {
-        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            ?? (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
     }
 
     func startAutoRefresh(immediate: Bool = true) {
@@ -253,10 +254,26 @@ final class UsageStore: ObservableObject {
                 .map { (type, $0) }
         }
 
+        let targetIDs = Set(targets.map(\.1.id))
+        let enabledIDs = enabledAccountIDs()
+        await UsagePoller.shared.forgetAccounts(except: Set(accountsProvider().values.joined().map(\.id)))
+        await MainActor.run {
+            recordedUsage = recordedUsage.filter { enabledIDs.contains($0.key) || targetIDs.contains($0.key) }
+            // An expired login is not checked, so its limits must not look current.
+            for account in serviceTypes.flatMap({ accounts[$0] ?? [] }) where account.isExpired && !targetIDs.contains(account.id) {
+                guard let existing = recordedUsage[account.id], existing.hasLimits else { continue }
+                recordedUsage[account.id] = existing.with(
+                    errorMessage: AccountHealth.needsSignInReason(account.id) ?? "This login has expired. Sign in again to update its limits.",
+                    isStale: true
+                )
+            }
+        }
+
         guard !targets.isEmpty else {
             await MainActor.run {
                 isRefreshing = false
                 pendingAccountIDs = []
+                startCostScan()
             }
             return
         }
@@ -269,25 +286,13 @@ final class UsageStore: ObservableObject {
             for (type, account) in targets {
                 guard let providerID = type.usageProviderID else { continue }
                 // Keep last-known numbers visible while the new request is in flight.
-                if let existing = usageByAccountID[account.id],
-                   (!existing.windows.isEmpty || !existing.subAccounts.isEmpty || existing.errorMessage != nil)
-                {
-                    usageByAccountID[account.id] = ProviderUsageSnapshot(
-                        id: existing.id,
-                        providerID: existing.providerID,
-                        source: existing.source,
-                        windows: existing.windows,
-                        subAccounts: existing.subAccounts,
+                if let existing = recordedUsage[account.id], existing.hasLimits || existing.errorMessage != nil {
+                    recordedUsage[account.id] = existing.with(
                         accountEmail: existing.accountEmail ?? account.email ?? account.login,
-                        planType: existing.planType,
-                        planLabel: existing.planLabel,
-                        rateLimitResets: existing.rateLimitResets,
-                        updatedAt: existing.updatedAt,
-                        errorMessage: existing.errorMessage,
                         isRefreshing: true
                     )
                 } else {
-                    usageByAccountID[account.id] = .empty(
+                    recordedUsage[account.id] = .empty(
                         authAccountID: account.id,
                         providerID: providerID,
                         accountEmail: account.email ?? account.login,
@@ -300,15 +305,11 @@ final class UsageStore: ObservableObject {
         refreshTask = Task { [weak self] in
             guard let self else { return }
 
-            // Usage + cost run together. Usage updates stream into the UI one-by-one.
+            // Results stream into the UI one by one.
             await withTaskGroup(of: Void.self) { group in
                 for (type, account) in targets {
                     group.addTask {
-                        let usage = await NativeUsageFetcher.fetchUsage(
-                            for: type,
-                            authFile: account.filePath,
-                            authAccountID: account.id
-                        )
+                        let usage = await self.fetchUsage(type, account)
                         // Drop stale results if a newer refresh was started.
                         guard !Task.isCancelled else { return }
                         await self.publishUsage(usage, generation: generation, accountID: account.id)
@@ -318,73 +319,6 @@ final class UsageStore: ObservableObject {
                 await group.waitForAll()
             }
 
-            // Expensive local JSONL scans (Codex/Claude trees) — throttle hard.
-            // This was the main CPU hog when run on every 90s refresh for every provider.
-            let shouldScanCosts: Bool = await MainActor.run {
-                guard let last = self.lastCostScanAt else { return true }
-                // Force a scan once the throttle window elapses…
-                if Date().timeIntervalSince(last) >= self.costScanMinInterval { return true }
-                // …or as soon as a provider wrote new session data since the last scan, so a
-                // freshly-flushed turn (e.g. Kiro credits) surfaces on the next refresh instead
-                // of up to 15 minutes later.
-                if let activity = self.newestLocalUsageActivity(), activity > last { return true }
-                return false
-            }
-            if shouldScanCosts {
-                // Keep list-prices current (daily TTL; no-op when fresh or disabled) before pricing the scan.
-                await RemotePricingCatalog.refreshIfStale()
-                let historyDays = await MainActor.run { AppSettings.shared.analyticsHistoryDays }
-                // Snapshots first (what Analytics shows), then daily detail. Never let a daily
-                // pass failure wipe the overview — that was blanking the Analytics tab entirely.
-                let costs = await Task.detached(priority: .utility) {
-                    LocalTokenCostScanner.allProviderSnapshots(historyDays: historyDays)
-                }.value
-                guard !Task.isCancelled else { return }
-
-                await MainActor.run {
-                    guard generation == self.refreshGeneration else { return }
-                    // Replace local scan providers so stale zeros don't stick after a good rescan.
-                    let localIDs: Set<String> = [
-                        "codex", "claude", "gemini", "antigravity",
-                        "kiro", "grok", "cursor", "opencode", "copilot",
-                    ]
-                    for id in localIDs { self.costByProvider.removeValue(forKey: id) }
-                    for cost in costs {
-                        self.costByProvider[cost.providerID] = cost
-                    }
-                    self.analytics = AnalyticsEngine.overview(from: Array(self.costByProvider.values))
-                    self.lastCostScanAt = Date()
-                    NSLog(
-                        "[UsageStore] analytics providers=%d tokens30d=%d",
-                        costs.count,
-                        self.analytics?.totalTokens30d ?? -1
-                    )
-                }
-
-                let daily = await Task.detached(priority: .utility) {
-                    LocalTokenCostScanner.allProviderDailyScans(historyDays: historyDays)
-                }.value
-                guard !Task.isCancelled else { return }
-                UsageDailyStore.record(scans: daily)
-
-                let pendingRebuild = await MainActor.run { () -> Set<String> in
-                    let pending = UsageDailyStore.pendingFullRescanProviders().subtracting(self.fullRescanAttempted)
-                    self.fullRescanAttempted.formUnion(pending)
-                    return pending
-                }
-                if !pendingRebuild.isEmpty {
-                    let rebuilt = await Task.detached(priority: .utility) {
-                        LocalTokenCostScanner.fullHistoryDailyScans(providers: pendingRebuild)
-                    }.value
-                    guard !Task.isCancelled else { return }
-                    UsageDailyStore.recordFullRescan(rebuilt)
-                }
-                await MainActor.run {
-                    guard generation == self.refreshGeneration else { return }
-                    self.refreshDailySummary()
-                }
-            }
-
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 // Only clear the global spinner for the latest generation.
@@ -392,6 +326,7 @@ final class UsageStore: ObservableObject {
                 self.isRefreshing = false
                 self.pendingAccountIDs = []
                 self.lastRefreshAt = Date()
+                self.startCostScan()
             }
             await self.runAntigravityFailover()
         }
@@ -401,10 +336,68 @@ final class UsageStore: ObservableObject {
         await refreshTask?.value
     }
 
+    // MARK: - Cost scan
+
+    private var costScanTask: Task<Void, Never>?
+
+    /// Reads the local logs apart from the limits sweep. It used to live inside the sweep, where
+    /// the next refresh cancelled any scan slower than the refresh interval and threw its result
+    /// away. One runs at a time and always finishes.
+    @MainActor
+    func startCostScan() {
+        guard costScanTask == nil else { return }
+        let last = lastCostScanAt
+        costScanTask = Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            let due = last.map { Date().timeIntervalSince($0) >= Self.costScanMinInterval } ?? true
+            // A turn written since the last scan shows on the next refresh, not minutes later.
+            if due || LocalTokenCostScanner.hasActivity(since: last ?? .distantPast) {
+                await self.scanLocalCosts()
+            }
+            await MainActor.run { self.costScanTask = nil }
+        }
+    }
+
+    /// For callers that must see the result, such as tests.
+    func waitForCostScan() async {
+        await costScanTask?.value
+    }
+
+    private func scanLocalCosts() async {
+        let startedAt = Date()
+        let historyDays = await MainActor.run { AppSettings.shared.analyticsHistoryDays }
+        let result: (costs: [ProviderCostSnapshot], daily: [ProviderDailyScan])
+        if let scanCosts {
+            result = await scanCosts(historyDays)
+        } else {
+            // Keep list prices current (daily; no-op when fresh or switched off) before pricing the scan.
+            await RemotePricingCatalog.refreshIfStale()
+            result = LocalTokenCostScanner.sweep(historyDays: historyDays)
+            UsageDailyStore.record(scans: result.daily)
+        }
+        await MainActor.run {
+            // A provider the user no longer has logs for must not keep its old totals.
+            self.costByProvider = Dictionary(result.costs.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
+            self.analytics = AnalyticsEngine.overview(from: result.costs, historyDays: historyDays)
+            self.lastCostScanAt = startedAt
+            self.refreshDailySummary()
+        }
+        guard scanCosts == nil else { return }
+
+        let pending = await MainActor.run { () -> Set<String> in
+            let pending = UsageDailyStore.pendingFullRescanProviders().subtracting(self.fullRescanAttempted)
+            self.fullRescanAttempted.formUnion(pending)
+            return pending
+        }
+        guard !pending.isEmpty else { return }
+        UsageDailyStore.recordFullRescan(LocalTokenCostScanner.fullHistoryDailyScans(providers: pending))
+        await MainActor.run { self.refreshDailySummary() }
+    }
+
     var allSnapshots: [ProviderUsageSnapshot] { Array(usageByAccountID.values) }
 
     func snapshot(for account: AuthAccount) -> ProviderUsageSnapshot? {
-        usageByAccountID[account.id]
+        account.isDisabled ? nil : recordedUsage[account.id]
     }
 
     /// Cockpit-style: after each quota sweep, if the native Antigravity session
@@ -467,7 +460,7 @@ final class UsageStore: ObservableObject {
     /// day history — that is accumulated data the user expects to survive a refresh,
     /// not a cache of the current session.
     func clearCachedUsage() {
-        usageByAccountID = [:]
+        recordedUsage = [:]
         costByProvider = [:]
         analytics = nil
         lastRefreshAt = nil
@@ -489,91 +482,23 @@ final class UsageStore: ObservableObject {
     @MainActor
     private func publishUsage(_ usage: ProviderUsageSnapshot, generation: UInt64, accountID: String) {
         guard generation == refreshGeneration else { return }
-        usageByAccountID[accountID] = sanitize(usage)
+        // The account may have been removed or switched off while its check was running.
+        if enabledAccountIDs().contains(accountID) { recordedUsage[accountID] = sanitize(usage) }
         pendingAccountIDs.remove(accountID)
         // Global spinner stays until every account finishes (or a new refresh starts).
         if pendingAccountIDs.isEmpty {
             isRefreshing = false
             lastRefreshAt = Date()
-            QuotaHistoryStore.shared.record(Array(usageByAccountID.values))
-        }
-    }
-
-    @MainActor
-    private func publishCost(_ cost: ProviderCostSnapshot?, providerID: String, generation: UInt64) {
-        guard generation == refreshGeneration else { return }
-        if let cost {
-            costByProvider[providerID] = cost
-            analytics = AnalyticsEngine.overview(from: Array(costByProvider.values))
-        }
-    }
-
-    private func enrichWindows(_ windows: [RateWindow]) -> [RateWindow] {
-        windows.map { window in
-            guard let resetsAt = window.resetsAt else { return window }
-            if let existing = window.resetDescription, !existing.isEmpty { return window }
-            return RateWindow(
-                usedPercent: window.usedPercent,
-                windowMinutes: window.windowMinutes,
-                resetsAt: resetsAt,
-                resetDescription: ResetCountdownFormatter.resetLine(for: resetsAt),
-                label: window.label,
-                remainingValue: window.remainingValue,
-                totalValue: window.totalValue,
-                unitLabel: window.unitLabel,
-                displayStyle: window.displayStyle
-            )
+            recordHistory(allSnapshots)
         }
     }
 
     private func sanitize(_ snapshot: ProviderUsageSnapshot) -> ProviderUsageSnapshot {
-        let windows = enrichWindows(snapshot.windows)
-        let subAccounts = snapshot.subAccounts.map { sub in
-            ProviderUsageSubAccount(
-                id: sub.id,
-                title: sub.title,
-                subtitle: sub.subtitle,
-                planType: sub.planType,
-                windows: enrichWindows(sub.windows),
-                errorMessage: sub.errorMessage
-            )
-        }
-
         guard let message = snapshot.errorMessage?.lowercased(),
               (message.contains("install") && message.contains("usage"))
                 || message.contains("cli not found")
                 || message.contains("command not found")
-        else {
-            // Ensure completed snapshots are not stuck in refreshing UI state.
-            return ProviderUsageSnapshot(
-                id: snapshot.id,
-                providerID: snapshot.providerID,
-                source: snapshot.source,
-                windows: windows,
-                subAccounts: subAccounts,
-                accountEmail: snapshot.accountEmail,
-                planType: snapshot.planType,
-                planLabel: snapshot.planLabel,
-                rateLimitResets: snapshot.rateLimitResets,
-                updatedAt: snapshot.updatedAt ?? Date(),
-                errorMessage: snapshot.errorMessage,
-                isRefreshing: false
-            )
-        }
-
-        return ProviderUsageSnapshot(
-            id: snapshot.id,
-            providerID: snapshot.providerID,
-            source: snapshot.source,
-            windows: windows,
-            subAccounts: subAccounts,
-            accountEmail: snapshot.accountEmail,
-            planType: snapshot.planType,
-            planLabel: snapshot.planLabel,
-            rateLimitResets: snapshot.rateLimitResets,
-            updatedAt: snapshot.updatedAt,
-            errorMessage: "Usage limits unavailable — refresh or re-authenticate in Settings",
-            isRefreshing: false
-        )
+        else { return snapshot.with() }
+        return snapshot.with(errorMessage: "Usage limits unavailable — refresh or re-authenticate in Settings")
     }
 }

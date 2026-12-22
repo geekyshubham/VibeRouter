@@ -35,7 +35,7 @@ actor ClaudeNativeSessionRefresh {
 
     static func shouldRefresh(account: [String: Any], native: [String: Any]?, force: Bool = false) -> Bool {
         guard let native,
-              AccountCredentialIdentity.sameAccount(account, native),
+              ClaudeAccountIdentity.mayHold(file: account, native: native),
               TokenRefreshService.refreshToken(from: native) != nil else { return false }
         return force || TokenRefreshService.shouldRefresh(payload: native)
     }

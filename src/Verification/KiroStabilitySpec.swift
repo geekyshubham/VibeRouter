@@ -43,9 +43,9 @@ struct KiroStabilitySpec {
             root: ["model": "gpt-6.1-sol"],
             catalog: [["id": "gpt-6.1-sol", "providers": ["codex"]], ["id": "kiro/claude-opus-5.5", "providers": ["kiro"]]]
         )!
-        check(mixed["model"] as? String == "kiro/claude-opus-5.5", "Kiro Opus 5.5 replaces the older GPT default")
+        check(mixed["model"] as? String == "gpt-6.1-sol", "the user's own model stays while it is offered")
         let mixedOptions = (mixed["modelPicker"] as! [String: Any])["options"] as! [[String: Any]]
-        check(mixedOptions.first?["model"] as? String == "kiro/claude-opus-5.5", "default model is listed first in the picker")
+        check(mixedOptions.first?["model"] as? String == "gpt-6.1-sol", "default model is listed first in the picker")
         let noKiro = CLIHarnessAutoconfigure.refreshedClaudePicker(
             root: ["model": "gone"], catalog: [["id": "gpt-6.1-sol", "providers": ["codex"]]]
         )!

@@ -5,9 +5,11 @@ import json
 import time
 import sys
 import urllib.request
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 BASE = "http://127.0.0.1:8317"
+KEY = (Path.home() / ".cli-proxy-api/local-api-key.txt").read_text().strip()
 MODEL = "kiro/claude-opus-5.5"
 
 
@@ -15,7 +17,7 @@ def request(messages, **extra):
     body = {"model": MODEL, "stream": True, "max_tokens": 4096, "messages": messages, **extra}
     data = json.dumps(body, ensure_ascii=False).encode()
     req = urllib.request.Request(BASE + "/v1/messages?beta=true", data, {
-        "Authorization": "Bearer viberouter", "Content-Type": "application/json", "anthropic-version": "2023-06-01",
+        "Authorization": "Bearer " + KEY, "Content-Type": "application/json", "anthropic-version": "2023-06-01",
     })
     started = time.monotonic()
     events, first_text, text, usage, calls = [], None, "", {}, []

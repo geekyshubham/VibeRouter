@@ -64,10 +64,8 @@ final class ClaudeNativeSessionRefreshTests: XCTestCase {
     }
 
     func testExpiredAccessOnlyFileIsNotReportedAsSuccessfullyRefreshed() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("claude.json")
+        let store = try TemporaryAccounts(); defer { store.remove() }
+        let file = store.auth.appendingPathComponent("claude.json")
         let payload: [String: Any] = ["type": "claude", "email": "synthetic-renewal@example.invalid",
                                      "access_token": "expired-synthetic", "expired": "2020-01-01T00:00:00Z"]
         let bytes = try JSONSerialization.data(withJSONObject: payload)

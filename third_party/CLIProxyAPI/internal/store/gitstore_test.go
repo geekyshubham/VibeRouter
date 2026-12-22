@@ -114,6 +114,13 @@ func TestEnsureRepositoryReturnsErrorForMissingConfiguredBranchOnExistingReposit
 
 func TestEnsureRepositoryInitializesEmptyRemoteUsingConfiguredBranch(t *testing.T) {
 	root := t.TempDir()
+	// A user who signs their own commits must not break the store.
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	if err := os.WriteFile(filepath.Join(root, ".gitconfig"), []byte("[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	remoteDir := filepath.Join(root, "remote.git")
 	if _, err := git.PlainInit(remoteDir, true); err != nil {
 		t.Fatalf("init bare remote: %v", err)
@@ -357,6 +364,9 @@ func setupGitRemoteRepository(t *testing.T, root, defaultBranch string, branches
 	seedRepo, err := git.PlainInit(seedDir, false)
 	if err != nil {
 		t.Fatalf("init seed repo: %v", err)
+	}
+	if err := leaveCommitsUnsigned(seedRepo); err != nil {
+		t.Fatal(err)
 	}
 	if err := seedRepo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName(defaultBranch))); err != nil {
 		t.Fatalf("set seed HEAD: %v", err)

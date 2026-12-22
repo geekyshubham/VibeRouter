@@ -151,7 +151,7 @@ func TestAmpModule_OnConfigUpdated_CacheInvalidation(t *testing.T) {
 	}
 
 	// Warm the cache
-	if _, err := ms.Get(context.Background()); err != nil {
+	if _, err := ms.Get(withAmpUpstream(context.Background())); err != nil {
 		t.Fatal(err)
 	}
 

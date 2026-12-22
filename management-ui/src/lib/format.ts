@@ -138,15 +138,23 @@ export function volume(count: number | undefined | null, unit: string | undefine
 
 /* ------------------------------------------------------------- DAY KEYS */
 
+/** A date as YYYY-MM-DD in the browser's timezone. */
+export function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${`${date.getMonth() + 1}`.padStart(2, '0')}-${`${date.getDate()}`.padStart(2, '0')}`;
+}
+
+/** Moves a day key by whole days without touching UTC. */
+export function shiftDay(key: string, delta: number): string {
+  const [y, m, d] = key.split('-').map(Number);
+  return dayKey(new Date(y, m - 1, d + delta));
+}
+
 /** Today as YYYY-MM-DD in the *browser's* timezone.
  *  Deliberately not toISOString(): that is UTC and would report the wrong day
  *  for anyone east or west of it, disagreeing with the local-time day keys the
  *  macOS app writes. */
 export function todayKey(): string {
-  const now = new Date();
-  const month = `${now.getMonth() + 1}`.padStart(2, '0');
-  const day = `${now.getDate()}`.padStart(2, '0');
-  return `${now.getFullYear()}-${month}-${day}`;
+  return dayKey(new Date());
 }
 
 /** "Today" / "Yesterday" / "Mon, 14 Jul 2026" for a YYYY-MM-DD key. */

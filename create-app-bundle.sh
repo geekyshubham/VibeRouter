@@ -1,216 +1,71 @@
 #!/bin/bash
-
-set -e
-
-echo "📦 Creating .app bundle..."
-
-# Colors
-GREEN='\033[0;32m'
-BLUE='\033[0;34m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
+# Builds VibeRouter.app in the repository root.
+#
+#   TARGET_ARCH           arm64 or x86_64. Defaults to this Mac.
+#   APP_VERSION           Defaults to the version in src/Info.plist.
+#   CODESIGN_IDENTITY     Defaults to the first Developer ID in the keychain. "-" signs ad-hoc.
+#   SPARKLE_FEED_URL      With SPARKLE_PUBLIC_ED_KEY, the app installs its own updates.
+#   SPARKLE_PUBLIC_ED_KEY Without them it links to the download page instead.
+set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$PROJECT_DIR/src"
-# The bundle filename is the user-visible app name in Finder and the Dock, so it
-# matches CFBundleName/CFBundleDisplayName in src/Info.plist ("VibeRouter").
-# NOTE: this contains a SPACE — every path built from it must stay quoted, here and
-# in scripts/build-release-artifacts.sh and .github/workflows/release.yml.
+# Also named in Makefile, scripts/build-release-artifacts.sh and .github/workflows/release.yml.
 APP_NAME="VibeRouter"
-BUNDLE_ID="com.viberouter.app"
-BUILD_DIR="$SRC_DIR/.build/release"
 APP_DIR="$PROJECT_DIR/$APP_NAME.app"
+RESOURCES="$APP_DIR/Contents/Resources"
+PLIST="$APP_DIR/Contents/Info.plist"
+TARGET_ARCH="${TARGET_ARCH:-$(uname -m)}"
+FEED_URL="${SPARKLE_FEED_URL:-}"
+PUBLIC_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
 
-# Build the Swift executable first
-echo -e "${BLUE}Building Swift executable (release)...${NC}"
-cd "$SRC_DIR"
-if [ -n "$TARGET_ARCH" ]; then
-    echo "Building for architecture: $TARGET_ARCH"
-    swift build -c release --arch "$TARGET_ARCH"
-else
-    swift build -c release
-fi
-cd "$PROJECT_DIR"
-echo -e "${GREEN}✅ Build complete${NC}"
-
-# Create .app structure
-echo -e "${BLUE}Creating .app bundle structure...${NC}"
-rm -rf "$APP_DIR"
-mkdir -p "$APP_DIR/Contents/MacOS"
-mkdir -p "$APP_DIR/Contents/Resources"
-mkdir -p "$APP_DIR/Contents/Frameworks"
-
-# Copy executable
-echo -e "${BLUE}Copying executable...${NC}"
-cp "$BUILD_DIR/CLIProxyMenuBar" "$APP_DIR/Contents/MacOS/"
-chmod +x "$APP_DIR/Contents/MacOS/CLIProxyMenuBar"
-# A bundle-local command name is convenient for direct invocation and ensures the
-# executable enters CLI mode without requiring the explicit `cli` compatibility arg.
-ln -s "CLIProxyMenuBar" "$APP_DIR/Contents/MacOS/viberouter"
-
-# Add rpath for Frameworks directory (needed for Sparkle)
-install_name_tool -add_rpath "@loader_path/../Frameworks" "$APP_DIR/Contents/MacOS/CLIProxyMenuBar" 2>/dev/null || true
-
-# Copy resources (copy contents, not the folder itself)
-echo -e "${BLUE}Copying resources...${NC}"
-# List what we're about to copy
-echo "Resources to copy:"
-ls -lh "$SRC_DIR/Sources/Resources/"
-
-# Copy each file/directory from Resources/* directly to Contents/Resources/
-# Exclude .swift files and other build artifacts
-if [ -d "$SRC_DIR/Sources/Resources" ]; then
-    # Use a loop to copy each item to avoid nested Resources folder
-    for item in "$SRC_DIR/Sources/Resources/"*; do
-        if [ -e "$item" ]; then
-            # Skip if it's a Swift file or Package.swift
-            if [[ "$item" != *.swift ]]; then
-                cp -r "$item" "$APP_DIR/Contents/Resources/"
-            fi
-        fi
-    done
-fi
-
-# Verify critical files were copied
-echo "Checking bundled resources:"
-ls -lh "$APP_DIR/Contents/Resources/"
-
-if [ ! -f "$APP_DIR/Contents/Resources/cli-proxy-api-plus" ]; then
-    echo -e "${YELLOW}⚠️ WARNING: cli-proxy-api-plus binary not found in bundle!${NC}"
-    echo "Looking for cli-proxy-api-plus in source:"
-    find "$SRC_DIR/Sources/Resources" -name "cli-proxy-api-plus" -ls
+if [ -n "$FEED_URL$PUBLIC_KEY" ] && { [ -z "$FEED_URL" ] || [ -z "$PUBLIC_KEY" ]; }; then
+    echo "Set both SPARKLE_FEED_URL and SPARKLE_PUBLIC_ED_KEY, or neither." >&2
     exit 1
 fi
-echo -e "${GREEN}✅ cli-proxy-api-plus bundled: $(ls -lh "$APP_DIR/Contents/Resources/cli-proxy-api-plus" | awk '{print $5}')${NC}"
 
-# Copy app icon
-if [ -f "$SRC_DIR/Sources/Resources/AppIcon.icns" ]; then
-    cp "$SRC_DIR/Sources/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/"
-fi
-
-# Copy Sparkle.framework
-echo -e "${BLUE}Copying Sparkle.framework...${NC}"
-SPARKLE_FRAMEWORK="$BUILD_DIR/Sparkle.framework"
-if [ -d "$SPARKLE_FRAMEWORK" ]; then
-    cp -R "$SPARKLE_FRAMEWORK" "$APP_DIR/Contents/Frameworks/"
-    echo -e "${GREEN}✅ Sparkle.framework bundled${NC}"
-else
-    echo -e "${YELLOW}⚠️ Sparkle.framework not found at $SPARKLE_FRAMEWORK${NC}"
-fi
-
-# Copy Info.plist and inject version
-echo -e "${BLUE}Copying Info.plist...${NC}"
-cp "$SRC_DIR/Info.plist" "$APP_DIR/Contents/"
-
-# Use the version declared by this source tree. The nearest reachable tag may
-# belong to an older release when the release commit has not been tagged yet.
-VERSION="${APP_VERSION:-}"
-if [ -z "$VERSION" ]; then
-    VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$SRC_DIR/Info.plist")
-fi
+VERSION="${APP_VERSION:-$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$SRC_DIR/Info.plist")}"
 VERSION="${VERSION#v}"
+BUILD_NUMBER="$("$PROJECT_DIR/scripts/build-number.sh" "$VERSION")"
 
-# Extract build number from full git describe (e.g., v1.0.0-5-g1234567 -> 5, or just use commit count)
-BUILD_NUMBER=$(git rev-list --count HEAD 2>/dev/null || echo "1")
+echo "==> VibeRouter $VERSION (build $BUILD_NUMBER) for $TARGET_ARCH"
+"$PROJECT_DIR/scripts/ensure-backend.sh" "$TARGET_ARCH"
 
-echo -e "${BLUE}Setting version to: ${VERSION} (build ${BUILD_NUMBER})${NC}"
+echo "==> Building the app"
+SWIFT_BUILD=(swift build --package-path "$SRC_DIR" -c release --arch "$TARGET_ARCH")
+"${SWIFT_BUILD[@]}"
+BUILD_DIR="$("${SWIFT_BUILD[@]}" --show-bin-path)"
 
-# Update Info.plist with version
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP_DIR/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "$APP_DIR/Contents/Info.plist"
-
-# Sparkle auto-checks disabled for VibeRouter (empty feed).
-TARGET_ARCH="${TARGET_ARCH:-arm64}"
-echo -e "${YELLOW}Sparkle auto-update checks disabled${NC}"
-/usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" "$APP_DIR/Contents/Info.plist" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Set :SUAutomaticallyUpdate false" "$APP_DIR/Contents/Info.plist" 2>/dev/null || true
-
-# Create PkgInfo
-echo -e "${BLUE}Creating PkgInfo...${NC}"
+echo "==> Assembling the bundle"
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR/Contents/MacOS" "$RESOURCES" "$APP_DIR/Contents/Frameworks"
+cp "$BUILD_DIR/CLIProxyMenuBar" "$APP_DIR/Contents/MacOS/"
+# The executable runs as the command line tool when it is started under this name.
+ln -s "CLIProxyMenuBar" "$APP_DIR/Contents/MacOS/viberouter"
+install_name_tool -add_rpath "@loader_path/../Frameworks" "$APP_DIR/Contents/MacOS/CLIProxyMenuBar"
+cp -R "$SRC_DIR/Sources/Resources/" "$RESOURCES/"
+cp -R "$BUILD_DIR/Sparkle.framework" "$APP_DIR/Contents/Frameworks/"
+cp "$PROJECT_DIR/LICENSE" "$RESOURCES/LICENSE.txt"
+"$PROJECT_DIR/scripts/generate-third-party-notices.py" "$RESOURCES/THIRD_PARTY_NOTICES.txt"
 echo -n "APPL????" > "$APP_DIR/Contents/PkgInfo"
 
-# Sign the app with Developer ID if available, otherwise ad-hoc
-echo -e "${BLUE}Signing app...${NC}"
-CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
-if [ -z "$CODESIGN_IDENTITY" ]; then
-    # Try to find Developer ID automatically
-    CODESIGN_IDENTITY=$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | sed 's/.*"\(.*\)"/\1/')
-fi
-
-if [ -n "$CODESIGN_IDENTITY" ] && [ "$CODESIGN_IDENTITY" != "-" ]; then
-    echo -e "${GREEN}Signing with: $CODESIGN_IDENTITY${NC}"
-    
-    # Clean up extended attributes and resource forks that prevent signing
-    xattr -cr "$APP_DIR"
-    
-    # Remove any existing signatures first
-    codesign --remove-signature "$APP_DIR/Contents/MacOS/CLIProxyMenuBar" 2>/dev/null || true
-    
-    # Sign the cli-proxy-api-plus binary (required for notarization)
-    if [ -f "$APP_DIR/Contents/Resources/cli-proxy-api-plus" ]; then
-        echo -e "${BLUE}Signing cli-proxy-api-plus binary...${NC}"
-        # Use entitlements for the bundled binary
-        if [ -f "$PROJECT_DIR/entitlements.plist" ]; then
-            codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp \
-                --entitlements "$PROJECT_DIR/entitlements.plist" \
-                "$APP_DIR/Contents/Resources/cli-proxy-api-plus"
-        else
-            codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp \
-                "$APP_DIR/Contents/Resources/cli-proxy-api-plus"
-        fi
-        echo -e "${GREEN}✅ cli-proxy-api-plus signed${NC}"
-    fi
-    
-    # Sign Sparkle.framework (required for notarization)
-    if [ -d "$APP_DIR/Contents/Frameworks/Sparkle.framework" ]; then
-        echo -e "${BLUE}Signing Sparkle.framework...${NC}"
-        SPARKLE_FW="$APP_DIR/Contents/Frameworks/Sparkle.framework/Versions/B"
-        SPARKLE_ENTITLEMENTS="$PROJECT_DIR/sparkle-entitlements.plist"
-        
-        # Sign XPC services with entitlements (deepest nested)
-        for xpc in "$SPARKLE_FW/XPCServices"/*.xpc; do
-            if [ -d "$xpc" ]; then
-                codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp \
-                    --entitlements "$SPARKLE_ENTITLEMENTS" "$xpc"
-            fi
-        done
-        
-        # Sign Autoupdate with entitlements
-        codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp \
-            --entitlements "$SPARKLE_ENTITLEMENTS" "$SPARKLE_FW/Autoupdate"
-        
-        # Sign Updater.app with entitlements
-        codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp \
-            --entitlements "$SPARKLE_ENTITLEMENTS" "$SPARKLE_FW/Updater.app"
-        
-        # Sign the framework itself
-        codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp \
-            "$APP_DIR/Contents/Frameworks/Sparkle.framework"
-        echo -e "${GREEN}✅ Sparkle.framework signed${NC}"
-    fi
-    
-    # Sign the main executable with hardened runtime
-    codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp "$APP_DIR/Contents/MacOS/CLIProxyMenuBar"
-    
-    # Then sign the entire app bundle
-    codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp "$APP_DIR"
-    
-    echo -e "${GREEN}✅ Code signed successfully${NC}"
-    
-    # Verify the signature
-    codesign --verify --deep --strict --verbose=2 "$APP_DIR" && echo -e "${GREEN}✅ Signature verified${NC}"
+cp "$SRC_DIR/Info.plist" "$PLIST"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$PLIST"
+plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$PLIST"
+if [ -n "$FEED_URL" ]; then
+    plutil -replace SUFeedURL -string "$FEED_URL" "$PLIST"
+    plutil -replace SUPublicEDKey -string "$PUBLIC_KEY" "$PLIST"
+    plutil -replace SUEnableAutomaticChecks -bool true "$PLIST"
+    plutil -replace SUScheduledCheckInterval -integer 86400 "$PLIST"
+    # The feed is signed too, so nobody can offer an old or altered release by editing it.
+    plutil -replace SUVerifyUpdateBeforeExtraction -bool true "$PLIST"
+    plutil -replace SURequireSignedFeed -bool true "$PLIST"
+    echo "    Updates from $FEED_URL"
 else
-    echo -e "${YELLOW}⚠️ No Developer ID found, using ad-hoc signature${NC}"
-    codesign --force --deep --sign - "$APP_DIR"
+    echo "    No update feed: the app links to the download page instead"
 fi
 
-echo -e "${GREEN}✅ App bundle created successfully!${NC}"
-echo ""
-echo -e "${GREEN}Location: $APP_DIR${NC}"
-echo ""
-echo "To install:"
-echo "  1. Drag '$APP_NAME.app' to /Applications"
-echo "  2. Double-click to launch"
-echo ""
-echo "To allow opening (if macOS blocks it):"
-echo "  Right-click > Open, then click 'Open' in the dialog"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -1)}"
+"$PROJECT_DIR/scripts/sign-app.sh" "$APP_DIR" "${CODESIGN_IDENTITY:--}"
+
+echo "==> Built $APP_DIR"

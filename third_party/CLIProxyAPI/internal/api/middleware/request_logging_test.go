@@ -7,12 +7,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
+	log "github.com/sirupsen/logrus"
 )
 
 func TestShouldSkipMethodForRequestLogging(t *testing.T) {
@@ -72,6 +75,7 @@ func TestShouldSkipMethodForRequestLogging(t *testing.T) {
 }
 
 func TestShouldCaptureRequestBody(t *testing.T) {
+	setLogLevel(t, log.DebugLevel)
 	tests := []struct {
 		name          string
 		loggerEnabled bool
@@ -238,5 +242,65 @@ func TestCaptureRequestInfoDecodesZstdRequestBodyForLog(t *testing.T) {
 	}
 	if !bytes.Equal(restoredBody, compressedBytes) {
 		t.Fatal("request body was not restored with the original compressed bytes")
+	}
+}
+
+func setLogLevel(t *testing.T, level log.Level) {
+	t.Helper()
+	previous := log.GetLevel()
+	log.SetLevel(level)
+	t.Cleanup(func() { log.SetLevel(previous) })
+}
+
+func TestErrorLogsLeaveOutBodiesUnlessDebugIsOn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, test := range []struct {
+		level  log.Level
+		bodies bool
+	}{{log.InfoLevel, false}, {log.DebugLevel, true}} {
+		setLogLevel(t, test.level)
+		dir := filepath.Join(t.TempDir(), "logs")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		engine := gin.New()
+		engine.Use(RequestLoggingMiddleware(logging.NewFileRequestLogger(false, dir, "", 10)))
+		engine.POST("/v1/messages", func(c *gin.Context) {
+			c.Set("API_REQUEST", []byte("upstream question"))
+			c.Set("API_RESPONSE", []byte("upstream answer"))
+			c.String(http.StatusBadGateway, "private answer")
+		})
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("private question"))
+		request.Header.Set("Authorization", "Bearer sk-test-0000000000000001")
+		engine.ServeHTTP(httptest.NewRecorder(), request)
+
+		files, _ := filepath.Glob(filepath.Join(dir, "error-*.log"))
+		if len(files) != 1 {
+			t.Fatalf("%v: error logs = %v", test.level, files)
+		}
+		data, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if !strings.Contains(text, "Status: 502") || !strings.Contains(text, "/v1/messages") {
+			t.Errorf("%v: the log does not say what failed:\n%s", test.level, text)
+		}
+		for _, body := range []string{"private question", "private answer", "upstream question", "upstream answer"} {
+			if strings.Contains(text, body) != test.bodies {
+				t.Errorf("%v: %q in log = %v, want %v", test.level, body, !test.bodies, test.bodies)
+			}
+		}
+		if strings.Contains(text, "sk-test-0000000000000001") {
+			t.Errorf("%v: the log has a key", test.level)
+		}
+		if runtime.GOOS == "windows" {
+			continue
+		}
+		for path, mode := range map[string]os.FileMode{dir: 0o700, files[0]: 0o600} {
+			if info, _ := os.Stat(path); info.Mode().Perm() != mode {
+				t.Errorf("%s: mode %v, want %v", filepath.Base(path), info.Mode().Perm(), mode)
+			}
+		}
 	}
 }

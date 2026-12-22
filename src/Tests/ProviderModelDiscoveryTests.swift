@@ -14,7 +14,7 @@ final class ProviderModelDiscoveryTests: XCTestCase {
                 ["name": "experientiallabs", "base-url": "https://api.example.test/v1",
                  "api-key-entries": [["api-key": "synthetic-el-key"]], "models": [] as [[String: String]]],
             ],
-            "claude-api-key": [["api-key": ConfigComposer.kiroBridgeAPIKey, "models": [["name": "kiro/auto", "alias": "kiro/auto"]]]],
+            "claude-api-key": [["api-key": "synthetic-local-key", "models": [["name": "kiro/auto", "alias": "kiro/auto"]]]],
         ]
     }
 

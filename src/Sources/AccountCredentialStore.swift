@@ -5,12 +5,10 @@ import Foundation
 /// binary. Re-authentication may update a verified match; another login gets its
 /// own file regardless of the filename or label supplied by the source app.
 enum AccountCredentialStore {
-    private static let lock = NSRecursiveLock()
+    private static let lock = NSLock()
 
     @discardableResult
     static func save(_ record: [String: Any], in directory: URL, overwrite: Bool = true) throws -> URL {
-        lock.lock()
-        defer { lock.unlock() }
         guard AccountCredentialIdentity.provider(record) != nil,
               AccountCredentialIdentity.isConsistent(record) else {
             throw StoreError.invalidIdentity
@@ -21,13 +19,27 @@ enum AccountCredentialStore {
             throw StoreError.missingCredentials
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Serialize the app and CLI too, so concurrent imports cannot both create a file.
+        guard let result = locked(directory, { Result { try saveLocked(record, in: directory, overwrite: overwrite) } })
+        else { throw StoreError.lockFailed }
+        return try result.get()
+    }
+
+    /// Serialize the app and CLI too, so concurrent imports cannot both create a file and a
+    /// change never lands on top of a newer one. `body` must not call back into this store.
+    static func locked<T>(_ directory: URL, _ body: () -> T) -> T? {
+        lock.lock()
+        defer { lock.unlock() }
         let fd = open(directory.appendingPathComponent(".viberouter-accounts.lock").path,
                       O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
-        guard fd >= 0 else { throw StoreError.lockFailed }
+        guard fd >= 0 else { return nil }
         defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw StoreError.lockFailed }
+        guard flock(fd, LOCK_EX) == 0 else { return nil }
         defer { flock(fd, LOCK_UN) }
+        return body()
+    }
+
+    private static func saveLocked(_ record: [String: Any], in directory: URL, overwrite: Bool) throws -> URL {
+        let flat = AccountCredentialIdentity.flattened(record)
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasPrefix(".") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -59,16 +71,23 @@ enum AccountCredentialStore {
         incomingIdentity.removeValue(forKey: "viberouter_account_key")
         output["viberouter_account_key"] = existingKey ?? AccountCredentialIdentity.key(incomingIdentity)
         guard AccountCredentialIdentity.isConsistent(output) else { throw StoreError.invalidIdentity }
-        let data = try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: destination, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        if AccountCredentialIdentity.value(flat, ["refresh_token", "refreshToken", TokenRefreshService.parkedRefreshTokenKey]) != nil {
+            // The old login's leftovers must not outlive it: a token kept aside while Claude Code
+            // used the account, or the moment another token was received.
+            for key in [TokenRefreshService.parkedRefreshTokenKey, AccountRenewal.receivedAtKey] where record[key] == nil {
+                output[key] = nil
+            }
+        }
+        try PrivateFile.writeJSON(output, to: destination)
         // Re-authentication owns one file. Remove verified stale copies only
         // after the replacement has been written successfully.
         for duplicate in matches where duplicate != destination {
             guard let stored = NativeUsageFetcher.readAuthPayload(at: duplicate),
                   AccountCredentialIdentity.sameAccount(stored, output) else { continue }
             try FileManager.default.removeItem(at: duplicate)
+            AccountHealth.clear(duplicate.lastPathComponent)
         }
+        AccountHealth.clear(destination.lastPathComponent)
         return destination.standardizedFileURL
     }
 

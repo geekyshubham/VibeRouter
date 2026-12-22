@@ -248,6 +248,7 @@ func TestBuildConfigChangeDetails_FlagsAndKeys(t *testing.T) {
 		Debug:                  true,
 		LoggingToFile:          true,
 		UsageStatisticsEnabled: true,
+		DisableAuthRefresh:     true,
 		DisableCooling:         true,
 		RequestRetry:           2,
 		MaxRetryCredentials:    3,
@@ -287,6 +288,7 @@ func TestBuildConfigChangeDetails_FlagsAndKeys(t *testing.T) {
 	expectContains(t, details, "debug: false -> true")
 	expectContains(t, details, "logging-to-file: false -> true")
 	expectContains(t, details, "usage-statistics-enabled: false -> true")
+	expectContains(t, details, "disable-auth-refresh: false -> true")
 	expectContains(t, details, "disable-cooling: false -> true")
 	expectContains(t, details, "disable-image-generation: false -> true")
 	expectContains(t, details, "request-log: false -> true")

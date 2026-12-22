@@ -75,7 +75,7 @@ type apiCallResponse struct {
 //     The credential "auth_index" from GET /v0/management/auth-files (or other endpoints returning it).
 //     If omitted or not found, credential-specific proxy/token substitution is skipped.
 //   - method (required): HTTP method, e.g. GET, POST, PUT, PATCH, DELETE.
-//   - url (required): Absolute URL including scheme and host, e.g. "https://api.example.com/v1/ping".
+//   - url (required): Absolute URL including scheme and host, e.g. "https://api.x.ai/v1/ping".
 //   - header (optional): Request headers map.
 //     Supports magic variable "$TOKEN$" which is replaced using the selected credential:
 //     1) metadata.access_token
@@ -97,48 +97,51 @@ type apiCallResponse struct {
 //
 // Example:
 //
-//	curl -sS -X POST "http://127.0.0.1:8317/v0/management/api-call" \
+//	curl -sS -X POST "http://127.0.0.1:8318/v0/management/api-call" \
 //	  -H "Authorization: Bearer <MANAGEMENT_KEY>" \
 //	  -H "Content-Type: application/json" \
-//	  -d '{"auth_index":"<AUTH_INDEX>","method":"GET","url":"https://api.example.com/v1/ping","header":{"Authorization":"Bearer $TOKEN$"}}'
+//	  -d '{"auth_index":"<AUTH_INDEX>","method":"GET","url":"https://api.x.ai/v1/ping","header":{"Authorization":"Bearer $TOKEN$"}}'
 //
-//	curl -sS -X POST "http://127.0.0.1:8317/v0/management/api-call" \
-//	  -H "Authorization: Bearer 831227" \
+//	curl -sS -X POST "http://127.0.0.1:8318/v0/management/api-call" \
+//	  -H "Authorization: Bearer <MANAGEMENT_KEY>" \
 //	  -H "Content-Type: application/json" \
-//	  -d '{"auth_index":"<AUTH_INDEX>","method":"POST","url":"https://api.example.com/v1/fetchAvailableModels","header":{"Authorization":"Bearer $TOKEN$","Content-Type":"application/json","User-Agent":"cliproxyapi"},"data":"{}"}'
+//	  -d '{"auth_index":"<AUTH_INDEX>","method":"POST","url":"https://api.x.ai/v1/fetchAvailableModels","header":{"Authorization":"Bearer $TOKEN$","Content-Type":"application/json","User-Agent":"cliproxyapi"},"data":"{}"}'
 func (h *Handler) APICall(c *gin.Context) {
 	var body apiCallRequest
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(body.Method))
 	if method == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing method"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Say which kind of request to send, for example GET."})
 		return
 	}
 
 	urlStr := strings.TrimSpace(body.URL)
 	if urlStr == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing url"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter the address to call."})
 		return
 	}
 	parsedURL, errParseURL := url.Parse(urlStr)
 	if errParseURL != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid url"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter a full address, starting with https://."})
 		return
 	}
 
 	authIndex := firstNonEmptyString(body.AuthIndexSnake, body.AuthIndexCamel, body.AuthIndexPascal)
 	auth := h.authByIndex(authIndex)
+	if !apiCallAllowed(auth, parsedURL) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "This address does not belong to the account's provider."})
+		return
+	}
 
 	reqHeaders := body.Header
 	if reqHeaders == nil {
 		reqHeaders = map[string]string{}
 	}
 
-	var hostOverride string
 	var token string
 	var tokenResolved bool
 	var tokenErr error
@@ -151,11 +154,8 @@ func (h *Handler) APICall(c *gin.Context) {
 			tokenResolved = true
 		}
 		if auth != nil && token == "" {
-			if tokenErr != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "auth token refresh failed"})
-				return
-			}
-			c.JSON(http.StatusBadRequest, gin.H{"error": "auth token not found"})
+			log.WithError(tokenErr).Warn("management APICall has no token")
+			c.JSON(http.StatusBadRequest, gin.H{"error": "This account's sign-in no longer works. Sign in to it again."})
 			return
 		}
 		if token == "" {
@@ -171,30 +171,25 @@ func (h *Handler) APICall(c *gin.Context) {
 
 	req, errNewRequest := http.NewRequestWithContext(c.Request.Context(), method, urlStr, requestBody)
 	if errNewRequest != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to build request"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
 	for key, value := range reqHeaders {
-		if strings.EqualFold(key, "host") {
-			hostOverride = strings.TrimSpace(value)
-			continue
-		}
 		req.Header.Set(key, value)
-	}
-	if hostOverride != "" {
-		req.Host = hostOverride
 	}
 
 	httpClient := &http.Client{
-		Timeout: defaultAPICallTimeout,
+		Timeout:   defaultAPICallTimeout,
+		Transport: h.apiCallTransport(auth),
+		// A redirect could take the credential to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	httpClient.Transport = h.apiCallTransport(auth)
 
 	resp, errDo := httpClient.Do(req)
 	if errDo != nil {
 		log.WithError(errDo).Debug("management APICall request failed")
-		c.JSON(http.StatusBadGateway, gin.H{"error": "request failed"})
+		c.JSON(http.StatusBadGateway, gin.H{"error": providerUnreachableMessage})
 		return
 	}
 	defer func() {
@@ -205,7 +200,7 @@ func (h *Handler) APICall(c *gin.Context) {
 
 	respBody, errReadAll := io.ReadAll(resp.Body)
 	if errReadAll != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to read response"})
+		c.JSON(http.StatusBadGateway, gin.H{"error": providerUnreachableMessage})
 		return
 	}
 
@@ -411,6 +406,7 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 		return "", fmt.Errorf("antigravity oauth token refresh returned empty access_token")
 	}
 
+	before := auth.Clone()
 	if auth.Metadata == nil {
 		auth.Metadata = make(map[string]any)
 	}
@@ -429,7 +425,9 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 	if h != nil && h.authManager != nil {
 		auth.LastRefreshedAt = now
 		auth.UpdatedAt = now
-		_, _ = h.authManager.Update(ctx, auth)
+		if _, err := h.authManager.SaveRenewal(ctx, before, auth); err != nil {
+			log.WithError(err).Errorf("failed to save the renewed sign-in of %s", auth.ID)
+		}
 	}
 
 	return strings.TrimSpace(tokenResp.AccessToken), nil

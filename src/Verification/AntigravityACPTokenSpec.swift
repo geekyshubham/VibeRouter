@@ -1,9 +1,6 @@
 import Foundation
 
-/// Compile and run from the repo root:
-///   swiftc -o /tmp/antigravity-acp-token-spec \
-///     src/Verification/AntigravityACPTokenSpec.swift \
-///     src/Sources/AntigravityACPToken.swift && /tmp/antigravity-acp-token-spec [--emit <dir>]
+/// Run by scripts/verify-account-isolation.py. `--emit <dir>` also writes a sample token file.
 @main
 struct AntigravityACPTokenSpec {
     static let client = AntigravityACPToken.OAuthClient(id: "synthetic-client.apps.example", secret: "synthetic-secret")
@@ -86,8 +83,8 @@ struct AntigravityACPTokenSpec {
         }
         precondition(!FileManager.default.fileExists(atPath: AntigravityACPToken.tokenURL(in: business).path),
                      "non-personal profiles are left alone")
-        let backup = AntigravityACPToken.tokenURL(in: personal).appendingPathExtension("viberouter-bak")
-        precondition(AntigravityACPToken.snapshot(of: try! Data(contentsOf: backup))?.refreshToken == "1//synthetic-a")
+        precondition(!FileManager.default.fileExists(atPath: AntigravityACPToken.tokenURL(in: personal).path + ".viberouter-bak"),
+                     "the previous account's login must not stay behind")
         let leftovers = try! FileManager.default.contentsOfDirectory(atPath: personal.path).filter { $0.hasSuffix(".tmp") }
         precondition(leftovers.isEmpty, "no temp files left behind")
 

@@ -73,6 +73,9 @@ struct AuthAccount: Identifiable, Equatable {
     /// Subscription / plan label when known (e.g. "ChatGPT Go", "ChatGPT Team").
     let planLabel: String?
 
+    /// Why this account needs a new sign-in, as a sentence for the user. Nil while it works.
+    let needsSignInReason: String?
+
     init(
         id: String,
         email: String?,
@@ -81,7 +84,8 @@ struct AuthAccount: Identifiable, Equatable {
         expired: Date?,
         filePath: URL,
         isDisabled: Bool,
-        planLabel: String? = nil
+        planLabel: String? = nil,
+        needsSignInReason: String? = nil
     ) {
         self.id = id
         self.email = email
@@ -91,9 +95,11 @@ struct AuthAccount: Identifiable, Equatable {
         self.filePath = filePath
         self.isDisabled = isDisabled
         self.planLabel = planLabel
+        self.needsSignInReason = needsSignInReason
     }
     
     var isExpired: Bool {
+        if needsSignInReason != nil { return true }
         guard let expired = expired else { return false }
         return expired < Date()
     }
@@ -119,6 +125,7 @@ struct AuthAccount: Identifiable, Equatable {
             && lhs.isDisabled == rhs.isDisabled
             && lhs.planLabel == rhs.planLabel
             && lhs.email == rhs.email
+            && lhs.needsSignInReason == rhs.needsSignInReason
     }
 }
 
@@ -242,7 +249,8 @@ class AuthManager: ObservableObject {
                     expired: expiredDate,
                     filePath: file,
                     isDisabled: isDisabled,
-                    planLabel: planLabel
+                    planLabel: planLabel,
+                    needsSignInReason: AccountHealth.needsSignInReason(file.lastPathComponent)
                 )
 
                 newAccounts[serviceType]?.append(account)
@@ -382,32 +390,27 @@ class AuthManager: ObservableObject {
     
     /// Toggle the disabled state of a specific account's auth file
     func toggleAccountDisabled(_ account: AuthAccount) -> Bool {
-        do {
-            let data = try Data(contentsOf: account.filePath)
-            guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                NSLog("[AuthStatus] Failed to parse auth file as JSON: %@", account.filePath.path)
+        if !account.isDisabled {
+            let enabledCount = serviceAccounts[account.type]?.accounts.filter { !$0.isDisabled }.count ?? 0
+            guard enabledCount > 1 else {
+                NSLog("[AuthStatus] Refusing to disable last enabled account for %@", account.type.rawValue)
                 return false
             }
-            let currentlyDisabled = json["disabled"] as? Bool ?? false
-            if !currentlyDisabled {
-                let enabledCount = serviceAccounts[account.type]?.accounts.filter { !$0.isDisabled }.count ?? 0
-                guard enabledCount > 1 else {
-                    NSLog("[AuthStatus] Refusing to disable last enabled account for %@", account.type.rawValue)
-                    return false
-                }
-            }
-            json["disabled"] = !currentlyDisabled
-            let updatedData = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
-            try updatedData.write(to: account.filePath, options: .atomic)
-            NSLog("[AuthStatus] Toggled disabled=%d for: %@", !currentlyDisabled, account.filePath.path)
-            checkAuthStatus()
-            return true
-        } catch {
-            NSLog("[AuthStatus] Failed to toggle disabled state: %@", error.localizedDescription)
+        }
+        // Under the store's lock, so a renewal that lands now is not written over.
+        let saved = AccountCredentialStore.locked(account.filePath.deletingLastPathComponent()) { () -> Bool in
+            guard var json = NativeUsageFetcher.readAuthPayload(at: account.filePath) else { return false }
+            json["disabled"] = !(json["disabled"] as? Bool ?? false)
+            return (try? PrivateFile.writeJSON(json, to: account.filePath)) != nil
+        } ?? false
+        guard saved else {
+            NSLog("[AuthStatus] Failed to toggle disabled state: %@", account.filePath.lastPathComponent)
             return false
         }
+        checkAuthStatus()
+        return true
     }
-    
+
     /// Delete an account completely: every file for that seat + tombstone so materialize cannot revive it.
     func deleteAccount(_ account: AuthAccount) -> Bool {
         let seatKeyBefore = AuthAccountLifecycle.seatKey(for: account)
@@ -462,7 +465,7 @@ class AuthManager: ObservableObject {
         // Imported Claude files contain only an access token. Its expiry is not
         // a logout while the matching native CLI still owns a refreshable session.
         if serviceType == .claude, let nativeClaude,
-           AccountCredentialIdentity.sameAccount(json, nativeClaude),
+           ClaudeAccountIdentity.mayHold(file: json, native: nativeClaude),
            TokenRefreshService.refreshToken(from: nativeClaude) != nil {
             return nil
         }

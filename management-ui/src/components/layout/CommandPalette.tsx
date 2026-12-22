@@ -8,9 +8,9 @@ import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { usePalette } from '../../context/PaletteContext';
 import { useTheme } from '../../lib/theme';
-import { clientEndpoints } from '../../lib/apiClient';
 import { useCopy } from '../../lib/useCopy';
-import { useAuthFiles, useRouting } from '../../lib/useConsoleData';
+import { useAuthFiles, useClientInfo, useRouting } from '../../lib/useConsoleData';
+import { matchesWords } from '../../lib/search';
 import { providerMeta } from '../../lib/providers';
 import { NAV_ITEMS } from '../../lib/nav';
 import Icon from '../../lib/icons';
@@ -33,6 +33,7 @@ export default function CommandPalette() {
   const copy = useCopy();
   const { files } = useAuthFiles();
   const routing = useRouting();
+  const { anthropic, openai } = useClientInfo().endpoints;
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -40,7 +41,6 @@ export default function CommandPalette() {
   const returnFocus = useRef<HTMLElement | null>(null);
 
   const commands = useMemo<Command[]>(() => {
-    const ep = clientEndpoints();
     const pages: Command[] = NAV_ITEMS.map((n) => ({
       id: `go:${n.to}`,
       group: 'Go to',
@@ -51,8 +51,12 @@ export default function CommandPalette() {
       run: () => navigate(n.to),
     }));
     const actions: Command[] = [
-      { id: 'copy:anthropic', group: 'Actions', label: 'Copy Anthropic base URL', hint: ep.anthropic, Glyph: Icon.Copy, keywords: 'claude code endpoint', run: () => void copy(ep.anthropic, 'Base URL copied') },
-      { id: 'copy:openai', group: 'Actions', label: 'Copy OpenAI base URL', hint: ep.openai, Glyph: Icon.Copy, keywords: 'endpoint v1', run: () => void copy(ep.openai, 'Base URL copied') },
+      ...(anthropic
+        ? [
+            { id: 'copy:anthropic', group: 'Actions', label: 'Copy Anthropic base URL', hint: anthropic, Glyph: Icon.Copy, keywords: 'claude code endpoint address', run: () => void copy(anthropic, 'Base URL copied') },
+            { id: 'copy:openai', group: 'Actions', label: 'Copy OpenAI base URL', hint: openai, Glyph: Icon.Copy, keywords: 'endpoint address v1', run: () => void copy(openai, 'Base URL copied') },
+          ]
+        : []),
       { id: 'act:try', group: 'Actions', label: 'Send a test request', hint: 'Playground', Glyph: Icon.Send, run: () => navigate('/playground') },
       { id: 'act:key', group: 'Actions', label: 'Create an access key', hint: 'API keys', Glyph: Icon.Key, run: () => navigate('/keys?new=1') },
       { id: 'act:refresh', group: 'Actions', label: 'Refresh all data', Glyph: Icon.Refresh, run: () => void qc.invalidateQueries() },
@@ -69,6 +73,7 @@ export default function CommandPalette() {
       id: `model:${m.id}`,
       group: 'Models',
       label: m.id,
+      keywords: m.display_name,
       hint: (m.providers ?? []).map((p) => providerMeta(p).label).join(', '),
       Glyph: Icon.Boxes,
       run: () => navigate(`/models?q=${encodeURIComponent(m.id)}`),
@@ -82,18 +87,11 @@ export default function CommandPalette() {
       run: () => navigate(`/accounts?q=${encodeURIComponent(f.label || f.name)}`),
     }));
     return [...pages, ...actions, ...models, ...accounts];
-  }, [navigate, qc, copy, setChoice, resolved, routing.data, files]);
+  }, [navigate, qc, copy, setChoice, resolved, routing.data, files, anthropic, openai]);
 
   const results = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return commands.filter((c) => c.group === 'Go to' || c.group === 'Actions');
-    const terms = needle.split(/\s+/);
-    return commands
-      .filter((c) => {
-        const hay = `${c.label} ${c.hint ?? ''} ${c.keywords ?? ''} ${c.group}`.toLowerCase();
-        return terms.every((t) => hay.includes(t));
-      })
-      .slice(0, 40);
+    if (!query.trim()) return commands.filter((c) => c.group === 'Go to' || c.group === 'Actions');
+    return commands.filter((c) => matchesWords(query, c.label, c.hint, c.keywords, c.group)).slice(0, 40);
   }, [commands, query]);
 
   // Runs before paint: remember where focus was, reset, then focus the input

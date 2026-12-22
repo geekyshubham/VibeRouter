@@ -48,7 +48,7 @@ enum KiroAWSAuth {
                 }
             }
             let tokens = try await poll(session)
-            var record = authRecord(from: tokens, session: session)
+            var record = await withProfileArn(authRecord(from: tokens, session: session))
             record.merge(await NativeUsageFetcher.kiroAccountMetadata(payload: record)) { _, verified in verified }
             return write(record, authDirectory: authDirectory)
         } catch {
@@ -56,40 +56,52 @@ enum KiroAWSAuth {
         }
     }
 
-    static func refresh(_ payload: [String: Any]) async -> [String: Any]? {
+    static func refreshRequest(_ payload: [String: Any]) -> (url: String, body: [String: Any])? {
         guard isAWSSession(payload),
               let refresh = stringValue(payload, keys: ["refresh_token", "refreshToken"]),
               let clientID = stringValue(payload, keys: ["client_id", "clientId"]),
               let clientSecret = stringValue(payload, keys: ["client_secret", "clientSecret"])
         else { return nil }
-        let region = stringValue(payload, keys: ["region"]) ?? defaultRegion
-        let body: [String: Any] = [
-            "clientId": clientID,
-            "clientSecret": clientSecret,
-            "grantType": "refresh_token",
-            "refreshToken": refresh,
-        ]
-        guard let json = await postJSON(url: oidcBase(region) + "/token", body: body),
-              let access = stringValue(json, keys: ["accessToken", "access_token"])
-        else { return nil }
-        var updated = payload
-        updated["access_token"] = access
-        updated["accessToken"] = access
-        if let newRefresh = stringValue(json, keys: ["refreshToken", "refresh_token"]) {
-            updated["refresh_token"] = newRefresh
-            updated["refreshToken"] = newRefresh
-        }
-        let expiresIn = (json["expiresIn"] as? Int)
-            ?? (json["expires_in"] as? Int)
-            ?? 3600
-        let exp = Date().addingTimeInterval(TimeInterval(expiresIn))
-        updated["expires_in"] = expiresIn
-        updated["expired"] = isoString(exp)
-        updated["expires_at"] = isoString(exp)
-        updated["last_refresh"] = isoString(Date())
-        updated["auth_method"] = stringValue(payload, keys: ["auth_method", "authMethod"]) ?? "idc"
-        updated["provider"] = stringValue(payload, keys: ["provider"]) ?? "AWS"
+        return (oidcBase(stringValue(payload, keys: ["region"]) ?? defaultRegion) + "/token",
+                ["clientId": clientID, "clientSecret": clientSecret, "grantType": "refresh_token", "refreshToken": refresh])
+    }
+
+    // MARK: - Profile ARN
+
+    /// Identity Center logins need a CodeWhisperer profile ARN on every request.
+    /// Look it up from Kiro itself so an account never depends on kiro-cli for it.
+    /// Builder ID logins have no profile; the record then keeps an empty ARN.
+    static func withProfileArn(_ record: [String: Any]) async -> [String: Any] {
+        guard stringValue(record, keys: ["profile_arn", "profileArn"]) == nil,
+              let access = stringValue(record, keys: ["access_token", "accessToken"])
+        else { return record }
+        let region = stringValue(record, keys: ["region"]) ?? defaultRegion
+        guard let arn = await listProfileArn(accessToken: access, region: region) else { return record }
+        var updated = record
+        updated["profile_arn"] = arn
         return updated
+    }
+
+    static func listProfileArn(accessToken: String, region: String) async -> String? {
+        guard let url = URL(string: "https://codewhisperer.\(region).amazonaws.com/") else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.httpBody = Data("{}".utf8)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/x-amz-json-1.0", forHTTPHeaderField: "Content-Type")
+        request.setValue("AmazonCodeWhispererService.ListAvailableProfiles", forHTTPHeaderField: "x-amz-target")
+        guard let (data, response) = try? await AppHTTP.session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return profileArn(fromListProfiles: json, region: region)
+    }
+
+    /// Prefer the profile in the login's own region, as kiro-cli does.
+    static func profileArn(fromListProfiles json: [String: Any], region: String) -> String? {
+        let arns = (json["profiles"] as? [[String: Any]] ?? []).compactMap { stringValue($0, keys: ["arn"]) }
+        return arns.first { $0.hasPrefix("arn:aws:codewhisperer:\(region):") } ?? arns.first
     }
 
     static func oidcBase(_ region: String) -> String {
@@ -288,7 +300,7 @@ enum KiroAWSAuth {
         request.httpBody = data
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         do {
-            let (responseData, response) = try await URLSession.shared.data(for: request)
+            let (responseData, response) = try await AppHTTP.session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             let json = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
             return (json, status)

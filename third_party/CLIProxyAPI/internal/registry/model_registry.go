@@ -1048,7 +1048,10 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 func (r *ModelRegistry) GetModelCount(modelID string) int {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
+	return r.modelCountLocked(modelID)
+}
 
+func (r *ModelRegistry) modelCountLocked(modelID string) int {
 	if registration, exists := r.models[modelID]; exists {
 		now := time.Now()
 
@@ -1401,7 +1404,7 @@ func (r *ModelRegistry) ModelCatalog() []ModelCatalogEntry {
 			DisplayName: registration.Info.DisplayName,
 			OwnedBy:     registration.Info.OwnedBy,
 			Providers:   providers,
-			Available:   r.GetModelCount(modelID),
+			Available:   r.modelCountLocked(modelID),
 			Disabled:    modelpolicy.IsDisabled(modelID),
 			Priority:    position,
 			Prioritized: prioritized,

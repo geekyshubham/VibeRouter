@@ -39,20 +39,17 @@ The TUI supports `Tab` or `1`–`4` to change pages, `j`/`k` or arrow keys to mo
 `r` to refresh, `s` to switch, `w` to wake a quota window, `e` to enable or disable,
 `x` to consume a reset, and `q` to quit.
 
-## Harness model lists
+## Model lists in your tools
 
-Models enabled on the management console's Models page are the source for managed
-harness catalogs. VibeRouter refreshes the connected harness configurations every
-15 seconds and Claude-VibeRouter refreshes them before each launch. Run
-`viberouter harness refresh --json` to sync immediately. Restart an existing harness
-session if it caches its picker at startup.
+The models turned on in the management console's **Models** page are the ones your connected
+tools offer. VibeRouter updates the tools' lists every 15 seconds, and `claude-viberouter`
+updates its own before it starts. To update them now, run `viberouter harness refresh --json`.
+Restart a tool that reads its list only at startup.
 
-Claude Code and OpenCode list every enabled coding model, including Opus, Sonnet,
-and Haiku 5.5 when enabled. Image and video generation models are excluded from
-coding pickers. Factory receives the same models as custom entries. Codex's
-`viberouter` profile uses `.codex/viberouter-models.json`; Gemini uses
-`viberouter/<model-id>` custom aliases. Automatic sync only updates configurations
-already connected to the local proxy and preserves personal provider settings.
+Claude Code and OpenCode list every coding model that is on. Image and video models are left
+out. Factory gets the same models as custom entries. The Codex profile `viberouter` reads
+`~/.codex/viberouter-models.json`, and Gemini CLI uses names that start with `viberouter/`.
+Only tools already connected to VibeRouter are updated, and your own providers stay as they are.
 
 ## Accounts, OAuth, and imports
 

@@ -1,5 +1,5 @@
 /* ============================================================================
-   providers — provider display metadata. Colors map to the --p-* CSS tint
+   providers — provider display metadata, and where each one is added. Colors map to the --p-* CSS tint
    tokens (see styles/app.css). Used to tint swatches/logos across tabs.
    ========================================================================== */
 
@@ -28,7 +28,9 @@ const META: Record<string, ProviderMeta> = {
   gitlab: { key: 'gitlab', label: 'GitLab', tintVar: '--p-gitlab', short: 'Gl' },
   kilo: { key: 'kilo', label: 'Kilo', tintVar: '--p-kilo', short: 'Kl' },
   vertex: { key: 'vertex', label: 'Vertex AI', tintVar: '--p-gemini', short: 'V' },
-  'opencode-go': { key: 'opencode-go', label: 'OpenCode Go', tintVar: '--p-codex', short: 'OC' },
+  'opencode-go': { key: 'opencode-go', label: 'OpenCode Go', tintVar: '--p-opencode', short: 'Go' },
+  openrouter: { key: 'openrouter', label: 'OpenRouter', tintVar: '--p-compat', short: 'OR' },
+  experientiallabs: { key: 'experientiallabs', label: 'Experiential Labs', tintVar: '--p-experiential', short: 'EL' },
   // Ids the backend reports that name a provider above under another spelling.
   'github-copilot': { key: 'copilot', label: 'GitHub Copilot', tintVar: '--p-copilot', short: 'Co' },
   xai: { key: 'grok', label: 'xAI Grok', tintVar: '--p-grok', short: 'x' },
@@ -64,10 +66,39 @@ export function providerMeta(raw: string | undefined | null): ProviderMeta {
   for (const key of Object.keys(META).sort((a, b) => b.length - a.length)) {
     if (tokens.includes(key)) return META[key];
   }
-  return { ...FALLBACK, label: raw };
+  // A provider the user named: "my-gateway" reads as "My Gateway".
+  const label = raw.trim().replace(/[-_]+/g, ' ').replace(/\b\p{Ll}/gu, (c) => c.toUpperCase());
+  return { ...FALLBACK, label, short: label.slice(0, 2) };
 }
 
 /** CSS color value for a provider's tint (resolves the var at call sites). */
 export function providerTint(raw: string | undefined | null): string {
   return `var(${providerMeta(raw).tintVar})`;
+}
+
+/* --------------------------------------------------------- ADDING ACCOUNTS */
+
+export interface SignInProvider {
+  /** The provider name the backend uses in /oauth-callback. */
+  id: string;
+  label: string;
+  endpoint: string;
+  note: string;
+}
+
+/** Providers the console can sign in to by itself. */
+export const SIGN_IN_PROVIDERS: SignInProvider[] = [
+  { id: 'antigravity', label: 'Antigravity', endpoint: '/antigravity-auth-url', note: 'Personal Google or Workspace team account' },
+  { id: 'claude', label: 'Claude', endpoint: '/anthropic-auth-url', note: 'Claude Pro or Max' },
+  { id: 'codex', label: 'Codex', endpoint: '/codex-auth-url', note: 'ChatGPT account' },
+  { id: 'grok', label: 'xAI Grok', endpoint: '/xai-auth-url', note: 'xAI account' },
+];
+
+/** Providers added in the Mac app: they read another app's login or need a pasted key. */
+export const APP_PROVIDERS = ['gemini', 'github-copilot', 'kiro', 'cursor', 'kimi', 'zai', 'qwen', 'opencode-go', 'codebuddy', 'gitlab', 'kilo'];
+
+/** The console sign-in for an account's provider, if there is one. */
+export function signInFor(provider: string | undefined | null): SignInProvider | undefined {
+  const { key } = providerMeta(provider);
+  return SIGN_IN_PROVIDERS.find((p) => p.id === key);
 }

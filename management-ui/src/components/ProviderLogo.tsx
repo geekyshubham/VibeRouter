@@ -1,8 +1,9 @@
 /* ============================================================================
-   ProviderLogo — brand badge for a provider (.plogo). Uses the same icon-*.png
-   assets the Swift menu bar app ships, so the console and the native app show
-   the same marks. Providers without a shipped icon get tinted initials.
+   ProviderLogo — a provider's mark in its brand color (.plogo). Uses the same
+   icon-*.png shapes and tints as the Mac app, so both show the same marks.
+   Providers without a shipped icon get tinted initials.
    ========================================================================== */
+import type { CSSProperties } from 'react';
 import { providerMeta } from '../lib/providers';
 
 import iconAntigravity from '../assets/providers/icon-antigravity.png';
@@ -27,33 +28,25 @@ const ICONS: Record<string, string> = {
   kiro: iconKiro,
   qwen: iconQwen,
   zai: iconZai,
-  'opencode-go': iconCodex,
 };
 
-export default function ProviderLogo({ provider, size = 32 }: { provider: string | undefined | null; size?: number }) {
+export default function ProviderLogo({ provider, size = 20 }: { provider: string | undefined | null; size?: number }) {
   const meta = providerMeta(provider);
   const tint = `var(${meta.tintVar})`;
-  const iconSrc = ICONS[meta.key];
-  const style = {
-    width: size,
-    height: size,
-    background: `color-mix(in oklch, ${tint} 20%, transparent)`,
-    color: tint,
-  };
+  const icon = ICONS[meta.key];
 
-  return (
-    <div className="plogo" style={style} title={meta.label} aria-hidden>
-      {iconSrc ? (
-        <img
-          src={iconSrc}
-          alt=""
-          width={Math.round(size * 0.6)}
-          height={Math.round(size * 0.6)}
-          style={{ objectFit: 'contain', display: 'block' }}
-        />
-      ) : (
-        meta.short
-      )}
+  return icon ? (
+    <div className="plogo" style={{ width: size, height: size, color: tint }} title={meta.label} aria-hidden>
+      <i style={{ width: size, height: size, '--mark': `url("${icon}")` } as CSSProperties} />
+    </div>
+  ) : (
+    <div
+      className="plogo text"
+      style={{ width: size, height: size, background: `color-mix(in oklch, ${tint} 24%, transparent)`, fontSize: size < 20 ? 9 : undefined }}
+      title={meta.label}
+      aria-hidden
+    >
+      {meta.short}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 /* ============================================================================
-   Sidebar — the glass navigation rail. Brand + host, a ⌘K search trigger,
+   Sidebar — the navigation rail. Brand + host, a ⌘K search trigger,
    grouped destinations with live counts, and a footer with connection state,
-   the theme switch, and (when a key is in use) Lock. On narrow screens the
+   the theme switch, help, the version, and Lock. On narrow screens the
    same rail slides in as a drawer.
    ========================================================================== */
 import { NavLink } from 'react-router-dom';
@@ -10,9 +10,11 @@ import { useTheme, type ThemeChoice } from '../../lib/theme';
 import { useOnline } from '../../context/OnlineContext';
 import { useAuth } from '../../context/AuthContext';
 import { usePalette } from '../../context/PaletteContext';
-import { useAuthFiles, useRouting } from '../../lib/useConsoleData';
+import { useAuthFiles, useClientInfo, useRouting } from '../../lib/useConsoleData';
 import { accountState } from '../../lib/health';
 import { NAV_GROUPS } from '../../lib/nav';
+import { HELP_URL } from '../../lib/links';
+import Segmented from '../Segmented';
 import { BrandMark } from '../BrandMark';
 import Icon from '../../lib/icons';
 
@@ -45,23 +47,30 @@ export function Brand() {
 export function ThemeSwitch() {
   const { choice, setChoice } = useTheme();
   return (
-    <div className="seg" role="radiogroup" aria-label="Appearance">
-      {THEMES.map(({ id, label, Glyph }) => (
-        <button key={id} role="radio" aria-checked={choice === id} onClick={() => setChoice(id)} title={`${label} theme`}>
-          <Glyph />
-          <span>{label}</span>
-        </button>
-      ))}
-    </div>
+    <Segmented
+      label="Appearance"
+      value={choice}
+      onChange={setChoice}
+      options={THEMES.map(({ id, label, Glyph }) => ({
+        id,
+        label: (
+          <>
+            <Glyph />
+            <span>{label}</span>
+          </>
+        ),
+      }))}
+    />
   );
 }
 
 export default function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () => void }) {
   const { online } = useOnline();
-  const { authRequired, logout } = useAuth();
+  const { lock } = useAuth();
   const { setOpen } = usePalette();
   const { files } = useAuthFiles();
   const routing = useRouting();
+  const version = useClientInfo().data?.version;
 
   const issues = files.filter((f) => accountState(f) === 'issue').length;
   const models = (routing.data?.models ?? []).filter((m) => !m.disabled).length;
@@ -110,12 +119,17 @@ export default function Sidebar({ open, onNavigate }: { open: boolean; onNavigat
           <span>{online ? 'Proxy running' : 'Proxy unreachable'}</span>
         </div>
         <ThemeSwitch />
-        {authRequired && (
-          <button className="btn btn-ghost btn-sm btn-block" onClick={logout} style={{ justifyContent: 'flex-start' }}>
+        <div className="rail-links">
+          <button className="btn btn-ghost btn-sm" onClick={lock}>
             <Icon.Lock />
-            Lock console
+            Lock
           </button>
-        )}
+          <a className="btn btn-ghost btn-sm" href={HELP_URL} target="_blank" rel="noreferrer">
+            <Icon.Help />
+            Help
+          </a>
+          {version && <span className="hint">{version}</span>}
+        </div>
       </div>
     </aside>
   );

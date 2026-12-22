@@ -28,8 +28,6 @@ func ctxFrom(remoteAddr string, headers map[string]string) *gin.Context {
 // This is the vulnerability this file exists to prevent, stated as a test: a remote
 // caller must NOT be able to present itself as loopback by setting a forwarding header.
 //
-// With management auth disabled, "is this caller local" is the ONLY gate protecting the
-// management API — which serves plaintext provider API keys and linked OAuth accounts.
 // If gin's ClientIP() were used for that decision, every case below would pass the gate.
 func TestForwardingHeadersCannotForgeLoopback(t *testing.T) {
 	spoofs := []struct {
@@ -67,7 +65,7 @@ func TestForwardingHeadersCannotForgeLoopback(t *testing.T) {
 	}
 }
 
-// A genuine loopback caller must still be recognised, or the toggle would never work.
+// A genuine loopback caller must still be recognised.
 func TestRealLoopbackPeersAreRecognised(t *testing.T) {
 	cases := []string{
 		"127.0.0.1:54321",

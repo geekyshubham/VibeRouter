@@ -2,7 +2,9 @@ package management
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -13,7 +15,7 @@ import (
 func (h *Handler) putStringList(c *gin.Context, set func([]string), after func()) {
 	data, err := c.GetRawData()
 	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	var arr []string
@@ -21,8 +23,8 @@ func (h *Handler) putStringList(c *gin.Context, set func([]string), after func()
 		var obj struct {
 			Items []string `json:"items"`
 		}
-		if err2 := json.Unmarshal(data, &obj); err2 != nil || len(obj.Items) == 0 {
-			c.JSON(400, gin.H{"error": "invalid body"})
+		if err2 := json.Unmarshal(data, &obj); err2 != nil || obj.Items == nil {
+			c.JSON(400, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		arr = obj.Items
@@ -42,7 +44,7 @@ func (h *Handler) patchStringList(c *gin.Context, target *[]string, after func()
 		Value *string `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	if body.Index != nil && body.Value != nil && *body.Index >= 0 && *body.Index < len(*target) {
@@ -71,13 +73,12 @@ func (h *Handler) patchStringList(c *gin.Context, target *[]string, after func()
 		h.persist(c)
 		return
 	}
-	c.JSON(400, gin.H{"error": "missing fields"})
+	c.JSON(400, gin.H{"error": "Say which entry to change and its new value."})
 }
 
 func (h *Handler) deleteFromStringList(c *gin.Context, target *[]string, after func()) {
 	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		_, err := fmt.Sscanf(idxStr, "%d", &idx)
+		idx, err := strconv.Atoi(idxStr)
 		if err == nil && idx >= 0 && idx < len(*target) {
 			*target = append((*target)[:idx], (*target)[idx+1:]...)
 			if after != nil {
@@ -101,7 +102,7 @@ func (h *Handler) deleteFromStringList(c *gin.Context, target *[]string, after f
 		h.persist(c)
 		return
 	}
-	c.JSON(400, gin.H{"error": "missing index or value"})
+	c.JSON(400, gin.H{"error": "Say which entry to remove."})
 }
 
 // api-keys
@@ -118,620 +119,128 @@ func (h *Handler) DeleteAPIKeys(c *gin.Context) {
 	h.deleteFromStringList(c, &h.cfg.APIKeys, func() {})
 }
 
-// gemini-api-key: []GeminiKey
-func (h *Handler) GetGeminiKeys(c *gin.Context) {
-	c.JSON(200, gin.H{"gemini-api-key": h.geminiKeysWithAuthIndex()})
-}
-func (h *Handler) PutGeminiKeys(c *gin.Context) {
-	data, err := c.GetRawData()
-	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
-		return
-	}
-	var arr []config.GeminiKey
-	if err = json.Unmarshal(data, &arr); err != nil {
-		var obj struct {
-			Items []config.GeminiKey `json:"items"`
-		}
-		if err2 := json.Unmarshal(data, &obj); err2 != nil || len(obj.Items) == 0 {
-			c.JSON(400, gin.H{"error": "invalid body"})
-			return
-		}
-		arr = obj.Items
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.GeminiKey = append([]config.GeminiKey(nil), arr...)
-	h.cfg.SanitizeGeminiKeys()
-	h.persistLocked(c)
-}
-func (h *Handler) PatchGeminiKey(c *gin.Context) {
-	type geminiKeyPatch struct {
-		APIKey         *string            `json:"api-key"`
-		Prefix         *string            `json:"prefix"`
-		BaseURL        *string            `json:"base-url"`
-		ProxyURL       *string            `json:"proxy-url"`
-		Headers        *map[string]string `json:"headers"`
-		ExcludedModels *[]string          `json:"excluded-models"`
-	}
-	var body struct {
-		Index *int            `json:"index"`
-		Match *string         `json:"match"`
-		Value *geminiKeyPatch `json:"value"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
-		return
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.GeminiKey) {
-		targetIndex = *body.Index
-	}
-	if targetIndex == -1 && body.Match != nil {
-		match := strings.TrimSpace(*body.Match)
-		if match != "" {
-			for i := range h.cfg.GeminiKey {
-				if h.cfg.GeminiKey[i].APIKey == match {
-					targetIndex = i
-					break
-				}
-			}
-		}
-	}
-	if targetIndex == -1 {
-		c.JSON(404, gin.H{"error": "item not found"})
-		return
-	}
-
-	entry := h.cfg.GeminiKey[targetIndex]
-	if body.Value.APIKey != nil {
-		trimmed := strings.TrimSpace(*body.Value.APIKey)
-		if trimmed == "" {
-			h.cfg.GeminiKey = append(h.cfg.GeminiKey[:targetIndex], h.cfg.GeminiKey[targetIndex+1:]...)
-			h.cfg.SanitizeGeminiKeys()
-			h.persistLocked(c)
-			return
-		}
-		entry.APIKey = trimmed
-	}
-	if body.Value.Prefix != nil {
-		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
-	}
-	if body.Value.BaseURL != nil {
-		entry.BaseURL = strings.TrimSpace(*body.Value.BaseURL)
-	}
-	if body.Value.ProxyURL != nil {
-		entry.ProxyURL = strings.TrimSpace(*body.Value.ProxyURL)
-	}
-	if body.Value.Headers != nil {
-		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
-	}
-	if body.Value.ExcludedModels != nil {
-		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
-	}
-	h.cfg.GeminiKey[targetIndex] = entry
-	h.cfg.SanitizeGeminiKeys()
-	h.persistLocked(c)
-}
-
-func (h *Handler) DeleteGeminiKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-			base := strings.TrimSpace(baseRaw)
-			out := make([]config.GeminiKey, 0, len(h.cfg.GeminiKey))
-			for _, v := range h.cfg.GeminiKey {
-				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-					continue
-				}
-				out = append(out, v)
-			}
-			if len(out) != len(h.cfg.GeminiKey) {
-				h.cfg.GeminiKey = out
-				h.cfg.SanitizeGeminiKeys()
-				h.persistLocked(c)
-			} else {
-				c.JSON(404, gin.H{"error": "item not found"})
-			}
-			return
-		}
-
-		matchIndex := -1
-		matchCount := 0
-		for i := range h.cfg.GeminiKey {
-			if strings.TrimSpace(h.cfg.GeminiKey[i].APIKey) == val {
-				matchCount++
-				if matchIndex == -1 {
-					matchIndex = i
-				}
-			}
-		}
-		if matchCount == 0 {
-			c.JSON(404, gin.H{"error": "item not found"})
-			return
-		}
-		if matchCount > 1 {
-			c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-			return
-		}
-		h.cfg.GeminiKey = append(h.cfg.GeminiKey[:matchIndex], h.cfg.GeminiKey[matchIndex+1:]...)
-		h.cfg.SanitizeGeminiKeys()
-		h.persistLocked(c)
-		return
-	}
-	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		if _, err := fmt.Sscanf(idxStr, "%d", &idx); err == nil && idx >= 0 && idx < len(h.cfg.GeminiKey) {
-			h.cfg.GeminiKey = append(h.cfg.GeminiKey[:idx], h.cfg.GeminiKey[idx+1:]...)
-			h.cfg.SanitizeGeminiKeys()
-			h.persistLocked(c)
-			return
-		}
-	}
-	c.JSON(400, gin.H{"error": "missing api-key or index"})
-}
-
-// claude-api-key: []ClaudeKey
-func (h *Handler) GetClaudeKeys(c *gin.Context) {
-	c.JSON(200, gin.H{"claude-api-key": h.claudeKeysWithAuthIndex()})
-}
-func (h *Handler) PutClaudeKeys(c *gin.Context) {
-	data, err := c.GetRawData()
-	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
-		return
-	}
-	var arr []config.ClaudeKey
-	if err = json.Unmarshal(data, &arr); err != nil {
-		var obj struct {
-			Items []config.ClaudeKey `json:"items"`
-		}
-		if err2 := json.Unmarshal(data, &obj); err2 != nil || len(obj.Items) == 0 {
-			c.JSON(400, gin.H{"error": "invalid body"})
-			return
-		}
-		arr = obj.Items
-	}
-	for i := range arr {
-		normalizeClaudeKey(&arr[i])
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.ClaudeKey = arr
-	h.cfg.SanitizeClaudeKeys()
-	h.persistLocked(c)
-}
-func (h *Handler) PatchClaudeKey(c *gin.Context) {
-	type claudeKeyPatch struct {
-		APIKey         *string               `json:"api-key"`
-		Prefix         *string               `json:"prefix"`
-		BaseURL        *string               `json:"base-url"`
-		ProxyURL       *string               `json:"proxy-url"`
-		Models         *[]config.ClaudeModel `json:"models"`
-		Headers        *map[string]string    `json:"headers"`
-		ExcludedModels *[]string             `json:"excluded-models"`
-	}
-	var body struct {
-		Index *int            `json:"index"`
-		Match *string         `json:"match"`
-		Value *claudeKeyPatch `json:"value"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
-		return
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.ClaudeKey) {
-		targetIndex = *body.Index
-	}
-	if targetIndex == -1 && body.Match != nil {
-		match := strings.TrimSpace(*body.Match)
-		for i := range h.cfg.ClaudeKey {
-			if h.cfg.ClaudeKey[i].APIKey == match {
-				targetIndex = i
-				break
-			}
-		}
-	}
-	if targetIndex == -1 {
-		c.JSON(404, gin.H{"error": "item not found"})
-		return
-	}
-
-	entry := h.cfg.ClaudeKey[targetIndex]
-	if body.Value.APIKey != nil {
-		entry.APIKey = strings.TrimSpace(*body.Value.APIKey)
-	}
-	if body.Value.Prefix != nil {
-		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
-	}
-	if body.Value.BaseURL != nil {
-		entry.BaseURL = strings.TrimSpace(*body.Value.BaseURL)
-	}
-	if body.Value.ProxyURL != nil {
-		entry.ProxyURL = strings.TrimSpace(*body.Value.ProxyURL)
-	}
-	if body.Value.Models != nil {
-		entry.Models = append([]config.ClaudeModel(nil), (*body.Value.Models)...)
-	}
-	if body.Value.Headers != nil {
-		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
-	}
-	if body.Value.ExcludedModels != nil {
-		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
-	}
-	normalizeClaudeKey(&entry)
-	h.cfg.ClaudeKey[targetIndex] = entry
-	h.cfg.SanitizeClaudeKeys()
-	h.persistLocked(c)
-}
-
-func (h *Handler) DeleteClaudeKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-			base := strings.TrimSpace(baseRaw)
-			out := make([]config.ClaudeKey, 0, len(h.cfg.ClaudeKey))
-			for _, v := range h.cfg.ClaudeKey {
-				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-					continue
-				}
-				out = append(out, v)
-			}
-			h.cfg.ClaudeKey = out
-			h.cfg.SanitizeClaudeKeys()
-			h.persistLocked(c)
-			return
-		}
-
-		matchIndex := -1
-		matchCount := 0
-		for i := range h.cfg.ClaudeKey {
-			if strings.TrimSpace(h.cfg.ClaudeKey[i].APIKey) == val {
-				matchCount++
-				if matchIndex == -1 {
-					matchIndex = i
-				}
-			}
-		}
-		if matchCount > 1 {
-			c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-			return
-		}
-		if matchIndex != -1 {
-			h.cfg.ClaudeKey = append(h.cfg.ClaudeKey[:matchIndex], h.cfg.ClaudeKey[matchIndex+1:]...)
-		}
-		h.cfg.SanitizeClaudeKeys()
-		h.persistLocked(c)
-		return
-	}
-	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		_, err := fmt.Sscanf(idxStr, "%d", &idx)
-		if err == nil && idx >= 0 && idx < len(h.cfg.ClaudeKey) {
-			h.cfg.ClaudeKey = append(h.cfg.ClaudeKey[:idx], h.cfg.ClaudeKey[idx+1:]...)
-			h.cfg.SanitizeClaudeKeys()
-			h.persistLocked(c)
-			return
-		}
-	}
-	c.JSON(400, gin.H{"error": "missing api-key or index"})
-}
-
 // openai-compatibility: []OpenAICompatibility
 func (h *Handler) GetOpenAICompat(c *gin.Context) {
 	c.JSON(200, gin.H{"openai-compatibility": h.openAICompatibilityWithAuthIndex()})
 }
 func (h *Handler) PutOpenAICompat(c *gin.Context) {
-	data, err := c.GetRawData()
-	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
+	var entries []config.OpenAICompatibility
+	if !readList(c, &entries) {
 		return
-	}
-	var arr []config.OpenAICompatibility
-	if err = json.Unmarshal(data, &arr); err != nil {
-		var obj struct {
-			Items []config.OpenAICompatibility `json:"items"`
-		}
-		if err2 := json.Unmarshal(data, &obj); err2 != nil || len(obj.Items) == 0 {
-			c.JSON(400, gin.H{"error": "invalid body"})
-			return
-		}
-		arr = obj.Items
-	}
-	filtered := make([]config.OpenAICompatibility, 0, len(arr))
-	for i := range arr {
-		normalizeOpenAICompatibilityEntry(&arr[i])
-		if strings.TrimSpace(arr[i].BaseURL) != "" {
-			filtered = append(filtered, arr[i])
-		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.cfg.OpenAICompatibility = filtered
-	h.cfg.SanitizeOpenAICompatibility()
-	h.persistLocked(c)
+	for i := range entries {
+		if err := completeOpenAICompat(&entries[i], h.cfg.OpenAICompatibility); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	h.saveOpenAICompat(c, entries)
 }
+
+// completeOpenAICompat checks a submitted provider and restores secrets that were sent back
+// masked, as providerKeyList.complete does.
+func completeOpenAICompat(entry *config.OpenAICompatibility, saved []config.OpenAICompatibility) error {
+	normalizeOpenAICompatibilityEntry(entry)
+	if entry.BaseURL == "" {
+		return errors.New("Enter the base URL of the provider.")
+	}
+	var keys []string
+	headers := map[string][]string{}
+	for _, other := range saved {
+		if other.BaseURL != entry.BaseURL {
+			continue
+		}
+		for _, key := range other.APIKeyEntries {
+			keys = append(keys, key.APIKey)
+		}
+		for name, value := range other.Headers {
+			headers[name] = append(headers[name], value)
+		}
+	}
+	for i := range entry.APIKeyEntries {
+		full, err := unmask(entry.APIKeyEntries[i].APIKey, keys)
+		if err != nil {
+			return err
+		}
+		entry.APIKeyEntries[i].APIKey = full
+	}
+	return unmaskHeaders(entry.Headers, headers)
+}
+
+func (h *Handler) saveOpenAICompat(c *gin.Context, entries []config.OpenAICompatibility) {
+	previous := h.cfg.OpenAICompatibility
+	h.cfg.OpenAICompatibility = entries
+	h.cfg.SanitizeOpenAICompatibility()
+	if !h.persistLocked(c) {
+		h.cfg.OpenAICompatibility = previous
+	}
+}
+
 func (h *Handler) PatchOpenAICompat(c *gin.Context) {
-	type openAICompatPatch struct {
-		Name          *string                             `json:"name"`
-		Prefix        *string                             `json:"prefix"`
-		Disabled      *bool                               `json:"disabled"`
-		BaseURL       *string                             `json:"base-url"`
-		APIKeyEntries *[]config.OpenAICompatibilityAPIKey `json:"api-key-entries"`
-		Models        *[]config.OpenAICompatibilityModel  `json:"models"`
-		Headers       *map[string]string                  `json:"headers"`
-	}
 	var body struct {
-		Name  *string            `json:"name"`
-		Index *int               `json:"index"`
-		Value *openAICompatPatch `json:"value"`
+		Name  *string                    `json:"name"`
+		Index *int                       `json:"index"`
+		Value map[string]json.RawMessage `json:"value"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+	if err := c.ShouldBindJSON(&body); err != nil || len(body.Value) == 0 {
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.OpenAICompatibility) {
-		targetIndex = *body.Index
+	entries := append([]config.OpenAICompatibility(nil), h.cfg.OpenAICompatibility...)
+	target := -1
+	if body.Index != nil && *body.Index >= 0 && *body.Index < len(entries) {
+		target = *body.Index
+	} else if body.Name != nil {
+		name := strings.TrimSpace(*body.Name)
+		target = slices.IndexFunc(entries, func(e config.OpenAICompatibility) bool { return e.Name == name })
 	}
-	if targetIndex == -1 && body.Name != nil {
-		match := strings.TrimSpace(*body.Name)
-		for i := range h.cfg.OpenAICompatibility {
-			if h.cfg.OpenAICompatibility[i].Name == match {
-				targetIndex = i
-				break
-			}
-		}
-	}
-	if targetIndex == -1 {
-		c.JSON(404, gin.H{"error": "item not found"})
+	if target < 0 {
+		c.JSON(404, gin.H{"error": providerNotFoundMessage})
 		return
 	}
-
-	entry := h.cfg.OpenAICompatibility[targetIndex]
-	if body.Value.Name != nil {
-		entry.Name = strings.TrimSpace(*body.Value.Name)
+	masked := entries[target]
+	masked.Headers = maskHeaders(masked.Headers)
+	masked.APIKeyEntries = slices.Clone(masked.APIKeyEntries)
+	for i := range masked.APIKeyEntries {
+		masked.APIKeyEntries[i].APIKey = maskSecret(masked.APIKeyEntries[i].APIKey)
 	}
-	if body.Value.Prefix != nil {
-		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
+	changed, err := overlay(masked, body.Value)
+	if err != nil {
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
+		return
 	}
-	if body.Value.Disabled != nil {
-		entry.Disabled = *body.Value.Disabled
+	if err = completeOpenAICompat(&changed, entries[target:target+1]); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
 	}
-	if body.Value.BaseURL != nil {
-		trimmed := strings.TrimSpace(*body.Value.BaseURL)
-		if trimmed == "" {
-			h.cfg.OpenAICompatibility = append(h.cfg.OpenAICompatibility[:targetIndex], h.cfg.OpenAICompatibility[targetIndex+1:]...)
-			h.cfg.SanitizeOpenAICompatibility()
-			h.persistLocked(c)
-			return
-		}
-		entry.BaseURL = trimmed
-	}
-	if body.Value.APIKeyEntries != nil {
-		entry.APIKeyEntries = append([]config.OpenAICompatibilityAPIKey(nil), (*body.Value.APIKeyEntries)...)
-	}
-	if body.Value.Models != nil {
-		entry.Models = append([]config.OpenAICompatibilityModel(nil), (*body.Value.Models)...)
-	}
-	if body.Value.Headers != nil {
-		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
-	}
-	normalizeOpenAICompatibilityEntry(&entry)
-	h.cfg.OpenAICompatibility[targetIndex] = entry
-	h.cfg.SanitizeOpenAICompatibility()
-	h.persistLocked(c)
+	entries[target] = changed
+	h.saveOpenAICompat(c, entries)
 }
+
+const providerNotFoundMessage = "That provider is no longer saved. Refresh the page."
 
 func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if name := c.Query("name"); name != "" {
-		out := make([]config.OpenAICompatibility, 0, len(h.cfg.OpenAICompatibility))
-		for _, v := range h.cfg.OpenAICompatibility {
-			if v.Name != name {
-				out = append(out, v)
-			}
+	name := c.Query("name")
+	index, errIndex := strconv.Atoi(c.Query("index"))
+	kept := make([]config.OpenAICompatibility, 0, len(h.cfg.OpenAICompatibility))
+	for i, entry := range h.cfg.OpenAICompatibility {
+		if (name != "" && entry.Name == name) || (name == "" && errIndex == nil && i == index) {
+			continue
 		}
-		h.cfg.OpenAICompatibility = out
-		h.cfg.SanitizeOpenAICompatibility()
-		h.persistLocked(c)
+		kept = append(kept, entry)
+	}
+	if len(kept) == len(h.cfg.OpenAICompatibility) {
+		c.JSON(404, gin.H{"error": providerNotFoundMessage})
 		return
 	}
-	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		_, err := fmt.Sscanf(idxStr, "%d", &idx)
-		if err == nil && idx >= 0 && idx < len(h.cfg.OpenAICompatibility) {
-			h.cfg.OpenAICompatibility = append(h.cfg.OpenAICompatibility[:idx], h.cfg.OpenAICompatibility[idx+1:]...)
-			h.cfg.SanitizeOpenAICompatibility()
-			h.persistLocked(c)
-			return
-		}
-	}
-	c.JSON(400, gin.H{"error": "missing name or index"})
-}
-
-// vertex-api-key: []VertexCompatKey
-func (h *Handler) GetVertexCompatKeys(c *gin.Context) {
-	c.JSON(200, gin.H{"vertex-api-key": h.vertexCompatKeysWithAuthIndex()})
-}
-func (h *Handler) PutVertexCompatKeys(c *gin.Context) {
-	data, err := c.GetRawData()
-	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
-		return
-	}
-	var arr []config.VertexCompatKey
-	if err = json.Unmarshal(data, &arr); err != nil {
-		var obj struct {
-			Items []config.VertexCompatKey `json:"items"`
-		}
-		if err2 := json.Unmarshal(data, &obj); err2 != nil || len(obj.Items) == 0 {
-			c.JSON(400, gin.H{"error": "invalid body"})
-			return
-		}
-		arr = obj.Items
-	}
-	for i := range arr {
-		normalizeVertexCompatKey(&arr[i])
-		if arr[i].APIKey == "" {
-			c.JSON(400, gin.H{"error": fmt.Sprintf("vertex-api-key[%d].api-key is required", i)})
-			return
-		}
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.VertexCompatAPIKey = append([]config.VertexCompatKey(nil), arr...)
-	h.cfg.SanitizeVertexCompatKeys()
-	h.persistLocked(c)
-}
-func (h *Handler) PatchVertexCompatKey(c *gin.Context) {
-	type vertexCompatPatch struct {
-		APIKey         *string                     `json:"api-key"`
-		Prefix         *string                     `json:"prefix"`
-		BaseURL        *string                     `json:"base-url"`
-		ProxyURL       *string                     `json:"proxy-url"`
-		Headers        *map[string]string          `json:"headers"`
-		Models         *[]config.VertexCompatModel `json:"models"`
-		ExcludedModels *[]string                   `json:"excluded-models"`
-	}
-	var body struct {
-		Index *int               `json:"index"`
-		Match *string            `json:"match"`
-		Value *vertexCompatPatch `json:"value"`
-	}
-	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil || body.Value == nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
-		return
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.VertexCompatAPIKey) {
-		targetIndex = *body.Index
-	}
-	if targetIndex == -1 && body.Match != nil {
-		match := strings.TrimSpace(*body.Match)
-		if match != "" {
-			for i := range h.cfg.VertexCompatAPIKey {
-				if h.cfg.VertexCompatAPIKey[i].APIKey == match {
-					targetIndex = i
-					break
-				}
-			}
-		}
-	}
-	if targetIndex == -1 {
-		c.JSON(404, gin.H{"error": "item not found"})
-		return
-	}
-
-	entry := h.cfg.VertexCompatAPIKey[targetIndex]
-	if body.Value.APIKey != nil {
-		trimmed := strings.TrimSpace(*body.Value.APIKey)
-		if trimmed == "" {
-			h.cfg.VertexCompatAPIKey = append(h.cfg.VertexCompatAPIKey[:targetIndex], h.cfg.VertexCompatAPIKey[targetIndex+1:]...)
-			h.cfg.SanitizeVertexCompatKeys()
-			h.persistLocked(c)
-			return
-		}
-		entry.APIKey = trimmed
-	}
-	if body.Value.Prefix != nil {
-		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
-	}
-	if body.Value.BaseURL != nil {
-		trimmed := strings.TrimSpace(*body.Value.BaseURL)
-		if trimmed == "" {
-			h.cfg.VertexCompatAPIKey = append(h.cfg.VertexCompatAPIKey[:targetIndex], h.cfg.VertexCompatAPIKey[targetIndex+1:]...)
-			h.cfg.SanitizeVertexCompatKeys()
-			h.persistLocked(c)
-			return
-		}
-		entry.BaseURL = trimmed
-	}
-	if body.Value.ProxyURL != nil {
-		entry.ProxyURL = strings.TrimSpace(*body.Value.ProxyURL)
-	}
-	if body.Value.Headers != nil {
-		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
-	}
-	if body.Value.Models != nil {
-		entry.Models = append([]config.VertexCompatModel(nil), (*body.Value.Models)...)
-	}
-	if body.Value.ExcludedModels != nil {
-		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
-	}
-	normalizeVertexCompatKey(&entry)
-	h.cfg.VertexCompatAPIKey[targetIndex] = entry
-	h.cfg.SanitizeVertexCompatKeys()
-	h.persistLocked(c)
-}
-
-func (h *Handler) DeleteVertexCompatKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-			base := strings.TrimSpace(baseRaw)
-			out := make([]config.VertexCompatKey, 0, len(h.cfg.VertexCompatAPIKey))
-			for _, v := range h.cfg.VertexCompatAPIKey {
-				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-					continue
-				}
-				out = append(out, v)
-			}
-			h.cfg.VertexCompatAPIKey = out
-			h.cfg.SanitizeVertexCompatKeys()
-			h.persistLocked(c)
-			return
-		}
-
-		matchIndex := -1
-		matchCount := 0
-		for i := range h.cfg.VertexCompatAPIKey {
-			if strings.TrimSpace(h.cfg.VertexCompatAPIKey[i].APIKey) == val {
-				matchCount++
-				if matchIndex == -1 {
-					matchIndex = i
-				}
-			}
-		}
-		if matchCount > 1 {
-			c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-			return
-		}
-		if matchIndex != -1 {
-			h.cfg.VertexCompatAPIKey = append(h.cfg.VertexCompatAPIKey[:matchIndex], h.cfg.VertexCompatAPIKey[matchIndex+1:]...)
-		}
-		h.cfg.SanitizeVertexCompatKeys()
-		h.persistLocked(c)
-		return
-	}
-	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		_, errScan := fmt.Sscanf(idxStr, "%d", &idx)
-		if errScan == nil && idx >= 0 && idx < len(h.cfg.VertexCompatAPIKey) {
-			h.cfg.VertexCompatAPIKey = append(h.cfg.VertexCompatAPIKey[:idx], h.cfg.VertexCompatAPIKey[idx+1:]...)
-			h.cfg.SanitizeVertexCompatKeys()
-			h.persistLocked(c)
-			return
-		}
-	}
-	c.JSON(400, gin.H{"error": "missing api-key or index"})
+	h.saveOpenAICompat(c, kept)
 }
 
 // oauth-excluded-models: map[string][]string
@@ -742,7 +251,7 @@ func (h *Handler) GetOAuthExcludedModels(c *gin.Context) {
 func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	var entries map[string][]string
@@ -751,7 +260,7 @@ func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
 			Items map[string][]string `json:"items"`
 		}
 		if err2 := json.Unmarshal(data, &wrapper); err2 != nil {
-			c.JSON(400, gin.H{"error": "invalid body"})
+			c.JSON(400, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		entries = wrapper.Items
@@ -766,22 +275,22 @@ func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
 		Models   []string `json:"models"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Provider == nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(*body.Provider))
 	if provider == "" {
-		c.JSON(400, gin.H{"error": "invalid provider"})
+		c.JSON(400, gin.H{"error": "Choose a provider first."})
 		return
 	}
 	normalized := config.NormalizeExcludedModels(body.Models)
 	if len(normalized) == 0 {
 		if h.cfg.OAuthExcludedModels == nil {
-			c.JSON(404, gin.H{"error": "provider not found"})
+			c.JSON(404, gin.H{"error": noModelSettingsMessage})
 			return
 		}
 		if _, ok := h.cfg.OAuthExcludedModels[provider]; !ok {
-			c.JSON(404, gin.H{"error": "provider not found"})
+			c.JSON(404, gin.H{"error": noModelSettingsMessage})
 			return
 		}
 		delete(h.cfg.OAuthExcludedModels, provider)
@@ -801,15 +310,15 @@ func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
 func (h *Handler) DeleteOAuthExcludedModels(c *gin.Context) {
 	provider := strings.ToLower(strings.TrimSpace(c.Query("provider")))
 	if provider == "" {
-		c.JSON(400, gin.H{"error": "missing provider"})
+		c.JSON(400, gin.H{"error": "Choose a provider first."})
 		return
 	}
 	if h.cfg.OAuthExcludedModels == nil {
-		c.JSON(404, gin.H{"error": "provider not found"})
+		c.JSON(404, gin.H{"error": noModelSettingsMessage})
 		return
 	}
 	if _, ok := h.cfg.OAuthExcludedModels[provider]; !ok {
-		c.JSON(404, gin.H{"error": "provider not found"})
+		c.JSON(404, gin.H{"error": noModelSettingsMessage})
 		return
 	}
 	delete(h.cfg.OAuthExcludedModels, provider)
@@ -827,7 +336,7 @@ func (h *Handler) GetOAuthModelAlias(c *gin.Context) {
 func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	var entries map[string][]config.OAuthModelAlias
@@ -836,7 +345,7 @@ func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
 			Items map[string][]config.OAuthModelAlias `json:"items"`
 		}
 		if err2 := json.Unmarshal(data, &wrapper); err2 != nil {
-			c.JSON(400, gin.H{"error": "invalid body"})
+			c.JSON(400, gin.H{"error": invalidBodyMessage})
 			return
 		}
 		entries = wrapper.Items
@@ -852,7 +361,7 @@ func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
 		Aliases  []config.OAuthModelAlias `json:"aliases"`
 	}
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	channelRaw := ""
@@ -863,7 +372,7 @@ func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
 	}
 	channel := strings.ToLower(strings.TrimSpace(channelRaw))
 	if channel == "" {
-		c.JSON(400, gin.H{"error": "invalid channel"})
+		c.JSON(400, gin.H{"error": "Choose a provider first."})
 		return
 	}
 
@@ -871,11 +380,11 @@ func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
 	normalized := normalizedMap[channel]
 	if len(normalized) == 0 {
 		if h.cfg.OAuthModelAlias == nil {
-			c.JSON(404, gin.H{"error": "channel not found"})
+			c.JSON(404, gin.H{"error": noModelSettingsMessage})
 			return
 		}
 		if _, ok := h.cfg.OAuthModelAlias[channel]; !ok {
-			c.JSON(404, gin.H{"error": "channel not found"})
+			c.JSON(404, gin.H{"error": noModelSettingsMessage})
 			return
 		}
 		delete(h.cfg.OAuthModelAlias, channel)
@@ -898,15 +407,15 @@ func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
 		channel = strings.ToLower(strings.TrimSpace(c.Query("provider")))
 	}
 	if channel == "" {
-		c.JSON(400, gin.H{"error": "missing channel"})
+		c.JSON(400, gin.H{"error": "Choose a provider first."})
 		return
 	}
 	if h.cfg.OAuthModelAlias == nil {
-		c.JSON(404, gin.H{"error": "channel not found"})
+		c.JSON(404, gin.H{"error": noModelSettingsMessage})
 		return
 	}
 	if _, ok := h.cfg.OAuthModelAlias[channel]; !ok {
-		c.JSON(404, gin.H{"error": "channel not found"})
+		c.JSON(404, gin.H{"error": noModelSettingsMessage})
 		return
 	}
 	delete(h.cfg.OAuthModelAlias, channel)
@@ -916,185 +425,15 @@ func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
 	h.persist(c)
 }
 
-// codex-api-key: []CodexKey
-func (h *Handler) GetCodexKeys(c *gin.Context) {
-	c.JSON(200, gin.H{"codex-api-key": h.codexKeysWithAuthIndex()})
-}
-func (h *Handler) PutCodexKeys(c *gin.Context) {
-	data, err := c.GetRawData()
-	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
-		return
-	}
-	var arr []config.CodexKey
-	if err = json.Unmarshal(data, &arr); err != nil {
-		var obj struct {
-			Items []config.CodexKey `json:"items"`
-		}
-		if err2 := json.Unmarshal(data, &obj); err2 != nil || len(obj.Items) == 0 {
-			c.JSON(400, gin.H{"error": "invalid body"})
-			return
-		}
-		arr = obj.Items
-	}
-	// Filter out codex entries with empty base-url (treat as removed)
-	filtered := make([]config.CodexKey, 0, len(arr))
-	for i := range arr {
-		entry := arr[i]
-		normalizeCodexKey(&entry)
-		if entry.BaseURL == "" {
-			continue
-		}
-		filtered = append(filtered, entry)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.CodexKey = filtered
-	h.cfg.SanitizeCodexKeys()
-	h.persistLocked(c)
-}
-func (h *Handler) PatchCodexKey(c *gin.Context) {
-	type codexKeyPatch struct {
-		APIKey         *string              `json:"api-key"`
-		Prefix         *string              `json:"prefix"`
-		BaseURL        *string              `json:"base-url"`
-		ProxyURL       *string              `json:"proxy-url"`
-		Models         *[]config.CodexModel `json:"models"`
-		Headers        *map[string]string   `json:"headers"`
-		ExcludedModels *[]string            `json:"excluded-models"`
-	}
-	var body struct {
-		Index *int           `json:"index"`
-		Match *string        `json:"match"`
-		Value *codexKeyPatch `json:"value"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
-		return
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.CodexKey) {
-		targetIndex = *body.Index
-	}
-	if targetIndex == -1 && body.Match != nil {
-		match := strings.TrimSpace(*body.Match)
-		for i := range h.cfg.CodexKey {
-			if h.cfg.CodexKey[i].APIKey == match {
-				targetIndex = i
-				break
-			}
-		}
-	}
-	if targetIndex == -1 {
-		c.JSON(404, gin.H{"error": "item not found"})
-		return
-	}
-
-	entry := h.cfg.CodexKey[targetIndex]
-	if body.Value.APIKey != nil {
-		entry.APIKey = strings.TrimSpace(*body.Value.APIKey)
-	}
-	if body.Value.Prefix != nil {
-		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
-	}
-	if body.Value.BaseURL != nil {
-		trimmed := strings.TrimSpace(*body.Value.BaseURL)
-		if trimmed == "" {
-			h.cfg.CodexKey = append(h.cfg.CodexKey[:targetIndex], h.cfg.CodexKey[targetIndex+1:]...)
-			h.cfg.SanitizeCodexKeys()
-			h.persistLocked(c)
-			return
-		}
-		entry.BaseURL = trimmed
-	}
-	if body.Value.ProxyURL != nil {
-		entry.ProxyURL = strings.TrimSpace(*body.Value.ProxyURL)
-	}
-	if body.Value.Models != nil {
-		entry.Models = append([]config.CodexModel(nil), (*body.Value.Models)...)
-	}
-	if body.Value.Headers != nil {
-		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
-	}
-	if body.Value.ExcludedModels != nil {
-		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
-	}
-	normalizeCodexKey(&entry)
-	h.cfg.CodexKey[targetIndex] = entry
-	h.cfg.SanitizeCodexKeys()
-	h.persistLocked(c)
-}
-
-func (h *Handler) DeleteCodexKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-			base := strings.TrimSpace(baseRaw)
-			out := make([]config.CodexKey, 0, len(h.cfg.CodexKey))
-			for _, v := range h.cfg.CodexKey {
-				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-					continue
-				}
-				out = append(out, v)
-			}
-			h.cfg.CodexKey = out
-			h.cfg.SanitizeCodexKeys()
-			h.persistLocked(c)
-			return
-		}
-
-		matchIndex := -1
-		matchCount := 0
-		for i := range h.cfg.CodexKey {
-			if strings.TrimSpace(h.cfg.CodexKey[i].APIKey) == val {
-				matchCount++
-				if matchIndex == -1 {
-					matchIndex = i
-				}
-			}
-		}
-		if matchCount > 1 {
-			c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-			return
-		}
-		if matchIndex != -1 {
-			h.cfg.CodexKey = append(h.cfg.CodexKey[:matchIndex], h.cfg.CodexKey[matchIndex+1:]...)
-		}
-		h.cfg.SanitizeCodexKeys()
-		h.persistLocked(c)
-		return
-	}
-	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		_, err := fmt.Sscanf(idxStr, "%d", &idx)
-		if err == nil && idx >= 0 && idx < len(h.cfg.CodexKey) {
-			h.cfg.CodexKey = append(h.cfg.CodexKey[:idx], h.cfg.CodexKey[idx+1:]...)
-			h.cfg.SanitizeCodexKeys()
-			h.persistLocked(c)
-			return
-		}
-	}
-	c.JSON(400, gin.H{"error": "missing api-key or index"})
-}
-
 func normalizeOpenAICompatibilityEntry(entry *config.OpenAICompatibility) {
 	if entry == nil {
 		return
 	}
-	// Trim base-url; empty base-url indicates provider should be removed by sanitization
+	entry.Name = strings.TrimSpace(entry.Name)
 	entry.BaseURL = strings.TrimSpace(entry.BaseURL)
 	entry.Headers = config.NormalizeHeaders(entry.Headers)
-	existing := make(map[string]struct{}, len(entry.APIKeyEntries))
 	for i := range entry.APIKeyEntries {
-		trimmed := strings.TrimSpace(entry.APIKeyEntries[i].APIKey)
-		entry.APIKeyEntries[i].APIKey = trimmed
-		if trimmed != "" {
-			existing[trimmed] = struct{}{}
-		}
+		entry.APIKeyEntries[i].APIKey = strings.TrimSpace(entry.APIKeyEntries[i].APIKey)
 	}
 }
 
@@ -1146,6 +485,9 @@ func normalizeCodexKey(entry *config.CodexKey) {
 	entry.APIKey = strings.TrimSpace(entry.APIKey)
 	entry.Prefix = strings.TrimSpace(entry.Prefix)
 	entry.BaseURL = strings.TrimSpace(entry.BaseURL)
+	if entry.BaseURL == "" {
+		entry.BaseURL = config.DefaultCodexKeyBaseURL
+	}
 	entry.ProxyURL = strings.TrimSpace(entry.ProxyURL)
 	entry.Headers = config.NormalizeHeaders(entry.Headers)
 	entry.ExcludedModels = config.NormalizeExcludedModels(entry.ExcludedModels)
@@ -1213,13 +555,39 @@ func sanitizedOAuthModelAlias(entries map[string][]config.OAuthModelAlias) map[s
 	return cfg.OAuthModelAlias
 }
 
+func maskedAmpCode(amp config.AmpCode) config.AmpCode {
+	amp.UpstreamAPIKey = maskSecret(amp.UpstreamAPIKey)
+	amp.UpstreamAPIKeys = slices.Clone(amp.UpstreamAPIKeys)
+	for i := range amp.UpstreamAPIKeys {
+		amp.UpstreamAPIKeys[i].UpstreamAPIKey = maskSecret(amp.UpstreamAPIKeys[i].UpstreamAPIKey)
+	}
+	return amp
+}
+
+// unmaskAmpKeys restores upstream keys that were sent back masked.
+func (h *Handler) unmaskAmpKeys(c *gin.Context, entries []config.AmpUpstreamAPIKeyEntry) bool {
+	saved := make([]string, 0, len(h.cfg.AmpCode.UpstreamAPIKeys))
+	for _, entry := range h.cfg.AmpCode.UpstreamAPIKeys {
+		saved = append(saved, entry.UpstreamAPIKey)
+	}
+	for i := range entries {
+		full, err := unmask(strings.TrimSpace(entries[i].UpstreamAPIKey), saved)
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return false
+		}
+		entries[i].UpstreamAPIKey = full
+	}
+	return true
+}
+
 // GetAmpCode returns the complete ampcode configuration.
 func (h *Handler) GetAmpCode(c *gin.Context) {
 	if h == nil || h.cfg == nil {
 		c.JSON(200, gin.H{"ampcode": config.AmpCode{}})
 		return
 	}
-	c.JSON(200, gin.H{"ampcode": h.cfg.AmpCode})
+	c.JSON(200, gin.H{"ampcode": maskedAmpCode(h.cfg.AmpCode)})
 }
 
 // GetAmpUpstreamURL returns the ampcode upstream URL.
@@ -1233,13 +601,25 @@ func (h *Handler) GetAmpUpstreamURL(c *gin.Context) {
 
 // PutAmpUpstreamURL updates the ampcode upstream URL.
 func (h *Handler) PutAmpUpstreamURL(c *gin.Context) {
-	h.updateStringField(c, func(v string) { h.cfg.AmpCode.UpstreamURL = strings.TrimSpace(v) })
+	h.updateStringField(c, h.setAmpUpstreamURL)
 }
 
 // DeleteAmpUpstreamURL clears the ampcode upstream URL.
 func (h *Handler) DeleteAmpUpstreamURL(c *gin.Context) {
-	h.cfg.AmpCode.UpstreamURL = ""
+	h.setAmpUpstreamURL("")
 	h.persist(c)
+}
+
+// setAmpUpstreamURL also forgets the saved keys when the address changes. They belong to the
+// old address, and whoever changes it may have seen only their masked form.
+func (h *Handler) setAmpUpstreamURL(address string) {
+	address = strings.TrimSpace(address)
+	if address == h.cfg.AmpCode.UpstreamURL {
+		return
+	}
+	h.cfg.AmpCode.UpstreamURL = address
+	h.cfg.AmpCode.UpstreamAPIKey = ""
+	h.cfg.AmpCode.UpstreamAPIKeys = nil
 }
 
 // GetAmpUpstreamAPIKey returns the ampcode upstream API key.
@@ -1248,12 +628,17 @@ func (h *Handler) GetAmpUpstreamAPIKey(c *gin.Context) {
 		c.JSON(200, gin.H{"upstream-api-key": ""})
 		return
 	}
-	c.JSON(200, gin.H{"upstream-api-key": h.cfg.AmpCode.UpstreamAPIKey})
+	c.JSON(200, gin.H{"upstream-api-key": maskSecret(h.cfg.AmpCode.UpstreamAPIKey)})
 }
 
 // PutAmpUpstreamAPIKey updates the ampcode upstream API key.
 func (h *Handler) PutAmpUpstreamAPIKey(c *gin.Context) {
-	h.updateStringField(c, func(v string) { h.cfg.AmpCode.UpstreamAPIKey = strings.TrimSpace(v) })
+	h.updateStringField(c, func(v string) {
+		// The masked key sent back means "unchanged".
+		if v = strings.TrimSpace(v); v == "" || v != maskSecret(h.cfg.AmpCode.UpstreamAPIKey) {
+			h.cfg.AmpCode.UpstreamAPIKey = v
+		}
+	})
 }
 
 // DeleteAmpUpstreamAPIKey clears the ampcode upstream API key.
@@ -1291,7 +676,7 @@ func (h *Handler) PutAmpModelMappings(c *gin.Context) {
 		Value []config.AmpModelMapping `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 	h.cfg.AmpCode.ModelMappings = body.Value
@@ -1304,7 +689,7 @@ func (h *Handler) PatchAmpModelMappings(c *gin.Context) {
 		Value []config.AmpModelMapping `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
@@ -1371,7 +756,7 @@ func (h *Handler) GetAmpUpstreamAPIKeys(c *gin.Context) {
 		c.JSON(200, gin.H{"upstream-api-keys": []config.AmpUpstreamAPIKeyEntry{}})
 		return
 	}
-	c.JSON(200, gin.H{"upstream-api-keys": h.cfg.AmpCode.UpstreamAPIKeys})
+	c.JSON(200, gin.H{"upstream-api-keys": maskedAmpCode(h.cfg.AmpCode).UpstreamAPIKeys})
 }
 
 // PutAmpUpstreamAPIKeys replaces all ampcode upstream API keys mappings.
@@ -1380,7 +765,10 @@ func (h *Handler) PutAmpUpstreamAPIKeys(c *gin.Context) {
 		Value []config.AmpUpstreamAPIKeyEntry `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
+		return
+	}
+	if !h.unmaskAmpKeys(c, body.Value) {
 		return
 	}
 	// Normalize entries: trim whitespace, filter empty
@@ -1396,10 +784,13 @@ func (h *Handler) PatchAmpUpstreamAPIKeys(c *gin.Context) {
 		Value []config.AmpUpstreamAPIKeyEntry `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
+	if !h.unmaskAmpKeys(c, body.Value) {
+		return
+	}
 	existing := make(map[string]int)
 	for i, entry := range h.cfg.AmpCode.UpstreamAPIKeys {
 		existing[strings.TrimSpace(entry.UpstreamAPIKey)] = i
@@ -1433,12 +824,12 @@ func (h *Handler) DeleteAmpUpstreamAPIKeys(c *gin.Context) {
 		Value []string `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
+		c.JSON(400, gin.H{"error": invalidBodyMessage})
 		return
 	}
 
 	if body.Value == nil {
-		c.JSON(400, gin.H{"error": "missing value"})
+		c.JSON(400, gin.H{"error": "Say which keys to remove."})
 		return
 	}
 
@@ -1458,13 +849,13 @@ func (h *Handler) DeleteAmpUpstreamAPIKeys(c *gin.Context) {
 		toRemove[trimmed] = true
 	}
 	if len(toRemove) == 0 {
-		c.JSON(400, gin.H{"error": "empty value"})
+		c.JSON(400, gin.H{"error": "Say which keys to remove."})
 		return
 	}
 
 	newEntries := make([]config.AmpUpstreamAPIKeyEntry, 0, len(h.cfg.AmpCode.UpstreamAPIKeys))
 	for _, entry := range h.cfg.AmpCode.UpstreamAPIKeys {
-		if !toRemove[strings.TrimSpace(entry.UpstreamAPIKey)] {
+		if key := strings.TrimSpace(entry.UpstreamAPIKey); !toRemove[key] && !toRemove[maskSecret(key)] {
 			newEntries = append(newEntries, entry)
 		}
 	}

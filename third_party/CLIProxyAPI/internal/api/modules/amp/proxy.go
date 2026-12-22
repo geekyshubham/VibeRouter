@@ -96,8 +96,12 @@ func createReverseProxy(upstreamURL string, secretSource SecretSource) (*httputi
 		// Users going through ampcode.com proxy are paying for the service and should get all features
 		// including 1M context window (context-1m-2025-08-07)
 
-		// Inject API key from secret source (only uses upstream-api-key from config)
-		if key, err := secretSource.Get(req.Context()); err == nil && key != "" {
+		// Inject API key from secret source
+		ctx := req.Context()
+		if parsed.Scheme == "https" && strings.EqualFold(parsed.Host, "ampcode.com") {
+			ctx = withAmpUpstream(ctx)
+		}
+		if key, err := secretSource.Get(ctx); err == nil && key != "" {
 			req.Header.Set("X-Api-Key", key)
 			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", key))
 		} else if err != nil {

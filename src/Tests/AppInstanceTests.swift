@@ -73,15 +73,15 @@ final class AppInstanceTests: XCTestCase {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let home = InstanceSessions.ClaudeHome(configDir: dir)
-        try JSONSerialization.data(withJSONObject: ["oauthAccount": ["emailAddress": "a@x.com"]])
+        try JSONSerialization.data(withJSONObject: ["oauthAccount": ["emailAddress": "a@example.com"]])
             .write(to: home.accountURL)
-        let account: [String: Any] = ["type": "claude", "email": "a@x.com", "access_token": "a-at"]
-        let session: [String: Any] = ["email": "a@x.com", "access_token": "a-at2", "refresh_token": "a-rt2"]
+        let account: [String: Any] = ["type": "claude", "email": "a@example.com", "access_token": "a-at"]
+        let session: [String: Any] = ["email": "a@example.com", "access_token": "a-at2", "refresh_token": "a-rt2"]
 
         let owned = InstanceSessions.claudeOwner(of: account, homes: [home], session: { _ in .signedIn(session) })
         XCTAssertEqual(owned?.home, home)
         XCTAssertEqual(owned?.session?["refresh_token"] as? String, "a-rt2")
-        XCTAssertNil(InstanceSessions.claudeOwner(of: ["type": "claude", "email": "b@x.com"], homes: [home],
+        XCTAssertNil(InstanceSessions.claudeOwner(of: ["type": "claude", "email": "b@example.com"], homes: [home],
                                                   session: { _ in .signedIn(session) }))
         // A home without a login must not keep the account parked, whatever .claude.json says.
         XCTAssertNil(InstanceSessions.claudeOwner(of: account, homes: [home], session: { _ in .signedOut }))
@@ -89,7 +89,7 @@ final class AppInstanceTests: XCTestCase {
         let unreadable = InstanceSessions.claudeOwner(of: account, homes: [home], session: { _ in .unreadable })
         XCTAssertEqual(unreadable?.home, home)
         XCTAssertNil(unreadable?.session)
-        XCTAssertNil(InstanceSessions.claudeOwner(of: ["type": "codex", "email": "a@x.com"], homes: [home],
+        XCTAssertNil(InstanceSessions.claudeOwner(of: ["type": "codex", "email": "a@example.com"], homes: [home],
                                                   session: { _ in .signedIn(session) }))
     }
 
@@ -99,15 +99,15 @@ final class AppInstanceTests: XCTestCase {
         let parkedKey = TokenRefreshService.parkedRefreshTokenKey
         let file = dir.appendingPathComponent("claude-a.json")
         try JSONSerialization.data(withJSONObject: [
-            "type": "claude", "email": "a@x.com", "access_token": "a-at",
+            "type": "claude", "email": "a@example.com", "access_token": "a-at",
             "expired": "2020-01-01T00:00:00Z", "refresh_token": "a-rt",
         ]).write(to: file)
         let home = InstanceSessions.ClaudeHome(configDir: dir)
-        let session: [String: Any] = ["email": "a@x.com", "access_token": "a-at2", "refresh_token": "a-rt2",
+        let session: [String: Any] = ["email": "a@example.com", "access_token": "a-at2", "refresh_token": "a-rt2",
                                       "expired": "2099-01-01T00:00:00Z"]
         func overlay(_ owner: InstanceSessions.ClaudeOwnership?) -> Bool {
             NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(
-                onto: file, sessionAbsent: { true }, claudeCodeOwner: { ["type": "claude", "email": "b@x.com"] },
+                onto: file, sessionAbsent: { true }, claudeCodeOwner: { ["type": "claude", "email": "b@example.com"] },
                 readNative: { nil }, instanceOwner: { _ in owner })
         }
 
@@ -134,19 +134,19 @@ final class AppInstanceTests: XCTestCase {
         let file = dir.appendingPathComponent("claude-a.json")
         let other = dir.appendingPathComponent("claude-b.json")
         try JSONSerialization.data(withJSONObject: [
-            "type": "claude", "email": "a@x.com", "access_token": "a-at",
+            "type": "claude", "email": "a@example.com", "access_token": "a-at",
             "expired": "2026-01-01T00:00:00Z", parkedKey: "a-rt",
         ]).write(to: file)
         try JSONSerialization.data(withJSONObject: [
-            "type": "claude", "email": "b@x.com", "access_token": "b-at", "refresh_token": "b-rt",
+            "type": "claude", "email": "b@example.com", "access_token": "b-at", "refresh_token": "b-rt",
         ]).write(to: other)
 
         // An older instance login never replaces a newer VibeRouter copy.
-        let older: [String: Any] = ["email": "a@x.com", "access_token": "a-old", "refresh_token": "a-rt0",
+        let older: [String: Any] = ["email": "a@example.com", "access_token": "a-old", "refresh_token": "a-rt0",
                                     "expired": "2025-01-01T00:00:00Z"]
         XCTAssertEqual(InstanceSessions.reclaimClaudeSession(older, authDirectory: dir), 0)
 
-        let newer: [String: Any] = ["email": "a@x.com", "access_token": "a-at2", "refresh_token": "a-rt2",
+        let newer: [String: Any] = ["email": "a@example.com", "access_token": "a-at2", "refresh_token": "a-rt2",
                                     "expired": "2099-01-01T00:00:00Z"]
         XCTAssertEqual(InstanceSessions.reclaimClaudeSession(newer, authDirectory: dir), 1)
         let a = try XCTUnwrap(NativeUsageFetcher.readAuthPayload(at: file))
@@ -165,10 +165,10 @@ final class AppInstanceTests: XCTestCase {
         let dead = Self.jwt(iat: now.addingTimeInterval(-7200), exp: now.addingTimeInterval(-60))
         let file = dir.appendingPathComponent("codex-a.json")
         try JSONSerialization.data(withJSONObject: [
-            "type": "codex", "email": "instance-only@x.com", "access_token": dead,
+            "type": "codex", "email": "instance-only@example.com", "access_token": dead,
             "refresh_token": "rt-old", "account_id": "acct-instance",
         ]).write(to: file)
-        let instance: [String: Any] = ["email": "instance-only@x.com", "access_token": live,
+        let instance: [String: Any] = ["email": "instance-only@example.com", "access_token": live,
                                        "refresh_token": "rt-new", "account_id": "acct-instance"]
 
         XCTAssertTrue(NativeUsageFetcher.overlayCodexCLICredentialsIfFresher(

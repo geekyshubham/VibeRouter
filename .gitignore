@@ -18,11 +18,8 @@ xcuserdata/
 .AppleDouble
 .LSOverride
 
-# Resources (copied during build)
-# cli-proxy-api binary and config are now committed to repo for releases
-# src/Sources/Resources/cli-proxy-api
-# src/Sources/Resources/config.yaml
-src/Sources/Resources/static/
+# The backend, built from third_party/CLIProxyAPI by scripts/ensure-backend.sh
+src/Sources/Resources/cli-proxy-api-plus
 management-ui/node_modules
 
 # Icon generation artifacts

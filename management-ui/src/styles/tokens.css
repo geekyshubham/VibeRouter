@@ -1,7 +1,7 @@
 /* VibeRouter console tokens: an instrument panel for quota.
  * Graphite surfaces, one cobalt accent for the primary action and selection,
  * color reserved for data (provider series, health). Depth comes from surface
- * steps and hairlines, not glass or glow. Matches the macOS app's Palette.
+ * steps and hairlines. Matches the macOS app's Palette.
  *
  * Every color, radius, duration and font in the console routes through this file.
  * Dark is the default palette; [data-theme="light"] redefines the same names. */
@@ -12,14 +12,14 @@
   /* Type */
   --font: 'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
   --mono: 'Geist Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
-  --text-xs: 11.5px;
-  --text-sm: 12.5px;
-  --text-md: 13.5px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
   --text-lg: 15px;
   --text-xl: 18px;
   --text-2xl: 22px;
-  --text-3xl: 28px;
-  --text-hero: 34px;
+  --text-3xl: 26px;
+  --text-hero: 30px;
 
   /* Space (4-pt) */
   --s-1: 4px;
@@ -31,10 +31,11 @@
   --s-8: 32px;
   --s-10: 40px;
 
-  /* Radii — nested radius = outer − padding, so rows sit concentric in panels */
-  --r-panel: 20px;
-  --r-card: 14px;
-  --r-ctl: 10px;
+  /* Radii, the same steps as the Mac app. Full pills are for filters and
+     states only; anything that acts is a rounded rectangle. */
+  --r-panel: 14px;
+  --r-card: 12px;
+  --r-ctl: 9px;
   --r-sm: 7px;
   --r-pill: 999px;
 
@@ -46,12 +47,6 @@
   --dur-short: 200ms;
   --dur-long: 360ms;
 
-  /* Glass physics */
-  /* Surfaces are solid; blur stays off so nothing is frosted for decoration. */
-  --blur: 0px;
-  --blur-chrome: 0px;
-  --saturate: 100%;
-
   /* Layers */
   --z-side: 20;
   --z-bar: 30;
@@ -61,21 +56,15 @@
 
   /* ---- Dark palette (default): graphite ramp, one cobalt signal ---- */
   --bg: #161617;
-  --bg-2: #161617;
-  --glow-a: transparent;
-  --glow-b: transparent;
-  --grain-opacity: 0;
 
-  /* "glass" names kept for the component layer; they are solid steps now */
-  --glass: #1e1e20;
-  --glass-strong: #1e1e20;
-  --glass-solid: #1e1e20;
-  --glass-rim: transparent;
-  --glass-edge: oklch(100% 0 0 / 0.09);
-  --glass-shine: transparent;
-  --glass-depth: transparent;
+  /* Surface steps: page, card, and what is picked inside a sunken track */
+  --surface: #1e1e20;
+  --track: #111112;
+  --raised: #38383c;
+  --edge: oklch(100% 0 0 / 0.09);
   --shadow: 0 12px 32px -12px oklch(0% 0 0 / 0.6);
-  --shadow-sm: 0 2px 6px -2px oklch(0% 0 0 / 0.5);
+  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.4);
+  --shadow-card: none;
 
   --ink: #ededef;
   --ink-2: #c4c4c9;
@@ -90,7 +79,7 @@
   --scrim: oklch(0% 0 0 / 0.6);
 
   --accent: #7da8ff;
-  --accent-solid: #3d72e0;
+  --accent-solid: #396dd9;
   --accent-solid-hover: #3566cc;
   --accent-soft: oklch(70% 0.12 260 / 0.16);
   --accent-line: oklch(72% 0.12 260 / 0.5);
@@ -109,50 +98,45 @@
   --chart-ok: #6f9ef5;
   --chart-bad: #f2716c;
   --chart-grid: oklch(100% 0 0 / 0.07);
-  --chart-bar: #6f9ef5;
   --chart-track: oklch(100% 0 0 / 0.06);
 
-  /* Provider tints (brand identity only; never used for text) */
-  --p-claude: oklch(70% 0.13 51);
-  --p-codex: oklch(66% 0.13 164);
-  --p-gemini: oklch(63% 0.18 260);
-  --p-copilot: oklch(60% 0.2 276);
-  --p-antigravity: oklch(64% 0.2 293);
-  --p-kimi: oklch(67% 0.16 268);
-  --p-kiro: oklch(71% 0.18 42);
-  --p-grok: oklch(86% 0.014 286);
-  --p-qwen: oklch(58% 0.22 288);
-  --p-zai: oklch(70% 0.12 177);
-  --p-cursor: oklch(83% 0.156 87);
-  --p-codebuddy: oklch(63% 0.18 252);
-  --p-gitlab: oklch(62% 0.187 31);
-  --p-kilo: oklch(72% 0.146 150);
-  --p-compat: oklch(72% 0.08 220);
+  /* Provider tints, the same values as the Mac app's providerTint */
+  --p-claude: #e08a5e;
+  --p-codex: #3fc08f;
+  --p-gemini: #6f9ef5;
+  --p-copilot: #8484f5;
+  --p-antigravity: #a488f2;
+  --p-kimi: #6b8ffa;
+  --p-kiro: #f5864f;
+  --p-grok: #cfcfd6;
+  --p-qwen: #9d79f6;
+  --p-zai: #2eb89e;
+  --p-cursor: #f2c33a;
+  --p-codebuddy: #2692f3;
+  --p-gitlab: #e56a59;
+  --p-kilo: #59bf73;
+  --p-opencode: #45c2cf;
+  --p-experiential: #ae77ea;
+  --p-compat: #8fa9b8;
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
 
   --bg: #f5f5f4;
-  --bg-2: #f5f5f4;
-  --glow-a: transparent;
-  --glow-b: transparent;
-  --grain-opacity: 0;
 
-  --glass: #ffffff;
-  --glass-strong: #ffffff;
-  --glass-solid: #ffffff;
-  --glass-rim: transparent;
-  --glass-edge: oklch(0% 0 0 / 0.09);
-  --glass-shine: transparent;
-  --glass-depth: transparent;
+  --surface: #ffffff;
+  --track: #ebebea;
+  --raised: #ffffff;
+  --edge: oklch(0% 0 0 / 0.09);
   --shadow: 0 12px 32px -14px oklch(0% 0 0 / 0.18);
-  --shadow-sm: 0 1px 3px oklch(0% 0 0 / 0.08);
+  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.12);
+  --shadow-card: 0 1px 2px oklch(0% 0 0 / 0.04);
 
   --ink: #1b1b1d;
   --ink-2: #3c3c40;
   --ink-3: #5c5c61;
-  --ink-4: #75757b;
+  --ink-4: #6b6b71;
   --line: oklch(0% 0 0 / 0.08);
   --line-strong: oklch(0% 0 0 / 0.15);
   --fill-1: oklch(0% 0 0 / 0.03);
@@ -161,7 +145,7 @@
   --input: #ffffff;
   --scrim: oklch(0% 0 0 / 0.25);
 
-  --accent: #2e66d9;
+  --accent: #285ac4;
   --accent-solid: #2e66d9;
   --accent-solid-hover: #2858bd;
   --accent-soft: oklch(55% 0.16 260 / 0.1);
@@ -169,20 +153,34 @@
   --on-accent: #ffffff;
   --focus: #2e66d9;
 
-  --ok: #1e8a4f;
+  --ok: #146b3a;
   --ok-soft: oklch(55% 0.13 158 / 0.12);
-  --warn: #a86300;
+  --warn: #865000;
   --warn-soft: oklch(70% 0.14 75 / 0.16);
-  --bad: #c4373a;
+  --bad: #b62d31;
   --bad-soft: oklch(58% 0.19 25 / 0.1);
   --bad-solid: #c4373a;
 
   --chart-ok: #2f6fe0;
   --chart-bad: #c4373a;
   --chart-grid: oklch(0% 0 0 / 0.07);
-  --chart-bar: #2f6fe0;
   --chart-track: oklch(0% 0 0 / 0.06);
 
-  --p-grok: oklch(45% 0.02 286);
-  --p-cursor: oklch(70% 0.15 80);
+  --p-claude: #a35431;
+  --p-codex: #1b7756;
+  --p-gemini: #2063d8;
+  --p-copilot: #5252f1;
+  --p-antigravity: #7445d6;
+  --p-kimi: #2359f8;
+  --p-kiro: #b44617;
+  --p-grok: #55555b;
+  --p-qwen: #7340f2;
+  --p-zai: #1e7766;
+  --p-cursor: #866300;
+  --p-codebuddy: #0b6bc1;
+  --p-gitlab: #c6331f;
+  --p-kilo: #2e7741;
+  --p-opencode: #167580;
+  --p-experiential: #8c3de1;
+  --p-compat: #4f6b7a;
 }

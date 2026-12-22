@@ -1,31 +1,35 @@
 /* ============================================================================
    KeysTab — two kinds of key, kept visually apart:
-     1. Access keys (GET/PUT /api-keys): what your tools send to reach the
-        proxy. None configured = any local client is accepted.
-     2. Upstream provider keys (GET/PUT/DELETE /{gemini,claude,codex,vertex}-api-key):
-        keys the proxy itself uses, as an alternative to signing in.
-   "Generate" creates a strong random key so nobody has to invent one.
+     1. Access keys (/api-keys): what the user's own tools send to reach the
+        proxy. VibeRouter's own key is not listed here; the tools it sets up
+        use that one, so nothing on this page can lock them out.
+     2. Provider keys (/{claude,codex,gemini,vertex}-api-key): keys the proxy
+        itself uses, as an alternative to signing in.
+   Every change names one key. A whole list is never written back, so a list
+   that failed to load, or another tab's change, cannot be lost.
    ========================================================================== */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { useManagementQuery } from '../lib/useManagementQuery';
+import { hasFailed, useManagementQuery } from '../lib/useManagementQuery';
 import apiClient, { pluckArray } from '../lib/apiClient';
 import { maskKey, plural } from '../lib/format';
+import { failed } from '../lib/errors';
 import { useAccessKeys } from '../lib/useConsoleData';
 import Icon from '../lib/icons';
 import PageHeader from '../components/PageHeader';
 import SectionHeader from '../components/SectionHeader';
 import LoadingBlock from '../components/LoadingBlock';
-import QueryError from '../components/QueryError';
+import QueryError, { StaleNotice } from '../components/QueryError';
 import CopyButton from '../components/CopyButton';
 import ProviderLogo from '../components/ProviderLogo';
 import { useToast } from '../context/ToastContext';
 import { useConfirm } from '../context/ConfirmContext';
 
-/** Provider api-key entry shape: the backend stores objects, not raw strings. */
+/** One saved provider key. The backend sends 'api-key' masked and accepts the mask to delete it. */
 interface ProviderKeyEntry {
   'api-key': string;
+  'base-url'?: string;
   'auth-index'?: string;
 }
 
@@ -36,7 +40,7 @@ const PROVIDER_KEYS = [
   { path: '/vertex-api-key', field: 'vertex-api-key', label: 'Vertex AI', provider: 'vertex' },
 ] as const;
 
-/** 32 random bytes → "vr-" + base64url. Uses the Web Crypto CSPRNG. */
+/** 24 random bytes → "vr-" + base64url. Uses the Web Crypto CSPRNG. */
 function generateKey(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
@@ -44,29 +48,21 @@ function generateKey(): string {
   return `vr-${b64}`;
 }
 
-function SecretRow({ value, onRemove, label }: { value: string; onRemove: () => void; label: string }) {
-  const [revealed, setRevealed] = useState(false);
+function KeyRow({ text, shown, note, label, onRemove, children }: { text: string; shown?: boolean; note?: string; label: string; onRemove: () => void; children?: ReactNode }) {
   return (
     <div className="list-row">
       <div className="row-main">
-        <div className="sec-icon" style={{ width: 30, height: 30 }} aria-hidden>
+        <div className="sec-icon" aria-hidden>
           <Icon.Key />
         </div>
-        <span className="secret" aria-label={revealed ? undefined : `${label} ending ${value.slice(-4)}`}>
-          {revealed ? value : maskKey(value, 6)}
-        </span>
+        <div className="row-info">
+          <span className={`secret ${shown ? 'shown' : ''}`}>{text}</span>
+          {note && <span className="row-meta mono">{note}</span>}
+        </div>
       </div>
       <div className="row-actions">
-        <button
-          className="icon-btn"
-          aria-label={revealed ? `Hide ${label}` : `Show ${label}`}
-          aria-pressed={revealed}
-          onClick={() => setRevealed((r) => !r)}
-        >
-          {revealed ? <Icon.EyeOff /> : <Icon.Eye />}
-        </button>
-        <CopyButton value={value} label={`Copy ${label}`} toastText="Key copied" />
-        <button className="icon-btn danger" aria-label={`Remove ${label}`} onClick={onRemove}>
+        {children}
+        <button className="icon-btn danger" aria-label={`Remove ${label}`} title="Remove key" onClick={onRemove}>
           <Icon.Trash />
         </button>
       </div>
@@ -74,16 +70,27 @@ function SecretRow({ value, onRemove, label }: { value: string; onRemove: () => 
   );
 }
 
+function AccessKeyRow({ value, label, onRemove }: { value: string; label: string; onRemove: () => void }) {
+  const [shown, setShown] = useState(false);
+  return (
+    <KeyRow text={shown ? value : maskKey(value, 6)} shown={shown} label={label} onRemove={onRemove}>
+      <button className="icon-btn" aria-label={shown ? `Hide ${label}` : `Show ${label}`} onClick={() => setShown((v) => !v)}>
+        {shown ? <Icon.EyeOff /> : <Icon.Eye />}
+      </button>
+      <CopyButton value={value} label={`Copy ${label}`} toastText="Key copied" />
+    </KeyRow>
+  );
+}
+
 export default function KeysTab() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
-  const q = useAccessKeys();
+  const { query: q, keys, required, loaded } = useAccessKeys();
   const [params, setParams] = useSearchParams();
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const keys = q.keys;
 
   // Deep link from the palette / setup checklist: /keys?new=1
   useEffect(() => {
@@ -96,71 +103,75 @@ export default function KeysTab() {
     }
   }, [params, setParams]);
 
-  async function saveKeys(next: string[]) {
-    // A raw array is accepted even when empty (the {"items":[...]} wrapper
-    // rejects []), so clearing the last key works too.
-    await apiClient.put('/api-keys', next);
-    await qc.invalidateQueries({ queryKey: ['mgmt', '/api-keys'] });
-  }
+  const refresh = () => qc.invalidateQueries({ queryKey: ['mgmt', '/api-keys'] });
 
   async function add() {
     const v = draft.trim();
-    if (!v) return;
+    if (!v || !loaded || saving) return;
     if (keys.includes(v)) {
-      toast('That key already exists', 'bad');
+      toast('That key is already in the list', 'bad');
       return;
     }
     setSaving(true);
     try {
-      await saveKeys([...keys, v]);
+      // PATCH replaces `old` with `new`, or appends `new` when `old` is not in the list.
+      await apiClient.patch('/api-keys', { old: v, new: v });
+      await refresh();
       setDraft('');
-      toast(keys.length === 0 ? 'Key added — clients now need it to connect' : 'Key added', 'ok');
-    } catch {
-      toast("Couldn't add the key", 'bad');
+      toast('Key added', 'ok');
+    } catch (err) {
+      toast(failed("Couldn't add the key", err), 'bad');
     } finally {
       setSaving(false);
     }
   }
 
-  async function removeAt(i: number) {
-    const last = keys.length === 1;
+  async function remove(key: string) {
     const ok = await confirm({
       title: 'Remove this access key?',
-      body: last
-        ? 'This is the last key. Afterwards any local client can use the proxy without one.'
-        : 'Tools still using this key will be refused until you give them another one.',
+      body: 'Tools that use this key stop working until you give them another one.',
       confirmLabel: 'Remove key',
       danger: true,
     });
     if (!ok) return;
     try {
-      // Remove by index so one row is dropped even if a duplicate slipped in.
-      await saveKeys(keys.filter((_, idx) => idx !== i));
+      await apiClient.del(`/api-keys?value=${encodeURIComponent(key)}`);
+      await refresh();
       toast('Key removed', 'ok');
-    } catch {
-      toast("Couldn't remove the key", 'bad');
+    } catch (err) {
+      toast(failed("Couldn't remove the key", err), 'bad');
     }
   }
 
   return (
     <section className="view" aria-labelledby="page-title">
-      <PageHeader title="API keys" sub="Control who can use the proxy, and optionally give it provider keys to use upstream." />
+      <PageHeader title="API keys" sub="Keys your tools use to reach VibeRouter, and provider keys VibeRouter uses for you." />
 
       <section className="glass panel" aria-labelledby="access-title">
         <SectionHeader
           id="access-title"
           Glyph={Icon.Shield}
           title="Access keys"
-          sub="Your tools send one of these as their API key"
-          actions={<span className={`pill ${keys.length ? 'ok' : ''}`}>{keys.length ? 'Required' : 'Not required'}</span>}
+          sub="For tools you set up yourself. They send one of these as their API key."
+          actions={loaded && <span className={`pill ${required ? 'ok' : ''}`}>{required ? 'Required' : 'Not required'}</span>}
         />
+        <StaleNotice what="access keys" query={q} />
 
-        {!q.isLoading && keys.length === 0 && (
+        {loaded && keys.length === 0 && (
           <div className="callout" style={{ marginBottom: 'var(--s-4)' }}>
             <Icon.Info />
             <div>
-              <b>No key needed right now.</b> Any client on this Mac can use the proxy with any API key value. Add a key if
-              other devices on your network can reach it.
+              {required ? (
+                <>
+                  <b>You have not added a key.</b> Tools that VibeRouter set up already have their own and keep working. Add a
+                  key for each tool you set up yourself.
+                </>
+              ) : (
+                <>
+                  <b>No key is needed right now.</b> Every tool on this computer can use VibeRouter. If you add a key, tools you
+                  set up yourself must send it. Tools that VibeRouter set up keep working.
+                </>
+              )}
             </div>
           </div>
         )}
@@ -184,27 +195,28 @@ export default function KeysTab() {
               onChange={(e) => setDraft(e.target.value)}
               autoComplete="off"
               spellCheck={false}
+              disabled={!loaded}
             />
-            <button type="button" className="btn btn-glass" onClick={() => setDraft(generateKey())}>
+            <button type="button" className="btn btn-glass" disabled={!loaded} onClick={() => setDraft(generateKey())}>
               <Icon.Wand />
               Generate
             </button>
-            <button type="submit" className="btn btn-primary" disabled={!draft.trim() || saving}>
+            <button type="submit" className="btn btn-primary" disabled={!draft.trim() || saving || !loaded}>
               <Icon.Plus />
               Add key
             </button>
           </div>
-          <span className="hint">Copy the key before you leave — you can reveal it again here any time.</span>
+          <span className="hint">You can show and copy a key here at any time.</span>
         </form>
 
         {q.isLoading ? (
           <LoadingBlock rows={2} />
-        ) : q.isError ? (
-          <QueryError what="access keys" onRetry={() => void q.refetch()} />
+        ) : hasFailed(q) ? (
+          <QueryError what="access keys" query={q} />
         ) : keys.length > 0 ? (
           <div className="list">
             {keys.map((k, i) => (
-              <SecretRow key={`${k}-${i}`} value={k} label={`access key ${i + 1}`} onRemove={() => void removeAt(i)} />
+              <AccessKeyRow key={k} value={k} label={`access key ${i + 1}`} onRemove={() => void remove(k)} />
             ))}
           </div>
         ) : null}
@@ -215,7 +227,7 @@ export default function KeysTab() {
           id="upstream-title"
           Glyph={Icon.Server}
           title="Provider API keys"
-          sub="Optional. Used alongside signed-in accounts when you'd rather pay per token."
+          sub="Optional. Paid per token and used together with your signed-in accounts."
         />
         <div className="stack" style={{ gap: 'var(--s-4)' }}>
           {PROVIDER_KEYS.map((p) => (
@@ -231,58 +243,69 @@ function ProviderKeyBlock({ path, field, label, provider }: { path: string; fiel
   const qc = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
-  // Provider keys are OBJECTS {"api-key":"...","auth-index":"..."}, not strings.
   const q = useManagementQuery<Record<string, ProviderKeyEntry[] | null>>(path);
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const loaded = q.data !== undefined;
   const entries = pluckArray<ProviderKeyEntry>(q.data, field).filter((e) => e && typeof e['api-key'] === 'string');
 
-  // PUT needs {"items":[...]} with at least one item (empty → 400), so it's
-  // only used to add. Removal uses DELETE ?api-key= so the last key can go too.
   async function add() {
     const v = draft.trim();
-    if (!v) return;
+    if (!v || saving) return;
+    setSaving(true);
     try {
-      await apiClient.put(path, { items: [...entries.map((e) => ({ 'api-key': e['api-key'] })), { 'api-key': v }] });
-      await qc.invalidateQueries({ queryKey: ['mgmt', path] });
+      await apiClient.post(path, { 'api-key': v });
+      await q.refetch();
       setDraft('');
       setOpen(false);
       toast(`${label} key added`, 'ok');
-    } catch {
-      toast("Couldn't add the key", 'bad');
+    } catch (err) {
+      toast(failed("Couldn't add the key", err), 'bad');
+    } finally {
+      setSaving(false);
     }
   }
 
-  async function remove(value: string) {
-    const ok = await confirm({ title: `Remove this ${label} key?`, confirmLabel: 'Remove key', danger: true });
+  async function remove(entry: ProviderKeyEntry) {
+    const ok = await confirm({ title: `Remove this ${label} key?`, body: 'VibeRouter stops using it at once.', confirmLabel: 'Remove key', danger: true });
     if (!ok) return;
     try {
-      await apiClient.del(`${path}?api-key=${encodeURIComponent(value)}`);
+      // The same key can be saved for two addresses, so the address is part of its name.
+      const which = new URLSearchParams({ 'api-key': entry['api-key'], 'base-url': entry['base-url'] ?? '' });
+      await apiClient.del(`${path}?${which}`);
       await qc.invalidateQueries({ queryKey: ['mgmt', path] });
       toast(`${label} key removed`, 'ok');
-    } catch {
-      toast("Couldn't remove the key", 'bad');
+    } catch (err) {
+      toast(failed("Couldn't remove the key", err), 'bad');
     }
   }
 
   return (
     <div>
-      <div className="pgroup-head" style={{ padding: '0 0 var(--s-2)' }}>
-        <ProviderLogo provider={provider} size={28} />
+      <div className="pgroup-head">
+        <ProviderLogo provider={provider} />
         <span className="pgroup-name">{label}</span>
-        <span className="pgroup-count">{entries.length ? plural(entries.length, 'key') : 'No keys'}</span>
+        <span className="pgroup-count">{entries.length ? plural(entries.length, 'key') : loaded ? 'No keys' : ''}</span>
         <span className="grow" />
-        {!open && (
-          <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>
+        {!open && loaded && (
+          <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)} aria-label={`Add ${label} key`}>
             <Icon.Plus />
             Add
           </button>
         )}
       </div>
+      <StaleNotice what={`${label} keys`} query={q} />
       {entries.length > 0 && (
         <div className="list">
           {entries.map((e, i) => (
-            <SecretRow key={e['auth-index'] ?? e['api-key']} value={e['api-key']} label={`${label} key ${i + 1}`} onRemove={() => void remove(e['api-key'])} />
+            <KeyRow
+              key={`${e['api-key']} ${e['base-url'] ?? ''} ${i}`}
+              text={e['api-key']}
+              note={e['base-url']}
+              label={`${label} key ${i + 1}`}
+              onRemove={() => void remove(e)}
+            />
           ))}
         </div>
       )}
@@ -308,12 +331,12 @@ function ProviderKeyBlock({ path, field, label, provider }: { path: string; fiel
           <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!draft.trim()}>
+          <button type="submit" className="btn btn-primary" disabled={!draft.trim() || saving}>
             Save
           </button>
         </form>
       )}
-      {entries.length === 0 && !open && q.isError && <QueryError what={`${label} keys`} onRetry={() => void q.refetch()} />}
+      {hasFailed(q) && <QueryError what={`${label} keys`} query={q} />}
     </div>
   );
 }

@@ -20,10 +20,25 @@ final class ClaudeProtocolTests: XCTestCase {
             XCTAssertEqual(env["ANTHROPIC_DEFAULT_\(family)_MODEL"] as? String, "claude-\(family.lowercased())-5-5")
         }
         XCTAssertEqual(env["KEEP"] as? String, "value")
-        // Kiro Opus 5.5 is the launch default whenever the proxy publishes it.
-        XCTAssertEqual(updated["model"] as? String, "kiro/claude-opus-5.5")
-        XCTAssertEqual(options.first?["model"] as? String, "kiro/claude-opus-5.5")
+        // The user's choice stays while it is offered, and is listed first.
+        XCTAssertEqual(updated["model"] as? String, "gpt-6.1-sol")
+        XCTAssertEqual(options.first?["model"] as? String, "gpt-6.1-sol")
+        // Without a choice, or when it is gone, Kiro Opus 5.5 is the default.
+        for root in [[:], ["model": "gone-model"]] {
+            XCTAssertEqual(CLIHarnessAutoconfigure.refreshedClaudePicker(root: root, catalog: catalog)?["model"] as? String, "kiro/claude-opus-5.5")
+        }
         XCTAssertEqual(updated["permissions"] as? [String: Bool], ["keep": true])
+    }
+
+    func testFamilyShortcutsUseTheNewestVersionOnOffer() {
+        func opus(_ ids: [String]) -> String? {
+            CLIHarnessAutoconfigure.claudeModelAliases(catalog: ids.map { ["id": $0] })["ANTHROPIC_DEFAULT_OPUS_MODEL"]
+        }
+        XCTAssertEqual(opus(["claude-opus-5-5", "claude-opus-5-6", "claude-opus-4-20250514", "claude-opus-5"]), "claude-opus-5-6")
+        XCTAssertEqual(opus(["claude-opus-5-5", "claude-opus-10-1"]), "claude-opus-10-1")
+        XCTAssertEqual(opus(["kiro/claude-opus-5.5", "claude-opus-5-5"]), "claude-opus-5-5")
+        XCTAssertEqual(opus(["kiro/claude-opus-5.5", "claude-opus-4-8"]), "kiro/claude-opus-5.5")
+        XCTAssertNil(opus(["claude-opus-5-6-thinking", "experientiallabs/claude-opus-5.6", "claude-sonnet-5-6"]))
     }
 
     func testClaudeDefaultKeepsValidChoiceWithoutKiroOpus() throws {
@@ -74,9 +89,9 @@ final class ClaudeProtocolTests: XCTestCase {
         try write(".gemini/settings.json", ["env": ["GEMINI_API_BASE": "http://127.0.0.1:8317/v1"],
             "modelConfigs": ["customAliases": ["personal": ["modelConfig": ["model": "personal"]],
                                                "viberouter/disabled-model": ["modelConfig": ["model": "disabled-model"]]]]])
-        let codex = home.appendingPathComponent(".codex/config.toml")
+        let codex = home.appendingPathComponent(".codex/viberouter.config.toml")
         try FileManager.default.createDirectory(at: codex.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "[profiles.viberouter]\nmodel_catalog_json = \"viberouter-models.json\"\n".write(to: codex, atomically: true, encoding: .utf8)
+        try "model_provider = \"viberouter\"\n".write(to: codex, atomically: true, encoding: .utf8)
         XCTAssertTrue(CLIHarnessAutoconfigure.refreshManagedModelPickers(home: home, catalog: enabledCatalog))
         let expected = Set(enabledCatalog.compactMap { $0["id"] as? String })
         let claude = try read(".claude/settings.viberouter.json")
@@ -87,12 +102,14 @@ final class ClaudeProtocolTests: XCTestCase {
         XCTAssertEqual(Set((providers["viberouter"]?["models"] as? [String: Any] ?? [:]).keys), expected)
         let factory = try XCTUnwrap(try read(".factory/config.json")["custom_models"] as? [[String: Any]])
         XCTAssertTrue(factory.contains { $0["model"] as? String == "personal" })
-        XCTAssertEqual(Set(factory.filter { ($0["model_display_name"] as? String)?.hasPrefix("VP:") == true }.compactMap { $0["model"] as? String }), expected)
+        XCTAssertEqual(Set(factory.filter { ($0["model_display_name"] as? String)?.hasPrefix("VibeRouter: [") == true }.compactMap { $0["model"] as? String }), expected)
         let codexModels = try XCTUnwrap(try read(".codex/viberouter-models.json")["models"] as? [[String: Any]])
         XCTAssertEqual(Set(codexModels.compactMap { $0["slug"] as? String }), expected)
-        let aliases = (try read(".gemini/settings.json")["modelConfigs"] as? [String: Any])?["customAliases"] as? [String: Any] ?? [:]
-        XCTAssertNotNil(aliases["personal"])
-        XCTAssertEqual(Set(aliases.keys.filter { $0.hasPrefix("viberouter/") }), Set(expected.map { "viberouter/" + $0 }))
+        func aliases(_ file: String) throws -> [String: Any] {
+            (try read(file)["modelConfigs"] as? [String: Any])?["customAliases"] as? [String: Any] ?? [:]
+        }
+        XCTAssertEqual(Set(try aliases(".gemini/settings.json").keys), ["personal"])
+        XCTAssertEqual(Set(try aliases(".gemini-viberouter/.gemini/settings.json").keys.filter { $0.hasPrefix("viberouter/") }), Set(expected.map { "viberouter/" + $0 }))
         // Turning every model off is a successful empty catalog, not a failed fetch.
         XCTAssertTrue(CLIHarnessAutoconfigure.refreshManagedModelPickers(home: home, catalog: []))
         let empty = try read(".claude/settings.viberouter.json")
@@ -101,6 +118,81 @@ final class ClaudeProtocolTests: XCTestCase {
         let custom = try XCTUnwrap(try read(".factory/config.json")["custom_models"] as? [[String: Any]])
         XCTAssertEqual(custom.count, 1)
         XCTAssertEqual(custom.first?["model"] as? String, "personal")
+    }
+
+    func testT3InstancesRoutedThroughTheProxyFollowTheLiveCatalog() throws {
+        let root: [String: Any] = [
+            "keep": true,
+            "providerInstances": [
+                "viberouter": [
+                    "driver": "claudeAgent",
+                    "environment": [["name": "ANTHROPIC_BASE_URL", "value": "http://127.0.0.1:8317", "sensitive": false]],
+                    "config": ["homePath": "/tmp/x", "customModels": [["slug": "gpt-6-astra", "name": "stale"]]],
+                ],
+                "router-codex": [
+                    "driver": "codex",
+                    "environment": [["name": "OPENAI_BASE_URL", "value": "http://localhost:8317/v1"]],
+                    "config": [:],
+                ],
+                "claudeAgent": ["driver": "claudeAgent", "config": ["customModels": [["slug": "mine", "name": "Mine"]]]],
+                "elsewhere": ["driver": "codex", "environment": [["name": "OPENAI_BASE_URL", "value": "http://127.0.0.1:9999/v1"]]],
+            ],
+        ]
+        let catalog: [[String: Any]] = [
+            ["id": "gpt-6.3-astra", "display_name": "GPT 6.3 Astra", "owned_by": "openai"],
+            ["id": "claude-opus-5-5", "providers": ["claude"]],
+            ["id": "gpt-image-2", "type": "openai-image"],
+        ]
+        let updated = try XCTUnwrap(CLIHarnessAutoconfigure.refreshedT3Settings(root: root, catalog: catalog, proxyPort: 8317))
+        let instances = try XCTUnwrap(updated["providerInstances"] as? [String: [String: Any]])
+        let expected = [["slug": "claude-opus-5-5", "name": "[Anthropic (Claude Code)] claude-opus-5-5"],
+                        ["slug": "gpt-6.3-astra", "name": "[OpenAI] GPT 6.3 Astra"]]
+        for id in ["viberouter", "router-codex"] {
+            XCTAssertEqual((instances[id]?["config"] as? [String: Any])?["customModels"] as? [[String: String]], expected)
+        }
+        XCTAssertEqual((instances["viberouter"]?["config"] as? [String: Any])?["homePath"] as? String, "/tmp/x")
+        XCTAssertEqual((instances["claudeAgent"]?["config"] as? [String: Any])?["customModels"] as? [[String: String]], [["slug": "mine", "name": "Mine"]])
+        XCTAssertNil(instances["elsewhere"]?["config"])
+        XCTAssertEqual(updated["keep"] as? Bool, true)
+        XCTAssertNil(CLIHarnessAutoconfigure.refreshedT3Settings(root: ["providerInstances": ["claudeAgent": [:]]], catalog: catalog, proxyPort: 8317))
+    }
+
+    func testT3EntriesCarryReasoningForTheirDriver() throws {
+        let native: [String: [String: Any]] = ["gpt-6.3-astra": [
+            "supported_reasoning_levels": ["low", "high", "ultra"].map { ["effort": $0, "description": $0] },
+            "default_reasoning_level": "high",
+        ]]
+        let entry: [String: Any] = ["id": "gpt-6.3-astra", "providers": ["codex"]]
+        for (driver, key) in [("claudeAgent", "effort"), ("codex", "reasoningEffort")] {
+            let caps = try XCTUnwrap(CLIHarnessAutoconfigure.t3Capabilities(for: entry, driver: driver, nativeModels: native))
+            let descriptor = try XCTUnwrap((caps["optionDescriptors"] as? [[String: Any]])?.first)
+            XCTAssertEqual(descriptor["id"] as? String, key)
+            let options = try XCTUnwrap(descriptor["options"] as? [[String: Any]])
+            XCTAssertEqual(options.map { $0["id"] as? String }, ["low", "high"])
+            XCTAssertEqual(options.first { $0["isDefault"] as? Bool == true }?["id"] as? String, "high")
+        }
+        XCTAssertNil(CLIHarnessAutoconfigure.t3Capabilities(for: ["id": "kiro/glm-5"], driver: "claudeAgent", nativeModels: native))
+    }
+
+    func testRoutesThatForwardEffortGetAReasoningLevel() {
+        let native: [String: [String: Any]] = ["gpt-6.3-astra": [
+            "supported_reasoning_levels": ["low", "high", "ultra"].map { ["effort": $0, "description": $0] },
+            "default_reasoning_level": "low", "context_window": 272_000,
+        ]]
+        let gpt: [String: Any] = ["id": "gpt-6.3-astra", "providers": ["codex"]]
+        let kiroOpus: [String: Any] = ["id": "kiro/claude-opus-5.5", "providers": ["claude"]]
+        XCTAssertEqual(CLIHarnessAutoconfigure.claudeBehavesAs(for: kiroOpus, nativeModels: [:]), "claude-opus-5-5")
+        XCTAssertEqual(CLIHarnessAutoconfigure.claudeBehavesAs(for: gpt, nativeModels: native), "claude-opus-5-5")
+        for id in ["kiro/claude-haiku-4.5", "kiro/glm-5", "claude-opus-5-5"] {
+            XCTAssertNil(CLIHarnessAutoconfigure.claudeBehavesAs(for: ["id": id, "providers": ["claude"]], nativeModels: native))
+        }
+        XCTAssertNil(CLIHarnessAutoconfigure.claudeBehavesAs(for: ["id": "gpt-6.3-astra", "providers": ["experientiallabs"]], nativeModels: native))
+        let entries = CLIHarnessAutoconfigure.codexModelEntries(catalog: [gpt, kiroOpus], nativeModels: native)
+        XCTAssertEqual((entries[0]["supported_reasoning_levels"] as? [[String: String]])?.map { $0["effort"]! }, ["low", "high"])
+        XCTAssertEqual(entries[0]["default_reasoning_level"] as? String, "low")
+        XCTAssertEqual(entries[0]["context_window"] as? Int, 272_000)
+        XCTAssertEqual((entries[1]["supported_reasoning_levels"] as? [[String: String]])?.map { $0["effort"]! },
+                       ["low", "medium", "high", "xhigh", "max"])
     }
 
     func testCatalogRefreshDoesNotConnectANativeHarnessToVibeRouter() throws {
@@ -116,10 +208,12 @@ final class ClaudeProtocolTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let launcher = directory.appendingPathComponent("claude-viberouter")
-        try CLIHarnessAutoconfigure.claudeVibeRouterLauncher(baseURL: "http://127.0.0.1:8317", apiKey: "fixture")
-            .write(to: launcher, atomically: true, encoding: .utf8)
+        try ToolLauncher.claude.script.write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        try #"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8317","ANTHROPIC_AUTH_TOKEN":"fixture"}}"#
+            .write(to: directory.appendingPathComponent(".claude/settings.viberouter.json"), atomically: true, encoding: .utf8)
         for (name, contents) in [
-            "curl": "#!/bin/bash\nexit 0\n",
+            "curl": "#!/bin/bash\nprintf 200\n",
             "viberouter": "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$HOME/refresh-calls\"\n",
             "claude": "#!/bin/bash\nprintf 'server=%s\\nconfig=%s\\n' \"$CLAUDE_CODE_AUTO_MODE_SERVER\" \"$CLAUDE_CONFIG_DIR\"\nprintf '<%s>\\n' \"$@\"\n",
         ] {
@@ -160,5 +254,6 @@ final class ClaudeProtocolTests: XCTestCase {
             disabledOAuthProviderKeys: [], zaiAPIKeys: [], customProviderAuthRecords: [], includeManagedZAIProvider: false
         )
         XCTAssertEqual(config["passthrough-headers"] as? Bool, true)
+        XCTAssertEqual(config["disable-auth-refresh"] as? Bool, true, "only the app renews logins")
     }
 }

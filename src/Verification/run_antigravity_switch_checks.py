@@ -207,12 +207,12 @@ def main() -> int:
         bytes([0x1A, 0x0C])
         + b"Aiden Pierce"
         + bytes([0x22, 0x11])
-        + b"d3ds3c3@gmail.com"
+        + b"user1@example.com"
     )
     nested_b64 = base64.b64encode(name_email).decode("ascii")
     outer = base64.b64encode(nested_b64.encode("ascii")).decode("ascii")
     email = extract_email_from_user_status(outer)
-    assert email == "d3ds3c3@gmail.com", f"email extract failed: {email!r}"
+    assert email == "user1@example.com", f"email extract failed: {email!r}"
 
     # Real on-disk value (if present) must still parse.
     from pathlib import Path

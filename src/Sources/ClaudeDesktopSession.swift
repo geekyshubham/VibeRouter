@@ -19,7 +19,6 @@ struct ClaudeDesktopSession {
     )
 
     static let bundleIDs = ["com.anthropic.claudefordesktop", "com.anthropic.claude"]
-    static let accountUuidKey = "account_uuid"
     private static let sessionCookie = "sessionKey"
     private static let configAccountKey = "lastKnownAccountUuid"
     private static let configTokenPrefix = "oauth:"
@@ -60,9 +59,7 @@ struct ClaudeDesktopSession {
     var journalURL: URL { appSupport.appendingPathComponent("config.json.journal") }
 
     static var isAppRunning: Bool {
-        NSWorkspace.shared.runningApplications.contains { app in
-            app.bundleIdentifier.map(bundleIDs.contains) ?? false
-        }
+        DesktopApp(for: .claude)?.isRunning ?? false
     }
 
     // MARK: - Switch
@@ -131,14 +128,18 @@ struct ClaudeDesktopSession {
         return (try? Data(contentsOf: vaultFile(accountUuid))).flatMap { try? decoder.decode(Snapshot.self, from: $0) }
     }
 
+    /// Drop the login kept for an account that was removed.
+    func forget(accountUuid: String) {
+        try? FileManager.default.removeItem(at: vaultFile(accountUuid))
+    }
+
     private func save(_ snapshot: Snapshot) throws {
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let url = vaultFile(snapshot.accountUuid)
-        try encoder.encode(snapshot).write(to: url, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try PrivateFile.write(encoder.encode(snapshot), to: url)
     }
 
     private func vaultFile(_ accountUuid: String) -> URL {
@@ -166,8 +167,7 @@ struct ClaudeDesktopSession {
 
     private func writeConfig(_ config: [String: Any]) throws {
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .withoutEscapingSlashes])
-        try data.write(to: configURL, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+        try PrivateFile.write(data, to: configURL)
         try? FileManager.default.removeItem(at: journalURL)
     }
 
@@ -290,36 +290,5 @@ struct ClaudeDesktopSession {
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw Failure.database(String(cString: sqlite3_errmsg(db)))
         }
-    }
-
-    // MARK: - Account identity
-
-    /// claude.ai account UUID of a VibeRouter Claude account, cached on its file.
-    static func accountUuid(for authFile: URL) async -> String? {
-        guard let payload = NativeUsageFetcher.readAuthPayload(at: authFile) else { return nil }
-        if let cached = payload[accountUuidKey] as? String, !cached.isEmpty { return cached }
-        guard let access = AccountCredentialIdentity.access(TokenRefreshService.flattenedAuth(payload)),
-              let uuid = await fetchProfileAccountUuid(accessToken: access) else { return nil }
-        if var fresh = NativeUsageFetcher.readAuthPayload(at: authFile) {
-            fresh[accountUuidKey] = uuid
-            _ = NativeUsageFetcher.writeAuthPayload(fresh, to: authFile)
-        }
-        return uuid
-    }
-
-    private static func fetchProfileAccountUuid(accessToken: String) async -> String? {
-        guard let url = URL(string: "https://api.anthropic.com/api/oauth/profile") else { return nil }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let account = json["account"] as? [String: Any],
-              let uuid = account["uuid"] as? String, !uuid.isEmpty
-        else { return nil }
-        return uuid
     }
 }

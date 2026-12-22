@@ -8,14 +8,23 @@
 # carries our UI (favicon, branding, provider icons) and is immune to the
 # upstream 3h auto-updater.
 #
-# Usage:  scripts/build-cliproxy-plus.sh <arch> [output_path]
+# Usage:  scripts/build-cliproxy-plus.sh [--clean] <arch> [output_path]
+#   --clean: refuse to build with uncommitted changes and reinstall the console's
+#            packages from the lockfile, so the build matches its commit.
 #   arch: arm64 | amd64 | x86_64 | windows-amd64 | windows-arm64
 # Darwin output defaults to src/Sources/Resources/cli-proxy-api-plus.
 # Windows output defaults to dist/viberouter-<arch>.exe so it cannot replace
 # the Mac binary the app bundle ships.
+# APP_VERSION sets the version the binary reports. Without it, git describe does.
 set -euo pipefail
 
-ARCH_IN="${1:?usage: build-cliproxy-plus.sh <arm64|amd64|x86_64|windows-amd64|windows-arm64> [output_path]}"
+CLEAN=0
+if [ "${1:-}" = "--clean" ]; then
+  CLEAN=1
+  shift
+fi
+
+ARCH_IN="${1:?usage: build-cliproxy-plus.sh [--clean] <arm64|amd64|x86_64|windows-amd64|windows-arm64> [output_path]}"
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${2:-}"
 # Callers may pass a relative path. The go build runs inside the module
@@ -27,7 +36,6 @@ fi
 FORK_DIR="$PROJECT_DIR/third_party/CLIProxyAPI"
 UI_DIR="$PROJECT_DIR/management-ui"
 EMBED_TARGET="$FORK_DIR/internal/managementasset/management.html"
-MARKER="VibeRouter"
 
 # Darwin stays the default. A windows- prefix selects GOOS without a second flag.
 GOOS="darwin"
@@ -48,31 +56,51 @@ if [ -z "$OUT" ]; then
   fi
 fi
 
-echo "==> Building cli-proxy-api-plus for ${GOOS}/${GOARCH}"
+# This script rewrites the embedded page and the binary, so a build for a second
+# arch must not count those two as uncommitted changes.
+CHANGES="$(cd "$PROJECT_DIR" && git status --porcelain -- . \
+  ":(exclude)${EMBED_TARGET#"$PROJECT_DIR"/}" \
+  ":(exclude)src/Sources/Resources/cli-proxy-api-plus")"
+if [ "$CLEAN" = 1 ] && [ -n "$CHANGES" ]; then
+  echo "Commit or remove these changes first, or build without --clean:" >&2
+  echo "$CHANGES" >&2
+  exit 1
+fi
+
+VERSION="${APP_VERSION:-$(cd "$PROJECT_DIR" && git describe --tags --always)}"
+VERSION="${VERSION#v}"
+COMMIT="$(cd "$PROJECT_DIR" && git rev-parse --short=12 HEAD)"
+[ -z "$CHANGES" ] || COMMIT="$COMMIT-dirty"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+echo "==> Building cli-proxy-api-plus ${VERSION} (${COMMIT}) for ${GOOS}/${GOARCH}"
 
 # 1) Build the single-file management UI (produces management-ui/dist/index.html).
-if [ ! -d "$UI_DIR/node_modules" ]; then
+if [ "$CLEAN" = 1 ] || [ ! -d "$UI_DIR/node_modules" ]; then
   echo "==> Installing management-ui deps"
   (cd "$UI_DIR" && npm ci)
 fi
 echo "==> Building management UI"
 (cd "$UI_DIR" && npm run build)
 
-# 2) Embed the fresh dist into the vendored fork.
+# 2) Embed the fresh dist into the vendored fork, stamped with its own checksum.
+#    Go code never contains the stamp, so finding it proves this page is inside.
 echo "==> Embedding management.html into vendored fork"
-cp "$UI_DIR/dist/index.html" "$EMBED_TARGET"
+STAMP="viberouter-console sha256:$(shasum -a 256 "$UI_DIR/dist/index.html" | cut -d' ' -f1)"
+{ cat "$UI_DIR/dist/index.html"; printf '\n<!-- %s -->\n' "$STAMP"; } > "$EMBED_TARGET"
 
 # 3) Cross-compile the server (CGO off → clean cross-compile, no C deps).
 echo "==> go build ./cmd/server"
-(cd "$FORK_DIR" && GOOS="$GOOS" GOARCH="$GOARCH" CGO_ENABLED=0 go build -trimpath -o "$OUT" ./cmd/server)
+(cd "$FORK_DIR" && GOOS="$GOOS" GOARCH="$GOARCH" CGO_ENABLED=0 go build -trimpath \
+  -ldflags "-X 'main.Version=$VERSION' -X 'main.Commit=$COMMIT' -X 'main.BuildDate=$BUILD_DATE'" \
+  -o "$OUT" ./cmd/server)
 chmod +x "$OUT"
 
-# 4) Fail loudly if the built binary does NOT carry our UI (would mean a stock
-#    build slipped through — the exact regression we are guarding against).
-if ! grep -a -q "$MARKER" "$OUT"; then
-  echo "::error:: built binary is MISSING the custom management UI ('$MARKER' not found) — refusing to ship a stock build" >&2
+# 4) Fail loudly if the binary does not carry the page built above.
+if ! grep -a -q -F "$STAMP" "$OUT"; then
+  echo "::error:: the built binary does not contain the console built from management-ui, so it must not ship" >&2
   exit 1
 fi
 
 echo "==> OK: $(file -b "$OUT")"
-echo "==> Custom UI marker hits: $(grep -a -c "$MARKER" "$OUT")"
+echo "==> Console: $STAMP"

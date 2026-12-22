@@ -104,6 +104,40 @@ enum NativeKeychain {
         }.status == errSecSuccess
     }
 
+    enum WriteError: LocalizedError {
+        case tooLarge, refused
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge: return "The login is too large to save in the Keychain safely, so nothing was changed."
+            case .refused: return "The Keychain did not save the login. Unlock the Keychain, then try again."
+            }
+        }
+    }
+
+    /// Save, then read back: `security` can report success for a value it cut short.
+    static func store(_ data: Data, service: String, account: String) throws {
+        if usesSecurityTool(service), SecurityTool.addCommand(data, service: service, account: account) == nil {
+            throw WriteError.tooLarge
+        }
+        guard write(data, service: service, account: account, waitingUpTo: 10) else { throw WriteError.refused }
+    }
+
+    /// Only for the items of VibeRouter's own instances. The official clients' main logins are never deleted.
+    static func delete(service: String, account: String) -> Bool {
+        if service.hasPrefix("Claude Code-credentials-") {
+            return SecurityTool.delete(service: service, account: account)
+        }
+        guard service == CodexWorkspaceCredentials.keychainService,
+              account != CodexWorkspaceCredentials.keychainAccountName(
+                  codexHome: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")) else { return false }
+        let status = perform(key: "delete:\(service):\(account)", cache: false) {
+            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                        kSecAttrService as String: service, kSecAttrAccount as String: account]
+            return (nil, SecItemDelete(query as CFDictionary))
+        }.status
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
     // MARK: - Native CLIs that keep their session through /usr/bin/security
 
     /// Claude Code creates its item with /usr/bin/security, so the item trusts only
@@ -147,13 +181,36 @@ enum NativeKeychain {
 
         /// The secret travels on stdin through `security -i`, never in argv.
         static func write(_ data: Data, service: String, account: String, wait: TimeInterval) -> Bool {
-            let command = "add-generic-password -U -a \(quoted(account)) -s \(quoted(service)) -X \(hex(data))\n"
+            guard let command = addCommand(data, service: service, account: account) else {
+                NSLog("[NativeKeychain] Refusing to write %@: the login is too large for /usr/bin/security", service)
+                return false
+            }
             let status = run(service: service, key: "write:\(service):\(account)", arguments: ["-i"],
-                             input: Data(command.utf8), wait: wait, cacheFor: nil, fresh: true).1
+                             input: command, wait: wait, cacheFor: nil, fresh: true).1
             lock.lock()
             cached = cached.filter { !$0.key.hasPrefix("read:\(service):") }
             lock.unlock()
-            return status == errSecSuccess
+            guard status == errSecSuccess else { return false }
+            return read(service: service, account: account, wait: wait, fresh: true).data == data
+        }
+
+        /// `security -i` splits a line after 4095 characters and runs the rest as a second command,
+        /// which would save half a login. Hex doubles the size, so plain text is the second choice.
+        static func addCommand(_ data: Data, service: String, account: String) -> Data? {
+            let start = "add-generic-password -U -a \(quoted(account)) -s \(quoted(service)) "
+            var values = ["-X \(hex(data))"]
+            if data.allSatisfy({ (0x20...0x7e).contains($0) }) { values.append("-w \(quoted(String(decoding: data, as: UTF8.self)))") }
+            return values.map { Data((start + $0 + "\n").utf8) }.first { $0.count <= 4000 }
+        }
+
+        static func delete(service: String, account: String) -> Bool {
+            let status = run(service: service, key: "delete:\(service):\(account)",
+                             arguments: ["delete-generic-password", "-s", service, "-a", account],
+                             input: nil, wait: 10, cacheFor: nil, fresh: true).1
+            lock.lock()
+            cached = cached.filter { !$0.key.hasPrefix("read:\(service):") }
+            lock.unlock()
+            return status == errSecSuccess || status == errSecItemNotFound
         }
 
         /// One helper at a time. A helper that outlives `wait` is left to finish:

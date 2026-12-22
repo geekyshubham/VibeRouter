@@ -351,7 +351,7 @@ enum ProviderStatusService {
             providerKey: source.key,
             displayName: source.displayName,
             level: (500...599).contains(code) ? .major : .unknown,
-            description: "Unexpected API response (HTTP \(code)) — check status.x.ai in a browser",
+            description: "No clear answer from xAI. Check status.x.ai in a browser.",
             pageURL: source.statusPageBase,
             updatedAt: Date(),
             incidents: [],
@@ -369,7 +369,7 @@ enum ProviderStatusService {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return nil }
             let body = String(data: data.prefix(240), encoding: .utf8) ?? ""
             if (200...299).contains(http.statusCode) {
@@ -390,12 +390,12 @@ enum ProviderStatusService {
             if (500...599).contains(http.statusCode) {
                 return (
                     .major,
-                    "Authenticated API returned HTTP \(http.statusCode)",
+                    "xAI is answering with errors",
                     [
                         ProviderStatusIncident(
                             id: "xai-auth-5xx",
                             name: "xAI API error",
-                            status: "HTTP \(http.statusCode)",
+                            status: "Server error",
                             impact: "major",
                             shortlink: URL(string: "https://status.x.ai"),
                             updatedAt: Date()
@@ -474,7 +474,7 @@ enum ProviderStatusService {
         request.setValue(acceptJSON ? "application/json" : "*/*", forHTTPHeaderField: "Accept")
         request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return nil }
             let body = String(data: data.prefix(400), encoding: .utf8) ?? ""
             return (http.statusCode, body)
@@ -573,7 +573,7 @@ enum ProviderStatusService {
             forHTTPHeaderField: "User-Agent"
         )
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await AppHTTP.session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 return nil
             }

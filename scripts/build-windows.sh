@@ -21,7 +21,7 @@ mkdir -p "$STAGE"
 ./scripts/build-cliproxy-plus.sh "windows-${GOARCH}" "$STAGE/viberouter-proxy.exe"
 file "$STAGE/viberouter-proxy.exe" | grep -q 'PE32+'
 file "$STAGE/viberouter-proxy.exe" | grep -q 'console'
-grep -a -q 'VibeRouter' "$STAGE/viberouter-proxy.exe"
+grep -a -q 'viberouter-console sha256:' "$STAGE/viberouter-proxy.exe"
 
 # Taskbar app. windowsgui keeps it off the console and on the taskbar.
 (

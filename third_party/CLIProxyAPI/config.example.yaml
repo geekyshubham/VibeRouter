@@ -106,10 +106,13 @@ disable-image-generation: false
 # Set true to disable background OAuth/file-based auth token refresh.
 # disable-auth-auto-refresh: false
 
+# When true, another program renews the Claude, Codex, xAI and Kimi sign-ins. This server never
+# does: when a token is about to expire or is refused, it reads the auth file again instead.
+# Other sign-ins are still renewed here.
+# disable-auth-refresh: false
+
 # Quota exceeded behavior
 quota-exceeded:
-  switch-project: true # Whether to automatically switch to another project when a quota is exceeded
-  switch-preview-model: true # Whether to automatically switch to a preview model when a quota is exceeded
   antigravity-credits: true # Whether to use credits as last-resort fallback when all free-tier auths are exhausted for Claude models
 
 # Routing strategy for selecting credentials when multiple match.
@@ -206,20 +209,19 @@ nonstream-keepalive-interval: 0
 #       - "claude-3-*"               # wildcard matching prefix (e.g. claude-3-7-sonnet-20250219)
 #       - "*-thinking"               # wildcard matching suffix (e.g. claude-opus-4-5-thinking)
 #       - "*haiku*"                  # wildcard matching substring (e.g. claude-3-5-haiku-20241022)
-#     cloak:                         # optional: request cloaking for non-Claude-Code clients
-#       mode: "auto"                 # "auto" (default): cloak only when client is not Claude Code
-#                                    # "always": always apply cloaking
-#                                    # "never": never apply cloaking
-#       strict-mode: false           # false (default): prepend Claude Code prompt to user system messages
-#                                    # true: strip all user system messages, keep only Claude Code prompt
-#       sensitive-words:             # optional: words to obfuscate with zero-width characters
+#     cloak:                         # optional: make other tools look like Claude Code. Off unless mode asks for it.
+#                                    # Anthropic's usage policy forbids this, so use it only with an endpoint whose owner allows it.
+#       mode: "never"                # "never" (default): send every request as the client made it
+#                                    # "auto": cloak every client except Claude Code
+#                                    # "always": cloak every client
+#       sensitive-words:             # optional: words to obfuscate with zero-width characters when cloaking
 #         - "API"
 #         - "proxy"
 #       cache-user-id: true          # optional: default is false; set true to reuse cached user_id per API key instead of generating a random one each request
-#     experimental-cch-signing: false # optional: default is false; when true, sign the final /v1/messages body using the current Claude Code cch algorithm
+#     experimental-cch-signing: false # optional: default is false; when true and cloaking is on, sign the final /v1/messages body using the current Claude Code cch algorithm
 #                                     # keep this disabled unless you explicitly need the behavior, so upstream seed changes fall back to legacy proxy behavior
 
-# Default headers for Claude API requests. Update when Claude Code releases new versions.
+# Claude Code headers for keys with cloaking on. Other requests keep the client's own headers.
 # In legacy mode, user-agent/package-version/runtime-version/timeout are used as fallbacks
 # when the client omits them, while OS/arch remain runtime-derived. When
 # stabilize-device-profile is enabled, OS/arch stay pinned to the baseline values below,

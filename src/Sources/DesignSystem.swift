@@ -33,18 +33,31 @@ enum DS {
     /// Every animated call site should check `accessibilityReduceMotion`.
     enum Motion {
         static let quick = Animation.easeOut(duration: 0.14)
-        static let smooth = Animation.easeOut(duration: 0.24)
         static let spring = Animation.easeOut(duration: 0.24)
         static let springSnappy = Animation.easeOut(duration: 0.18)
         static let expand = Animation.easeOut(duration: 0.22)
     }
 
-    /// Figures are tabular everywhere so columns of numbers line up.
+    /// Figures are tabular everywhere so columns of numbers line up. Nothing is smaller than
+    /// 11 pt. macOS has no system text size for apps, so the Settings choice scales these;
+    /// `textSizeRoot()` rebuilds a window when it changes.
     enum Font {
-        static let label = SwiftUI.Font.system(size: 11, weight: .regular)
-        static let meta = SwiftUI.Font.system(size: 11, weight: .regular).monospacedDigit()
-        static let figure = SwiftUI.Font.system(size: 20, weight: .medium).monospacedDigit()
-        static let display = SwiftUI.Font.system(size: 30, weight: .medium).monospacedDigit()
+        static var scale: CGFloat { CGFloat(AppSettings.shared.textScale) }
+
+        static func size(_ points: CGFloat, _ weight: SwiftUI.Font.Weight = .regular) -> SwiftUI.Font {
+            .system(size: (max(11, points) * scale).rounded(), weight: weight)
+        }
+
+        static var label: SwiftUI.Font { size(11) }
+        static var labelStrong: SwiftUI.Font { size(11, .medium) }
+        static var meta: SwiftUI.Font { size(11).monospacedDigit() }
+        static var row: SwiftUI.Font { size(12) }
+        static var rowStrong: SwiftUI.Font { size(12, .medium) }
+        static var body: SwiftUI.Font { size(13) }
+        static var title: SwiftUI.Font { size(13, .medium) }
+        static var heading: SwiftUI.Font { size(17, .medium) }
+        static var figure: SwiftUI.Font { size(20, .medium).monospacedDigit() }
+        static var display: SwiftUI.Font { size(28, .medium).monospacedDigit() }
     }
 }
 
@@ -71,10 +84,45 @@ struct PulsingDot: View {
     }
 }
 
+// MARK: - Brand mark
+
+/// The VibeRouter glyph on its cobalt tile, the same mark as the console.
+struct BrandMark: View {
+    var size: CGFloat = 26
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+            .fill(Palette.accentFill)
+            .overlay {
+                if let glyph = IconCatalog.shared.image(named: "glyph.png", template: true) {
+                    Image(nsImage: glyph)
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(Palette.onAccent)
+                        .padding(size * 0.21)
+                }
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// "91% used · 9% left": what is used leads, what is left follows quietly.
+struct UsedLeftText: View {
+    let text: String
+
+    var body: some View {
+        let parts = text.components(separatedBy: " · ")
+        (Text(parts[0]).font(DS.Font.rowStrong.monospacedDigit()).foregroundColor(Palette.text)
+            + Text(parts.dropFirst().map { "  " + $0 }.joined()).font(DS.Font.row.monospacedDigit()).foregroundColor(Palette.textSecondary))
+            .accessibilityLabel(text.replacingOccurrences(of: " · ", with: ", "))
+    }
+}
+
 // MARK: - Segmented tab bar
 
-/// Segmented control on a sunken track. The selected segment is one surface step
-/// up with a hairline, and slides with a short ease-out.
+/// Segmented control on a sunken track. The selected segment is raised out of it,
+/// and slides with a short ease-out.
 struct SegmentedTabBar<Tab: Hashable & Identifiable>: View {
     let tabs: [Tab]
     @Binding var selection: Tab
@@ -94,7 +142,7 @@ struct SegmentedTabBar<Tab: Hashable & Identifiable>: View {
         .padding(2)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Palette.surfaceSunken)
+                .fill(Palette.track)
         )
     }
 
@@ -110,15 +158,15 @@ struct SegmentedTabBar<Tab: Hashable & Identifiable>: View {
             HStack(spacing: 6) {
                 if let symbol = icon(tab) {
                     Image(systemName: symbol)
-                        .font(.system(size: 11, weight: .regular))
+                        .font(DS.Font.size(11, .regular))
                 }
                 Text(title(tab))
-                    .font(.system(size: 12, weight: isSelected ? .medium : .regular))
+                    .font(DS.Font.size(12, isSelected ? .medium : .regular))
             }
             .foregroundStyle(isSelected ? Palette.text : Palette.textSecondary)
             .lineLimit(1)
             .frame(maxWidth: .infinity)
-            .frame(height: 28)
+            .frame(minHeight: 28 * DS.Font.scale)
             .background(indicator(isSelected: isSelected))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
@@ -130,12 +178,8 @@ struct SegmentedTabBar<Tab: Hashable & Identifiable>: View {
     private func indicator(isSelected: Bool) -> some View {
         if isSelected {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Palette.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Palette.hairline, lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.06), radius: 1, y: 1)
+                .fill(Palette.raised)
+                .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
                 .matchedGeometryEffect(id: "tab.indicator", in: namespace)
         }
     }
@@ -156,13 +200,13 @@ struct SectionHeaderLabel<Trailing: View>: View {
         HStack(alignment: .center, spacing: DS.Space.md) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .regular))
+                    .font(DS.Font.size(13, .regular))
                     .foregroundStyle(Palette.textSecondary)
                     .frame(width: 16)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(DS.Font.size(13, .medium))
                     .foregroundStyle(Palette.text)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
@@ -218,42 +262,87 @@ struct StatTile: View {
     }
 }
 
-// MARK: - Hover highlight modifier
+// MARK: - Text size
 
-/// Hover lifts the hairline a step. Purely rendering, so no layout shift.
-struct HoverHighlight: ViewModifier {
-    var tint: Color
-    var cornerRadius: CGFloat = DS.Radius.md
-    var lineWidth: CGFloat = 1
-    @State private var hovering = false
-
+private struct TextSizeRoot: ViewModifier {
+    @ObservedObject private var settings = AppSettings.shared
     func body(content: Content) -> some View {
-        content
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Palette.text.opacity(hovering ? 0.16 : 0), lineWidth: lineWidth)
-            )
-            .animation(DS.Motion.quick, value: hovering)
-            .onHover { hovering = $0 }
+        content.font(DS.Font.body).id(settings.textScale)
     }
 }
 
 extension View {
-    /// Raises a card's hairline on pointer hover. Use on cards and list rows.
-    func hoverHighlight(_ tint: Color, cornerRadius: CGFloat = DS.Radius.md, lineWidth: CGFloat = 1) -> some View {
-        modifier(HoverHighlight(tint: tint, cornerRadius: cornerRadius, lineWidth: lineWidth))
-    }
+    /// Put this on the outermost view of every window, so the text size setting applies at once.
+    func textSizeRoot() -> some View { modifier(TextSizeRoot()) }
+}
 
-    /// Sets the macOS pointing-hand cursor while hovering (for custom tap targets).
-    ///
-    /// Uses `set()`, not `push()`/`pop()`. SwiftUI `.onHover` fires `false` on appear
-    /// and races across adjacent buttons; `NSCursor.pop()` with an empty stack raises
-    /// `NSInternalInconsistencyException` and kills the menu-bar app.
-    func pointerCursor(_ enabled: Bool = true) -> some View {
-        onHover { inside in
-            guard enabled else { return }
-            (inside ? NSCursor.pointingHand : NSCursor.arrow).set()
+// MARK: - Small shared pieces
+
+/// A short status word. Neutral background, because a tinted one takes the text below 4.5:1.
+struct Chip: View {
+    let text: String
+    var systemImage: String? = nil
+    var color: Color = Palette.textSecondary
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let systemImage { Image(systemName: systemImage).accessibilityHidden(true) }
+            Text(text).lineLimit(1)
         }
+        .font(DS.Font.labelStrong)
+        .foregroundStyle(color)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Palette.surfaceSunken, in: Capsule())
+        .fixedSize()
+    }
+}
+
+/// The outcome of an action, shown where the action was taken.
+struct InlineNotice: Equatable {
+    var text: String
+    var isError = false
+    /// Raw output for support. Shown only on request.
+    var details: String? = nil
+}
+
+struct InlineNoticeView: View {
+    let notice: InlineNotice
+    var onDismiss: (() -> Void)? = nil
+    @State private var showsDetails = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: DS.Space.sm) {
+            Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(notice.isError ? MenuBarDesign.danger : MenuBarDesign.success)
+                .accessibilityLabel(notice.isError ? "Problem" : "Done")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Privacy.text(notice.text))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                if let details = notice.details, !details.isEmpty {
+                    Button(showsDetails ? "Hide details" : "Show details") { showsDetails.toggle() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Palette.accent)
+                    if showsDetails {
+                        Text(Privacy.text(details))
+                            .foregroundStyle(Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            if let onDismiss {
+                Button(action: onDismiss) { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.textSecondary)
+                    .accessibilityLabel("Dismiss")
+            }
+        }
+        .font(DS.Font.label)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -271,7 +360,7 @@ extension View {
 
 /// Filled primary action. Hover deepens a step; press scales to 0.98.
 struct ProminentActionButtonStyle: ButtonStyle {
-    var tint: Color = Palette.accent
+    var tint: Color = Palette.accentFill
     var fullWidth: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -287,10 +376,10 @@ struct ProminentActionButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 12, weight: .medium))
+                .font(DS.Font.size(12, .medium))
                 .foregroundStyle(Palette.onAccent)
                 .padding(.horizontal, DS.Space.lg)
-                .frame(height: 28)
+                .frame(minHeight: 28 * DS.Font.scale)
                 .frame(maxWidth: fullWidth ? .infinity : nil)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -327,10 +416,10 @@ struct SoftActionButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 12, weight: .regular))
+                .font(DS.Font.size(12, .regular))
                 .foregroundStyle(Palette.text)
                 .padding(.horizontal, DS.Space.lg)
-                .frame(height: 28)
+                .frame(minHeight: 28 * DS.Font.scale)
                 .frame(maxWidth: fullWidth ? .infinity : nil)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -367,9 +456,9 @@ struct IconActionButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 13, weight: .regular))
+                .font(DS.Font.size(13, .regular))
                 .foregroundStyle(hovering ? tint : Palette.textSecondary)
-                .frame(width: 28, height: 28)
+                .frame(width: 28 * DS.Font.scale, height: 28 * DS.Font.scale)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(hovering ? Palette.surfaceSunken : Color.clear)

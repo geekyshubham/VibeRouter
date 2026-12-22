@@ -61,7 +61,7 @@ func (a *ClaudeAuthenticator) Login(ctx context.Context, cfg *config.Config, opt
 		return nil, fmt.Errorf("claude state generation failed: %w", err)
 	}
 
-	oauthServer := claude.NewOAuthServer(callbackPort)
+	oauthServer := claude.NewOAuthServer(callbackPort, state)
 	if err = oauthServer.Start(); err != nil {
 		if strings.Contains(err.Error(), "already in use") {
 			return nil, claude.NewAuthenticationError(claude.ErrPortInUse, err)
@@ -186,7 +186,6 @@ waitForCallback:
 	}
 
 	log.Debug("Claude authorization code received; exchanging for tokens")
-	log.Debugf("Code: %s, State: %s", result.Code[:min(20, len(result.Code))], state)
 
 	authBundle, err := authSvc.ExchangeCodeForTokens(ctx, result.Code, state, pkceCodes)
 	if err != nil {
@@ -200,7 +199,11 @@ waitForCallback:
 		return nil, fmt.Errorf("claude token storage missing account information")
 	}
 
-	fileName := fmt.Sprintf("claude-%s.json", tokenStorage.Email)
+	authDir, err := util.ResolveAuthDir(cfg.AuthDir)
+	if err != nil {
+		return nil, err
+	}
+	fileName := tokenStorage.FileName(authDir)
 	metadata := map[string]any{
 		"email": tokenStorage.Email,
 	}

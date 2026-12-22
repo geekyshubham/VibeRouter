@@ -53,22 +53,23 @@ enum CodexWorkspaceCredentials {
         case noSeatLineage(accountID: String)
         case refreshFailed(accountID: String, plan: String?)
         case missingAccessToken
+        /// OpenAI did not answer, so nothing is known about the login.
+        case unreachable
+        case busy
 
         var errorDescription: String? {
             switch self {
-            case .noSeatLineage(let id):
-                return """
-                no OAuth session for workspace \(id). \
-                Re-login to Codex/ChatGPT with that workspace selected, or import the seat from Cockpit Tools.
-                """
-            case .refreshFailed(let id, let plan):
-                let label = plan.flatMap { ChatGPTPlanFormatter.displayName(for: $0) } ?? "that seat"
-                return """
-                \(label) session expired and refresh failed (account \(id)). \
-                Sign in again with that ChatGPT workspace selected — Team and Go keep separate refresh tokens.
-                """
+            case .noSeatLineage:
+                return "VibeRouter has no sign-in for that ChatGPT workspace. Add the account again and pick that workspace when you sign in."
+            case .refreshFailed(_, let plan):
+                let label = plan.flatMap { ChatGPTPlanFormatter.displayName(for: $0) }.map { " \($0)" } ?? ""
+                return "The\(label) sign-in has ended. Sign in to this account again and pick the same workspace."
             case .missingAccessToken:
-                return "stored account is missing access_token"
+                return "This account has no saved sign-in. Sign in to it again."
+            case .unreachable:
+                return "Could not reach OpenAI to renew this sign-in. Check your connection, then switch again."
+            case .busy:
+                return "This account is being renewed right now. Try again in a minute."
             }
         }
     }
@@ -118,11 +119,30 @@ enum CodexWorkspaceCredentials {
     ///
     /// Tries **every distinct refresh token** for the target seat, newest JWT first.
     /// A stale Cockpit copy must not be the only attempt — its dead RT can return
-    /// `refresh_token_reused` and revoke the live cli-proxy family.
+    /// `refresh_token_reused` and revoke the live cli-proxy family. For the same reason an
+    /// attempt without an answer ends the search: that token may still be the live one.
     static func resolveFresh(
         preferredAccountID: String?,
         seed: [String: Any],
-        email hintEmail: String? = nil
+        email hintEmail: String? = nil,
+        refresh: @escaping (String) async -> TokenRefreshService.OAuthGrantResult = {
+            await TokenRefreshService.refreshOpenAIGrant(refreshToken: $0)
+        }
+    ) async -> Result<Payload, ResolveError> {
+        var identified = seed
+        identified["type"] = "codex"
+        if identified["email"] == nil { identified["email"] = hintEmail }
+        // The keep-alive timer or the `viberouter` command may be renewing the same login.
+        return await AccountRenewal.withLock(TokenRefreshService.lockKey(kind: "codex", payload: identified)) {
+            await resolveFreshLocked(preferredAccountID: preferredAccountID, seed: seed, email: hintEmail, exchange: refresh)
+        } ?? .failure(.busy)
+    }
+
+    private static func resolveFreshLocked(
+        preferredAccountID: String?,
+        seed: [String: Any],
+        email hintEmail: String?,
+        exchange: (String) async -> TokenRefreshService.OAuthGrantResult
     ) async -> Result<Payload, ResolveError> {
         let preferred = preferredAccountID?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -163,7 +183,7 @@ enum CodexWorkspaceCredentials {
             guard let refresh = candidate.refreshToken, !refresh.isEmpty else { continue }
             lastPlan = candidate.planType
             lastID = preferred ?? candidate.accountID
-            switch await TokenRefreshService.refreshOpenAIGrant(refreshToken: refresh) {
+            switch await exchange(refresh) {
             case .success(let json):
                 guard let access = stringValue(json, keys: ["access_token"]), !access.isEmpty else {
                     continue
@@ -177,10 +197,13 @@ enum CodexWorkspaceCredentials {
                 resolved.accountID = newAID
                 // Persist *before* the seat check. OpenAI already invalidated `refresh`;
                 // dropping the new tokens leaves every sibling file holding a reused RT.
-                TokenRefreshService.propagateRotatedTokens(
+                let copies = TokenRefreshService.propagateRotatedTokens(
                     oldRefresh: refresh,
                     updated: resolved.asAuthDictionary
                 )
+                ToolLoginSync.push(kind: "codex", oldRefresh: refresh, updated: resolved.asAuthDictionary,
+                                   copies: ToolLoginSync.copies(kind: "codex"))
+                if copies > 0 || persistSeat(resolved) != nil { AccountRenewal.saved(kind: "codex", token: refresh) }
                 if let preferred, newAID.caseInsensitiveCompare(preferred) != .orderedSame {
                     continue
                 }
@@ -188,8 +211,10 @@ enum CodexWorkspaceCredentials {
             case .reuseRevoked:
                 // Older sibling RTs are the reused family — sending them makes it worse.
                 return .failure(.refreshFailed(accountID: lastID, plan: lastPlan))
-            case .failed:
+            case .refused:
                 continue
+            case .failed:
+                return .failure(.unreachable)
             }
         }
 
@@ -549,6 +574,26 @@ enum CodexWorkspaceCredentials {
         return json["https://api.openai.com/auth"] as? [String: Any]
     }
 
+    // MARK: - auth.json
+
+    /// Codex's `auth.json` signed in as another ChatGPT account. Everything else in the file stays:
+    /// Codex keeps an API key and settings of its own there.
+    static func authFile(existing: [String: Any]?, tokens account: [String: Any]) -> [String: Any] {
+        var root = existing ?? [:]
+        // Older versions also wrote these beside `tokens`, where they outlive the account.
+        for key in ["access_token", "refresh_token", "id_token", "account_id", "email"] { root[key] = nil }
+        var tokens = root["tokens"] as? [String: Any] ?? [:]
+        for key in ["access_token", "refresh_token", "id_token", "account_id"] {
+            if let value = stringValue(account, keys: [key]) { tokens[key] = value }
+        }
+        root["tokens"] = tokens
+        // Without this Codex keeps using an API key it finds in the same file.
+        root["auth_mode"] = "chatgpt"
+        if root["OPENAI_API_KEY"] == nil { root["OPENAI_API_KEY"] = NSNull() }
+        root["last_refresh"] = isoString(Date())
+        return root
+    }
+
     // MARK: - Keychain (Codex CLI / desktop — same as Cockpit)
 
     static let keychainService = "Codex Auth"
@@ -585,14 +630,7 @@ enum CodexWorkspaceCredentials {
 
     @discardableResult
     private static func writeJSON(_ json: [String: Any], to url: URL) -> Bool {
-        do {
-            let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            return true
-        } catch {
-            return false
-        }
+        (try? PrivateFile.writeJSON(json, to: url)) != nil
     }
 
     private static func stringValue(_ json: [String: Any], keys: [String]) -> String? {

@@ -21,6 +21,22 @@ enum NativeUsageFetcher {
 
         payload = enrichPayload(payload, for: serviceType)
 
+        // Include the identity so changing the account behind a file cannot reuse its limits.
+        let key = authAccountID + ":" + AccountCredentialIdentity.key(payload)
+        let account = payload
+        return await UsagePoller.shared.fetch(key: key, interval: UsagePoller.interval(for: providerID)) {
+            .init(snapshot: await check(serviceType, payload: account, authFile: authFile,
+                                        authAccountID: authAccountID, providerID: providerID))
+        }
+    }
+
+    private static func check(
+        _ serviceType: ServiceType,
+        payload: [String: Any],
+        authFile: URL,
+        authAccountID: String,
+        providerID: String
+    ) async -> ProviderUsageSnapshot {
         switch serviceType {
         case .codex:
             return await fetchCodexUsage(
@@ -90,12 +106,6 @@ enum NativeUsageFetcher {
         }
     }
 
-    static func fetchCost(for serviceType: ServiceType) async -> ProviderCostSnapshot? {
-        await Task.detached(priority: .utility) {
-            LocalTokenCostScanner.snapshot(for: serviceType)
-        }.value
-    }
-
     /// Prefer refresh-aware messaging: short-lived access tokens are not a full logout.
     private static func sessionInvalidMessage(
         payload: [String: Any],
@@ -106,6 +116,10 @@ enum NativeUsageFetcher {
             return "Access token is refreshing — try again in a moment (no re-login needed)"
         }
         return "Session expired — \(reauthHint)"
+    }
+
+    private static func noAnswer(_ providerID: String) -> String {
+        "\(UsageProviderNaming.displayName(forProviderID: providerID)) did not answer the limits check. VibeRouter will try again."
     }
 
     // MARK: - Codex
@@ -224,7 +238,9 @@ enum NativeUsageFetcher {
         )
 
         // Memberships are only for labels / optional multi-sub discovery.
-        let memberships = await fetchChatGPTAccountMemberships(accessToken: accessToken)
+        let memberships = await HourlyUsageDetails.shared.value("codex-memberships:" + authAccountID) {
+            await fetchChatGPTAccountMemberships(accessToken: accessToken)
+        } ?? []
 
         // IMPORTANT: This auth *file* is one seat (JWT account_id). Do not paint every
         // membership as a sub-row on every duplicate file — that made two shubham rows both
@@ -319,7 +335,7 @@ enum NativeUsageFetcher {
                             title: title,
                             subtitle: codexMembershipSubtitle(structure: target.structure, role: target.role, planType: planType),
                             planType: planType,
-                            windows: result.windows.map(enrichResetDescription),
+                            windows: result.windows,
                             errorMessage: nil
                         )
                     )
@@ -366,10 +382,10 @@ enum NativeUsageFetcher {
         // Fetch for the primary account id so the card can show "N resets left".
         let primaryAccountID = subAccounts.first(where: { !$0.windows.isEmpty })?.id
             ?? storedAccountID
-        let resetCredits = await fetchCodexRateLimitResetCredits(
-            accessToken: accessToken,
-            chatGPTAccountID: primaryAccountID == email ? storedAccountID : (primaryAccountID ?? storedAccountID)
-        )
+        let creditsAccountID = primaryAccountID == email ? storedAccountID : (primaryAccountID ?? storedAccountID)
+        let resetCredits = await HourlyUsageDetails.shared.value("codex-resets:" + authAccountID) {
+            await fetchCodexRateLimitResetCredits(accessToken: accessToken, chatGPTAccountID: creditsAccountID)
+        }
 
         // Prefer showing every discovered subscription when there are 2+ memberships.
         if subAccounts.count >= 2 {
@@ -428,25 +444,16 @@ enum NativeUsageFetcher {
                 structure: nil,
                 workspaceName: nil
             )
-            let resets: CodexRateLimitResetCredits?
-            if let resetCredits {
-                resets = resetCredits
-            } else {
-                resets = await fetchCodexRateLimitResetCredits(
-                    accessToken: accessToken,
-                    chatGPTAccountID: storedAccountID
-                )
-            }
             return ProviderUsageSnapshot(
                 id: authAccountID,
                 providerID: providerID,
                 source: "OpenAI OAuth",
-                windows: result.windows.map(enrichResetDescription),
+                windows: result.windows,
                 subAccounts: [],
                 accountEmail: email,
                 planType: planType,
                 planLabel: ChatGPTPlanFormatter.displayName(for: planType),
-                rateLimitResets: resets,
+                rateLimitResets: resetCredits,
                 updatedAt: Date(),
                 errorMessage: nil,
                 isRefreshing: false
@@ -501,7 +508,7 @@ enum NativeUsageFetcher {
         }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -659,24 +666,9 @@ enum NativeUsageFetcher {
         }
     }
 
-    private static func enrichResetDescription(_ window: RateWindow) -> RateWindow {
-        guard let resetsAt = window.resetsAt else { return window }
-        return RateWindow(
-            usedPercent: window.usedPercent,
-            windowMinutes: window.windowMinutes,
-            resetsAt: resetsAt,
-            resetDescription: ResetCountdownFormatter.resetLine(for: resetsAt),
-            label: window.label,
-            remainingValue: window.remainingValue,
-            totalValue: window.totalValue,
-            unitLabel: window.unitLabel,
-            displayStyle: window.displayStyle
-        )
-    }
-
-    private static func fetchChatGPTAccountMemberships(accessToken: String) async -> [CodexUsageTarget] {
+    private static func fetchChatGPTAccountMemberships(accessToken: String) async -> [CodexUsageTarget]? {
         guard let url = URL(string: "https://chatgpt.com/backend-api/wham/accounts/check") else {
-            return []
+            return nil
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -687,12 +679,12 @@ enum NativeUsageFetcher {
         request.setValue("Codex Desktop", forHTTPHeaderField: "originator")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             else {
-                return []
+                return nil
             }
 
             // accounts may be array or dict-of-accounts depending on backend version.
@@ -704,14 +696,14 @@ enum NativeUsageFetcher {
             } else if let items = json["items"] as? [[String: Any]] {
                 accounts = items
             } else {
-                return []
+                return nil
             }
 
             return accounts.compactMap { entry -> CodexUsageTarget? in
                 parseMembershipEntry(entry)
             }
         } catch {
-            return []
+            return nil
         }
     }
 
@@ -804,7 +796,7 @@ enum NativeUsageFetcher {
         }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .failed }
             if http.statusCode == 401 || http.statusCode == 403 {
                 return .unauthorized
@@ -870,18 +862,16 @@ enum NativeUsageFetcher {
         // Skip JSON null windows.
         if window.isEmpty { return nil }
 
-        let usedPercent = clampPercent(doubleValue(window, keys: ["used_percent"]) ?? 0)
         let resetAt = intValue(window, keys: ["reset_at"]).map { Date(timeIntervalSince1970: TimeInterval($0)) }
             ?? intValue(window, keys: ["reset_after_seconds"]).map { Date().addingTimeInterval(TimeInterval($0)) }
         let windowSeconds = intValue(window, keys: ["limit_window_seconds"]) ?? 0
         let minutes = windowSeconds > 0 ? max(1, (windowSeconds + 59) / 60) : nil
         let label = codexWindowLabel(seconds: windowSeconds, role: role)
-        let resetDescription = resetAt.map { ResetCountdownFormatter.resetLine(for: $0) }
+        guard let used = doubleValue(window, keys: ["used_percent"]) else { return .unreadable(label: label) }
         return RateWindow(
-            usedPercent: usedPercent,
+            usedPercent: clampPercent(used),
             windowMinutes: minutes,
             resetsAt: resetAt,
-            resetDescription: resetDescription,
             label: label
         )
     }
@@ -1014,7 +1004,7 @@ enum NativeUsageFetcher {
             request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
 
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await UsageHTTP.data(for: request)
                 guard let http = response as? HTTPURLResponse else { continue }
                 if http.statusCode == 401 || http.statusCode == 403 {
                     return .empty(
@@ -1083,7 +1073,7 @@ enum NativeUsageFetcher {
             let unit = intValue(limit, keys: ["unit"]) ?? 0
             let number = intValue(limit, keys: ["number"]) ?? 0
             // Z.AI `percentage` is **used** 0–100 (paired with `remaining` on some rows).
-            let usedPercent = clampPercent(doubleValue(limit, keys: ["percentage"]) ?? 0)
+            let usedPercent = doubleValue(limit, keys: ["percentage"]).map(clampPercent) ?? .nan
             let resetsAt = intValue(limit, keys: ["nextResetTime"]).map { millis -> Date in
                 // Values can be ms or seconds; treat large numbers as ms.
                 if millis > 10_000_000_000 {
@@ -1184,9 +1174,7 @@ enum NativeUsageFetcher {
             payload: payload
         )
 
-        if !snapshot.windows.isEmpty && snapshot.errorMessage == nil {
-            return snapshot
-        }
+        if snapshot.hasLimits { return snapshot }
 
         let authRejected = (snapshot.errorMessage ?? "")
             .localizedCaseInsensitiveContains("expired")
@@ -1230,25 +1218,13 @@ enum NativeUsageFetcher {
         providerID: String,
         payload: [String: Any]
     ) async -> ProviderUsageSnapshot {
-        // Include identity so changing the account behind a file cannot reuse its quota.
-        let key = authAccountID + ":" + AccountCredentialIdentity.key(payload)
-        return await ClaudeUsagePoller.shared.fetch(key: key) {
-            await requestClaudeUsage(authAccountID: authAccountID, providerID: providerID, payload: payload)
-        }
-    }
-
-    private static func requestClaudeUsage(
-        authAccountID: String,
-        providerID: String,
-        payload: [String: Any]
-    ) async -> ClaudeUsagePoller.Response {
         guard let accessToken = stringValue(payload, keys: ["access_token"]) else {
-            return .init(snapshot: .empty(authAccountID: authAccountID, providerID: providerID, error: "Missing access token"))
+            return .empty(authAccountID: authAccountID, providerID: providerID, error: "Missing access token")
         }
 
         let email = stringValue(payload, keys: ["email"])
         guard let url = URL(string: "https://api.anthropic.com/api/oauth/usage") else {
-            return .init(snapshot: .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid usage URL"))
+            return .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid usage URL")
         }
 
         var request = URLRequest(url: url)
@@ -1260,51 +1236,37 @@ enum NativeUsageFetcher {
         request.setValue("claude-code/2.1.271", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                return .init(snapshot: .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid response"))
+                return .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid response")
             }
             if http.statusCode == 401 || http.statusCode == 403 {
-                return .init(snapshot: .empty(
+                return .empty(
                     authAccountID: authAccountID,
                     providerID: providerID,
                     error: !TokenRefreshService.shouldNetworkRefreshClaude(payload: payload, native: readClaudeAppPayload())
                         ? "Claude Code access token expired — open Claude Code to refresh its session"
                         : sessionInvalidMessage(payload: payload)
-                ))
-            }
-            if http.statusCode == 429 {
-                return .init(
-                    snapshot: .empty(authAccountID: authAccountID, providerID: providerID, accountEmail: email),
-                    rateLimited: true, retryAfter: http.value(forHTTPHeaderField: "Retry-After")
                 )
             }
             guard (200...299).contains(http.statusCode) else {
-                return .init(snapshot: .empty(authAccountID: authAccountID, providerID: providerID, error: "Usage API returned HTTP \(http.statusCode)"))
+                return .empty(authAccountID: authAccountID, providerID: providerID, error: noAnswer(providerID))
             }
 
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return .init(snapshot: .empty(authAccountID: authAccountID, providerID: providerID, error: "Could not parse usage response"))
+                return .empty(authAccountID: authAccountID, providerID: providerID, error: "Could not parse usage response")
             }
 
-            let primary = mapClaudeWindow(json["five_hour"] as? [String: Any], defaultMinutes: 300, label: "5-hour")
-            let secondary = mapClaudeWindow(json["seven_day"] as? [String: Any], defaultMinutes: 10_080, label: "Weekly")
-            let sevenDaySonnet = mapClaudeWindow(
-                json["seven_day_sonnet"] as? [String: Any],
-                defaultMinutes: 10_080,
-                label: "Weekly (Sonnet)"
-            )
-            let sevenDayOpus = mapClaudeWindow(
-                json["seven_day_opus"] as? [String: Any],
-                defaultMinutes: 10_080,
-                label: "Weekly (Opus)"
-            )
-            let windows = [primary, secondary, sevenDayOpus, sevenDaySonnet].compactMap { $0 }
-            let resetBank = windows.isEmpty
-                ? nil
-                : await RateLimitResetService.fetchClaudeBank(accessToken: accessToken)
+            let windows = claudeWindows(from: json)
+            // Both come out of the budget of the usage endpoint itself, and neither changes often.
+            let hasLimits = windows.contains { !$0.isUnreadable }
+            let resetBank = !hasLimits ? nil : await HourlyUsageDetails.shared.value("claude-resets:" + authAccountID) {
+                await RateLimitResetService.fetchClaudeBank(accessToken: accessToken)
+            }
             // Profile names the live plan (Max 20x, Team 5x…); fall back to stored fields.
-            let profilePlan = windows.isEmpty ? nil : await fetchClaudeProfilePlan(accessToken: accessToken)
+            let profilePlan = !hasLimits ? nil : await HourlyUsageDetails.shared.value("claude-plan:" + authAccountID) {
+                await fetchClaudeProfilePlan(accessToken: accessToken)
+            }
             let planType = profilePlan?.planType
                 ?? ClaudePlanFormatter.planType(
                     organizationType: stringValue(payload, keys: ["organization_type"]),
@@ -1312,7 +1274,7 @@ enum NativeUsageFetcher {
                 )
             let planLabel = profilePlan?.planLabel ?? ClaudePlanFormatter.displayName(fromAuth: payload)
 
-            return .init(snapshot: ProviderUsageSnapshot(
+            return ProviderUsageSnapshot(
                 id: authAccountID,
                 providerID: providerID,
                 source: "Claude OAuth",
@@ -1322,11 +1284,11 @@ enum NativeUsageFetcher {
                 planLabel: planLabel,
                 rateLimitResets: resetBank,
                 updatedAt: Date(),
-                errorMessage: windows.isEmpty ? "No quota windows reported" : nil,
+                errorMessage: windows.isEmpty ? "Claude reported no limits for this plan" : nil,
                 isRefreshing: false
-            ))
+            )
         } catch {
-            return .init(snapshot: .empty(authAccountID: authAccountID, providerID: providerID, error: error.localizedDescription))
+            return .empty(authAccountID: authAccountID, providerID: providerID, error: error.localizedDescription)
         }
     }
 
@@ -1341,7 +1303,7 @@ enum NativeUsageFetcher {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         request.setValue("claude-code/2.1.271", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await UsageHTTP.data(for: request),
               let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -1370,17 +1332,63 @@ enum NativeUsageFetcher {
         return (planType, label)
     }
 
-    private static func mapClaudeWindow(_ window: [String: Any]?, defaultMinutes: Int, label: String) -> RateWindow? {
-        guard let window else { return nil }
-        // Claude OAuth/web `utilization` is **used** percent 0–100 (CodexBar).
-        let utilization = clampPercent(doubleValue(window, keys: ["utilization"]) ?? 0)
-        let resetsAt = parseISO8601(stringValue(window, keys: ["resets_at"]))
+    /// The named windows, then limits that only cover one model. Newer responses carry those solely in
+    /// the `limits` array (`scope.model`), so a full model limit was missing from the card.
+    static func claudeWindows(from json: [String: Any]) -> [RateWindow] {
+        let named: [(key: String, minutes: Int, label: String)] = [
+            ("five_hour", 300, "5-hour"),
+            ("seven_day", 10_080, "Weekly"),
+            ("seven_day_opus", 10_080, "Weekly (Opus)"),
+            ("seven_day_sonnet", 10_080, "Weekly (Sonnet)"),
+        ]
+        var windows = named.compactMap { entry -> RateWindow? in
+            guard let window = json[entry.key] as? [String: Any] else { return nil }
+            // `utilization` is the used percent, 0–100.
+            return claudeWindow(window, percentKeys: ["utilization"], minutes: entry.minutes, label: entry.label)
+        }
+        for limit in json["limits"] as? [[String: Any]] ?? [] {
+            let scope = limit["scope"] as? [String: Any]
+            let model = scope?["model"] as? [String: Any]
+            let name = stringValue(model ?? [:], keys: ["display_name", "name", "id"])
+                ?? stringValue(scope ?? [:], keys: ["model"])
+            let kind = [stringValue(limit, keys: ["group"]), stringValue(limit, keys: ["kind"])]
+                .compactMap { $0?.lowercased() }.joined(separator: " ")
+            let isWeekly = kind.contains("week") || kind.contains("seven_day")
+            let isSession = kind.contains("session") || kind.contains("five_hour")
+            guard isWeekly || isSession || name != nil else { continue }
+            let period = isSession ? "5-hour" : isWeekly ? "Weekly" : "Limit"
+            let label = name.map { "\(period) (\($0))" } ?? period
+            guard !windows.contains(where: { $0.label?.caseInsensitiveCompare(label) == .orderedSame }) else { continue }
+            windows.append(claudeWindow(limit, percentKeys: ["percent", "utilization"],
+                                        minutes: isSession ? 300 : isWeekly ? 10_080 : nil, label: label))
+        }
+        if let extra = claudeExtraUsageWindow(json["extra_usage"] as? [String: Any]) { windows.append(extra) }
+        return windows
+    }
+
+    private static func claudeWindow(_ window: [String: Any], percentKeys: [String], minutes: Int?, label: String) -> RateWindow {
+        guard let used = doubleValue(window, keys: percentKeys) else { return .unreadable(label: label) }
         return RateWindow(
-            usedPercent: utilization,
-            windowMinutes: defaultMinutes,
-            resetsAt: resetsAt,
-            resetDescription: resetsAt.map { ResetCountdownFormatter.resetLine(for: $0) },
+            usedPercent: clampPercent(used),
+            windowMinutes: minutes,
+            resetsAt: parseISO8601(stringValue(window, keys: ["resets_at"])),
             label: label
+        )
+    }
+
+    /// Paid usage past the plan. Amounts are cents. Nil unless it is on and has a monthly cap.
+    private static func claudeExtraUsageWindow(_ extra: [String: Any]?) -> RateWindow? {
+        guard let extra, extra["is_enabled"] as? Bool == true,
+              let limit = doubleValue(extra, keys: ["monthly_limit"]), limit > 0,
+              let used = doubleValue(extra, keys: ["used_credits"])
+        else { return nil }
+        return RateWindow(
+            usedPercent: clampPercent(used / limit * 100),
+            label: RateWindow.extraUsageLabel,
+            remainingValue: max(0, limit - used) / 100,
+            totalValue: limit / 100,
+            unitLabel: RateWindow.usdUnit,
+            displayStyle: .creditsRemaining
         )
     }
 
@@ -1404,7 +1412,9 @@ enum NativeUsageFetcher {
 
         let email = stringValue(payload, keys: ["email", "cachedEmail"])
             ?? JWTEmailExtractor.email(from: accessToken)
-        let membership = await fetchCursorStripeMembership(accessToken: accessToken)
+        let membership = await HourlyUsageDetails.shared.value("cursor-plan:" + authAccountID) {
+            await fetchCursorStripeMembership(accessToken: accessToken)
+        }
             ?? stringValue(payload, keys: ["membership_type", "plan_type", "plan"])
         let planLabel = cursorPlanLabel(membership)
 
@@ -1434,7 +1444,7 @@ enum NativeUsageFetcher {
         request.setValue("cursor-agent/2026.07.07", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid response")
             }
@@ -1453,7 +1463,7 @@ enum NativeUsageFetcher {
                     authAccountID: authAccountID,
                     providerID: providerID,
                     accountEmail: email,
-                    error: "Cursor usage API returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+                    error: noAnswer(providerID)
                 )
             }
 
@@ -1495,7 +1505,7 @@ enum NativeUsageFetcher {
             request.timeoutInterval = 15
             request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
+            guard let (data, response) = try? await UsageHTTP.data(for: request),
                   let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode)
             else { continue }
@@ -1580,7 +1590,7 @@ enum NativeUsageFetcher {
         request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .empty(authAccountID: authAccountID, providerID: providerID, error: "Invalid response")
             }
@@ -1592,7 +1602,7 @@ enum NativeUsageFetcher {
                 )
             }
             guard (200...299).contains(http.statusCode) else {
-                return .empty(authAccountID: authAccountID, providerID: providerID, error: "Usage API returned HTTP \(http.statusCode)")
+                return .empty(authAccountID: authAccountID, providerID: providerID, error: noAnswer(providerID))
             }
 
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -1633,12 +1643,14 @@ enum NativeUsageFetcher {
         }
     }
 
-    private static func mapCopilotQuota(_ snapshot: [String: Any]?, resetsAt: Date?, label: String) -> RateWindow? {
+    static func mapCopilotQuota(_ snapshot: [String: Any]?, resetsAt: Date?, label: String) -> RateWindow? {
         guard let snapshot else { return nil }
-        let remaining = doubleValue(snapshot, keys: ["remaining"]) ?? 0
-        let entitlement = doubleValue(snapshot, keys: ["entitlement"]) ?? 0
-        guard entitlement > 0 else { return nil }
-        let usedPercent = max(0, min(100, 100 - (remaining / entitlement * 100)))
+        // An unlimited allowance reports no entitlement and is not a limit.
+        guard let entitlement = doubleValue(snapshot, keys: ["entitlement"]), entitlement > 0 else { return nil }
+        let percentRemaining = doubleValue(snapshot, keys: ["remaining"]).map { $0 / entitlement * 100 }
+            ?? doubleValue(snapshot, keys: ["percent_remaining"])
+        guard let percentRemaining else { return .unreadable(label: label) }
+        let usedPercent = clampPercent(100 - percentRemaining)
         return RateWindow(
             usedPercent: usedPercent,
             windowMinutes: nil,
@@ -1835,7 +1847,7 @@ enum NativeUsageFetcher {
                     email ?? authAccountID,
                     providerID,
                     flatWindows.count,
-                    flatWindows.map { "\($0.label ?? "?") \(Int($0.usedPercent))%" }.joined(separator: ", ")
+                    flatWindows.filter { !$0.isUnreadable }.map { "\($0.label ?? "?") \(Int($0.usedPercent))%" }.joined(separator: ", ")
                 )
                 return ProviderUsageSnapshot(
                     id: authAccountID,
@@ -1882,7 +1894,7 @@ enum NativeUsageFetcher {
                 authAccountID: authAccountID,
                 providerID: providerID,
                 accountEmail: email,
-                error: "Usage API returned HTTP \(status)"
+                error: noAnswer(providerID)
             )
         }
 
@@ -1900,13 +1912,10 @@ enum NativeUsageFetcher {
         let error: String?
     }
 
-    /// Antigravity IDE + Cockpit Tools hit **daily**-cloudcode by default.
-    /// Prod `cloudcode-pa` often returns stale full remaining (e.g. 1.0) while
-    /// daily shows the real 5h/weekly burn — that was the "limits never drop" bug.
-    private static let cloudCodeBaseURLs = [
-        "https://daily-cloudcode-pa.googleapis.com",
-        "https://cloudcode-pa.googleapis.com",
-    ]
+    /// The host the Antigravity app reads. The production host often reports untouched limits
+    /// while this one shows the real burn, so it is not a fallback: a failed check keeps the last
+    /// good limits instead.
+    static let cloudCodeBaseURL = "https://daily-cloudcode-pa.googleapis.com"
 
     /// `loadCodeAssist` payload Cockpit/IDE send — needed for paidTier / currentTier.
     private static func cloudCodeAssistBody(projectID: String?, providerID: String) -> Data {
@@ -2004,38 +2013,31 @@ enum NativeUsageFetcher {
         body: Data,
         userAgent: String = cloudCodeUserAgent
     ) async -> CloudCodeHTTPResult {
-        let ua = userAgent
-        var last: CloudCodeHTTPResult = CloudCodeHTTPResult(status: nil, json: nil, error: "No Cloud Code host tried")
-        for base in cloudCodeBaseURLs {
-            guard let url = URL(string: "\(base)/\(path)") else { continue }
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 30
-            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(ua, forHTTPHeaderField: "User-Agent")
-            request.setValue("gl-node/22.21.1", forHTTPHeaderField: "X-Goog-Api-Client")
-            request.httpBody = body
-
-            do {
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let http = response as? HTTPURLResponse else {
-                    last = CloudCodeHTTPResult(status: nil, json: nil, error: "Invalid response")
-                    continue
-                }
-                guard (200...299).contains(http.statusCode) else {
-                    last = CloudCodeHTTPResult(status: http.statusCode, json: nil, error: nil)
-                    // 401/403 are auth problems — don't bother with the fallback host.
-                    if http.statusCode == 401 || http.statusCode == 403 { return last }
-                    continue
-                }
-                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-                return CloudCodeHTTPResult(status: http.statusCode, json: json, error: nil)
-            } catch {
-                last = CloudCodeHTTPResult(status: nil, json: nil, error: error.localizedDescription)
-            }
+        guard let url = URL(string: "\(cloudCodeBaseURL)/\(path)") else {
+            return CloudCodeHTTPResult(status: nil, json: nil, error: "Invalid usage URL")
         }
-        return last
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("gl-node/22.21.1", forHTTPHeaderField: "X-Goog-Api-Client")
+        request.httpBody = body
+
+        do {
+            let (data, response) = try await UsageHTTP.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return CloudCodeHTTPResult(status: nil, json: nil, error: "Invalid response")
+            }
+            guard (200...299).contains(http.statusCode) else {
+                return CloudCodeHTTPResult(status: http.statusCode, json: nil, error: nil)
+            }
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return CloudCodeHTTPResult(status: http.statusCode, json: json, error: nil)
+        } catch {
+            return CloudCodeHTTPResult(status: nil, json: nil, error: error.localizedDescription)
+        }
     }
 
     /// Maps `retrieveUserQuotaSummary` groups into sub-accounts.
@@ -2085,9 +2087,9 @@ enum NativeUsageFetcher {
 
     /// Normalizes Cloud Code `remainingFraction` to **used%**.
     /// Accepts 0…1 fractions, 0…100 percents, and numeric strings.
-    /// Missing value → 0% used (treat as full remaining), matching prior `?? 1` behavior.
-    static func cloudCodeUsedPercent(remainingFraction raw: Double?) -> Double {
-        guard let raw else { return 0 }
+    /// Nil when the value is missing: neither full nor empty.
+    static func cloudCodeUsedPercent(remainingFraction raw: Double?) -> Double? {
+        guard let raw else { return nil }
         // Heuristic: values > 1.5 cannot be a 0…1 fraction → treat as remaining %.
         if raw > 1.5 {
             return clampPercent(100 - raw)
@@ -2129,6 +2131,7 @@ enum NativeUsageFetcher {
             var reset: Date?
         }
         var rows: [Row] = []
+        var sawUnreadable = false
         for bucket in buckets {
             guard let modelID = stringValue(bucket, keys: ["modelId", "model_id", "name"])?.lowercased(),
                   modelID.contains("gemini")
@@ -2137,20 +2140,20 @@ enum NativeUsageFetcher {
                 continue
             }
             let exhausted = bucket["isExhausted"] as? Bool == true
-            guard exhausted || doubleValue(bucket, keys: ["remainingFraction"]) != nil else { continue }
-            let used = exhausted
-                ? 100.0
+            guard let used = exhausted
+                ? 100
                 : cloudCodeUsedPercent(remainingFraction: doubleValue(bucket, keys: ["remainingFraction"]))
+            else {
+                sawUnreadable = true
+                continue
+            }
             rows.append(Row(used: used, reset: parseISO8601(stringValue(bucket, keys: ["resetTime"]))))
         }
-        guard let worst = rows.max(by: { $0.used < $1.used }) else { return nil }
-        let window = RateWindow(
-            usedPercent: worst.used,
-            windowMinutes: 10_080,
-            resetsAt: worst.reset,
-            resetDescription: worst.reset.map { ResetCountdownFormatter.resetLine(for: $0) },
-            label: "Gemini · Weekly"
-        )
+        let worst = rows.max { $0.used < $1.used }
+        guard worst != nil || sawUnreadable else { return nil }
+        let window = worst.map {
+            RateWindow(usedPercent: $0.used, windowMinutes: 10_080, resetsAt: $0.reset, label: "Gemini · Weekly")
+        } ?? .unreadable(label: "Gemini · Weekly")
         return ProviderUsageSubAccount(
             id: "Gemini Models",
             title: "Gemini Models",
@@ -2189,7 +2192,7 @@ enum NativeUsageFetcher {
         if bucket["isExhausted"] as? Bool == true {
             usedPercent = 100
         } else {
-            usedPercent = cloudCodeUsedPercent(remainingFraction: remaining)
+            usedPercent = cloudCodeUsedPercent(remainingFraction: remaining) ?? .nan
         }
 
         var displayName = cloudCodeBucketTitle(stringValue(bucket, keys: ["displayName"]) ?? "Limit")
@@ -2261,7 +2264,7 @@ enum NativeUsageFetcher {
         request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .empty(authAccountID: authAccountID, providerID: providerID, accountEmail: label, error: "No response from OpenCode Zen")
             }
@@ -2284,7 +2287,7 @@ enum NativeUsageFetcher {
                     authAccountID: authAccountID,
                     providerID: providerID,
                     accountEmail: label,
-                    error: "Could not read OpenCode Go limits (HTTP \(http.statusCode))"
+                    error: noAnswer(providerID)
                 )
             }
 
@@ -2293,7 +2296,7 @@ enum NativeUsageFetcher {
                 "[OpenCodeGo] %@ → %d windows (%@)",
                 label,
                 windows.count,
-                windows.map { "\($0.label ?? "?") \(Int($0.usedPercent))%" }.joined(separator: ", ")
+                windows.filter { !$0.isUnreadable }.map { "\($0.label ?? "?") \(Int($0.usedPercent))%" }.joined(separator: ", ")
             )
             guard !windows.isEmpty else {
                 return .empty(
@@ -2367,8 +2370,8 @@ enum NativeUsageFetcher {
             guard let entry = usage[bucket.key] as? [String: Any] else { return nil }
             let status = (stringValue(entry, keys: ["status"]) ?? "").lowercased()
             // A rate-limited bucket is exhausted even when `percent` lags behind.
-            let reported = doubleValue(entry, keys: ["percent"]) ?? 0
-            let usedPercent = status == "rate-limited" ? 100 : clampPercent(reported)
+            guard let usedPercent = status == "rate-limited" ? 100 : doubleValue(entry, keys: ["percent"]).map(clampPercent)
+            else { return .unreadable(label: bucket.label) }
             let resetsAt = parseISO8601(stringValue(entry, keys: ["resetsAt", "resets_at"]))
             return RateWindow(
                 usedPercent: usedPercent,
@@ -2412,8 +2415,7 @@ enum NativeUsageFetcher {
                 authAccountID: authAccountID,
                 providerID: providerID,
                 accountEmail: label,
-                error: credits.status.map { "Could not read Experiential Labs credits (HTTP \($0))" }
-                    ?? credits.error ?? "Could not read Experiential Labs credits"
+                error: noAnswer(providerID)
             )
         }
 
@@ -2438,8 +2440,8 @@ enum NativeUsageFetcher {
     static func experientialLabsWindows(credits: [String: Any], key: [String: Any]?) -> [RateWindow] {
         var windows: [RateWindow] = []
         if let total = doubleValue(credits, keys: ["total_credits"]) {
-            let used = doubleValue(credits, keys: ["total_usage"]) ?? 0
-            windows.append(RateWindow(
+            let used = doubleValue(credits, keys: ["total_usage"])
+            windows.append(used.map { used in RateWindow(
                 usedPercent: total > 0 ? clampPercent(used / total * 100) : 100,
                 resetDescription: key.flatMap(experientialLabsSpendLine),
                 label: "Credits",
@@ -2447,12 +2449,12 @@ enum NativeUsageFetcher {
                 totalValue: total,
                 unitLabel: RateWindow.usdUnit,
                 displayStyle: .creditsRemaining
-            ))
+            ) } ?? .unreadable(label: "Credits"))
         }
         if let key, let limit = doubleValue(key, keys: ["limit"]), limit > 0 {
             let remaining = doubleValue(key, keys: ["limit_remaining"])
-                ?? max(0, limit - (doubleValue(key, keys: ["usage_daily"]) ?? 0))
-            windows.append(RateWindow(
+                ?? doubleValue(key, keys: ["usage_daily"]).map { max(0, limit - $0) }
+            windows.append(remaining.map { remaining in RateWindow(
                 usedPercent: clampPercent((limit - remaining) / limit * 100),
                 windowMinutes: 1_440,
                 label: "Daily key limit",
@@ -2460,7 +2462,7 @@ enum NativeUsageFetcher {
                 totalValue: limit,
                 unitLabel: RateWindow.usdUnit,
                 displayStyle: .creditsRemaining
-            ))
+            ) } ?? .unreadable(label: "Daily key limit"))
         }
         return windows
     }
@@ -2485,7 +2487,7 @@ enum NativeUsageFetcher {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode
             guard let status, (200...299).contains(status) else {
                 return CloudCodeHTTPResult(status: status, json: nil, error: nil)
@@ -2592,7 +2594,7 @@ enum NativeUsageFetcher {
 
         let authWindows = api?.windows ?? []
         let authError: String? = {
-            if api == nil { return "Could not load this login's Kiro limits (GetUsageLimits failed)" }
+            if api == nil { return "Could not load this login's Kiro limits" }
             if authWindows.isEmpty { return "Kiro returned no credit breakdown for this login" }
             return nil
         }()
@@ -2716,11 +2718,10 @@ enum NativeUsageFetcher {
         stored.merge(metadata) { _, verified in verified }
         guard AccountCredentialIdentity.isConsistent(stored),
               let data = try? JSONSerialization.data(withJSONObject: stored, options: [.prettyPrinted, .sortedKeys]) else { return }
-        try? data.write(to: authFile, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: authFile.path)
+        try? PrivateFile.write(data, to: authFile)
         // A login can be unidentified until this response arrives. Once its
         // identity is known, consolidate it with any verified existing login.
-        try? AccountCredentialStore.save(stored, in: authFile.deletingLastPathComponent())
+        _ = try? AccountCredentialStore.save(stored, in: authFile.deletingLastPathComponent())
     }
 
     /// This auth file's own limits. `currentUsage` is the total burn, overage included.
@@ -2769,7 +2770,7 @@ enum NativeUsageFetcher {
         guard let request = kiroLimitsRequest(payload: payload) else { return .unavailable }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .unavailable }
             if http.statusCode == 401 || http.statusCode == 403 { return .unauthorized }
             guard (200...299).contains(http.statusCode),
@@ -2821,7 +2822,9 @@ enum NativeUsageFetcher {
         guard let trial = breakdown["freeTrialInfo"] as? [String: Any],
               let limit = doubleValue(trial, keys: ["usageLimitWithPrecision", "usageLimit"]), limit > 0
         else { return nil }
-        let used = max(0, doubleValue(trial, keys: ["currentUsageWithPrecision", "currentUsage"]) ?? 0)
+        guard let reported = doubleValue(trial, keys: ["currentUsageWithPrecision", "currentUsage"])
+        else { return .unreadable(label: "Bonus credits") }
+        let used = max(0, reported)
         let expiry: Date? = {
             if let epoch = doubleValue(trial, keys: ["freeTrialExpiry", "expiryDate"]) {
                 return Date(timeIntervalSince1970: epoch > 1_000_000_000_000 ? epoch / 1000 : epoch)
@@ -2850,8 +2853,9 @@ enum NativeUsageFetcher {
     ) -> [RateWindow] {
         guard let breakdown else { return [] }
 
-        let totalUsed = doubleValue(breakdown, keys: ["currentUsageWithPrecision", "currentUsage"]) ?? 0
-        let planLimit = doubleValue(breakdown, keys: ["usageLimitWithPrecision", "usageLimit"]) ?? 0
+        guard let totalUsed = doubleValue(breakdown, keys: ["currentUsageWithPrecision", "currentUsage"]),
+              let planLimit = doubleValue(breakdown, keys: ["usageLimitWithPrecision", "usageLimit"])
+        else { return [.unreadable(label: "Credits")] }
         let overageCap = doubleValue(breakdown, keys: ["overageCapWithPrecision", "overageCap"]) ?? 0
         let overageUsed = doubleValue(breakdown, keys: ["currentOveragesWithPrecision", "currentOverages"]) ?? 0
 
@@ -3104,11 +3108,10 @@ enum NativeUsageFetcher {
         request.setValue("connect-es/2.1.1", forHTTPHeaderField: "x-user-agent")
         request.setValue("https://grok.com", forHTTPHeaderField: "Origin")
         request.setValue("https://grok.com/?_s=usage", forHTTPHeaderField: "Referer")
-        // Match CodexBar UA — some edges are picky about unknown clients.
-        request.setValue("CodexBar", forHTTPHeaderField: "User-Agent")
+        request.setValue("VibeRouter/1.0", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await UsageHTTP.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure("Invalid response")
             }
@@ -3121,7 +3124,7 @@ enum NativeUsageFetcher {
                 )
             }
             guard (200...299).contains(http.statusCode) else {
-                return .failure("Grok billing returned HTTP \(http.statusCode)")
+                return .failure(noAnswer(providerID))
             }
 
             // grpc-status often lives on HTTP headers (empty body) for auth failures.
@@ -3148,7 +3151,9 @@ enum NativeUsageFetcher {
             )
 
             // SuperGrok one-time usage resets (banked "clear the weekly pool" tokens).
-            let resetBank = await RateLimitResetService.fetchGrokBank(accessToken: accessToken)
+            let resetBank = await HourlyUsageDetails.shared.value("grok-resets:" + authAccountID) {
+                await RateLimitResetService.fetchGrokBank(accessToken: accessToken)
+            }
 
             return .success(
                 ProviderUsageSnapshot(
@@ -3324,22 +3329,7 @@ enum NativeUsageFetcher {
     }
 
     static func writeAuthPayload(_ payload: [String: Any], to url: URL) -> Bool {
-        guard AccountCredentialIdentity.isConsistent(payload) else { return false }
-        if let original = readAuthPayload(at: url), AccountCredentialIdentity.hasConflict(original, payload) { return false }
-        do {
-            let data = try JSONSerialization.data(
-                withJSONObject: payload,
-                options: [.prettyPrinted, .sortedKeys]
-            )
-            try data.write(to: url, options: [.atomic])
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: url.path
-            )
-            return true
-        } catch {
-            return false
-        }
+        AccountFile.write(payload, to: url)
     }
 
     static func jwtExpiry(_ token: String) -> Date? {
@@ -3522,181 +3512,6 @@ enum NativeUsageFetcher {
         return true
     }
 
-    /// Copy a fresher Claude CLI session from Keychain or ~/.claude/.credentials.json onto the cli-proxy file.
-    @discardableResult
-    static func overlayClaudeCLICredentialsIfFresher(
-        onto authFile: URL,
-        localClaude: [String: Any]? = nil,
-        now: Date = Date(),
-        sessionAbsent: () -> Bool = NativeUsageFetcher.claudeSessionIsAbsent,
-        claudeCodeOwner: () -> [String: Any]? = { NativeUsageFetcher.claudeCodeAccount() },
-        readNative: () -> [String: Any]? = { NativeUsageFetcher.readClaudeAppPayload() },
-        instanceOwner: ([String: Any]) -> InstanceSessions.ClaudeOwnership? = { InstanceSessions.claudeOwner(of: $0) }
-    ) -> Bool {
-        guard var payload = readAuthPayload(at: authFile) else { return false }
-        payload = TokenRefreshService.flattenedAuth(payload)
-        var changed = false
-
-        // A Claude Code instance holds this login: it renews it, VibeRouter only
-        // follows. The main Claude Code's rules below must not release it.
-        if let owned = instanceOwner(payload) {
-            if let session = owned.session, shouldAdoptClaudeCLITokens(local: session, file: payload, now: now) {
-                payload = adoptClaudeAccessToken(from: session, onto: payload, now: now)
-                changed = true
-            }
-            if TokenRefreshService.parkRefreshToken(
-                owned.session.flatMap(TokenRefreshService.refreshToken(from:)), in: &payload
-            ) { changed = true }
-            return changed ? writeAuthPayload(payload, to: authFile) : false
-        }
-
-        let local = localClaude ?? readNative()
-
-        if let local, shouldAdoptClaudeCLITokens(local: local, file: payload, now: now) {
-            payload = adoptClaudeAccessToken(from: local, onto: payload, now: now)
-            changed = true
-        }
-
-        // Claude Code owns the rotating refresh token for this account. Leaving
-        // it in ~/.cli-proxy-api lets the bundled proxy POST it, Anthropic
-        // invalidates the previous RT, and `claude` logs out on the next request.
-        // Park the native token instead of dropping it: once Claude Code signs
-        // into another account, nothing else holds this account's session.
-        if let local, stringValue(local, keys: ["access_token", "refresh_token"]) != nil {
-            if !TokenRefreshService.shouldNetworkRefreshClaude(payload: payload, native: local) {
-                if TokenRefreshService.parkRefreshToken(
-                    TokenRefreshService.refreshToken(from: local), in: &payload
-                ) { changed = true }
-            } else if stringValue(local, keys: ["access_token"]) != nil,
-                      AccountCredentialIdentity.hasConflict(payload, local),
-                      TokenRefreshService.restoreParkedRefreshToken(in: &payload)
-            {
-                // Only a native session positively identified as someone else
-                // releases the family; an unreadable Keychain proves nothing.
-                NSLog("[ClaudeOverlay] Claude Code moved to another account; VibeRouter now renews %@",
-                      authFile.lastPathComponent)
-                changed = true
-            }
-        } else if payload[TokenRefreshService.parkedRefreshTokenKey] != nil,
-                  sessionAbsent(),
-                  TokenRefreshService.restoreParkedRefreshToken(in: &payload)
-        {
-            NSLog("[ClaudeOverlay] Claude Code has no session; VibeRouter now renews %@",
-                  authFile.lastPathComponent)
-            changed = true
-        } else if local == nil, let owner = claudeCodeOwner() {
-            // The Keychain is unreadable (VibeRouter's ad-hoc signature changes with
-            // every build), but ~/.claude.json still names Claude Code's account.
-            // Without this, a parked account was never handed back and expired, and
-            // the active account's file kept a refresh token the proxy could POST.
-            if AccountCredentialIdentity.sameAccount(payload, owner) {
-                if TokenRefreshService.parkRefreshToken(nil, in: &payload) { changed = true }
-            } else if AccountCredentialIdentity.hasConflict(payload, owner),
-                      TokenRefreshService.restoreParkedRefreshToken(in: &payload) {
-                NSLog("[ClaudeOverlay] Claude Code is signed into another account; VibeRouter now renews %@",
-                      authFile.lastPathComponent)
-                changed = true
-            }
-        }
-        return changed ? writeAuthPayload(payload, to: authFile) : false
-    }
-
-    private static func adoptClaudeAccessToken(from local: [String: Any], onto file: [String: Any], now: Date) -> [String: Any] {
-        var payload = file
-        if let access = stringValue(local, keys: ["access_token"]) {
-            payload["access_token"] = access
-        }
-        if let email = stringValue(local, keys: ["email"]), !email.isEmpty {
-            if payload["email"] == nil || (payload["email"] as? String)?.isEmpty == true {
-                payload["email"] = email
-            }
-        }
-        if let exp = stringValue(local, keys: ["expired", "expires_at"]) {
-            payload["expired"] = exp
-            payload["expires_at"] = exp
-        }
-        payload["last_refresh"] = ISO8601DateFormatter().string(from: now)
-        return payload
-    }
-
-    static func claudeSessionIsAbsent() -> Bool {
-        let credentials = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/.credentials.json")
-        let keychain = NativeKeychain.read(service: "Claude Code-credentials")
-        return claudeSessionIsAbsent(
-            keychain: keychain.data, status: keychain.status, file: try? Data(contentsOf: credentials)
-        )
-    }
-
-    static func claudeSessionIsAbsent(keychain: Data?, status: OSStatus, file: Data?) -> Bool {
-        switch status {
-        case errSecItemNotFound:
-            return claudeAppPayload(keychain: nil, file: file) == nil
-        case errSecSuccess:
-            guard let keychain,
-                  let root = try? JSONSerialization.jsonObject(with: keychain) as? [String: Any] else { return false }
-            return claudeAppPayload(keychain: keychain, file: nil) == nil && root["claudeAiOauth"] == nil
-        default:
-            return false
-        }
-    }
-
-    /// Run the Claude overlay on every Claude auth file, parking or releasing native refresh tokens.
-    static func overlayClaudeCLICredentials(inDirectory directory: URL, localClaude: [String: Any]? = nil) {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        else { return }
-        let local = localClaude ?? readClaudeAppPayload()
-        for file in files where file.pathExtension == "json" {
-            guard (readAuthPayload(at: file)?["type"] as? String)?.lowercased() == "claude" else { continue }
-            _ = overlayClaudeCLICredentialsIfFresher(onto: file, localClaude: local)
-        }
-    }
-
-    /// True when `local` belongs to the same Claude account (or account matches) and has a newer/valid access token than `file`.
-    static func shouldAdoptClaudeCLITokens(
-        local: [String: Any],
-        file: [String: Any],
-        now: Date = Date()
-    ) -> Bool {
-        let localFlat = TokenRefreshService.flattenedAuth(local)
-        let fileFlat = TokenRefreshService.flattenedAuth(file)
-        guard let localToken = stringValue(localFlat, keys: ["access_token"]), !localToken.isEmpty else {
-            return false
-        }
-        let fileToken = stringValue(fileFlat, keys: ["access_token"])
-        // The proxy deliberately has no refresh token. That difference alone
-        // is not a new session and must not rewrite the file on every check.
-        if fileToken == localToken {
-            return false
-        }
-
-        guard AccountCredentialIdentity.sameAccount(fileFlat, localFlat) else { return false }
-
-        let localExp = parseISO8601(localFlat["expired"] as? String)
-            ?? parseISO8601(localFlat["expires_at"] as? String)
-            ?? .distantFuture
-        let fileExp = parseISO8601(fileFlat["expired"] as? String)
-            ?? parseISO8601(fileFlat["expires_at"] as? String)
-            ?? .distantPast
-
-        // If file token is already expired and local token is not expired: adopt local.
-        if fileExp <= now && localExp > now {
-            return true
-        }
-
-        // If local expiry is newer than file expiry: adopt local.
-        if localExp > fileExp {
-            return true
-        }
-
-        // If file token is missing or empty, adopt local.
-        if fileToken == nil || fileToken?.isEmpty == true {
-            return true
-        }
-
-        return false
-    }
-
     private static func flattenCodexCLIRoot(_ root: [String: Any]?) -> [String: Any]? {
         guard let root else { return nil }
         let tokens = (root["tokens"] as? [String: Any]) ?? [:]
@@ -3774,82 +3589,6 @@ enum NativeUsageFetcher {
         {
             payload["oidc_client_id"] = clientID
             payload["client_id"] = clientID
-        }
-        return payload
-    }
-
-    static func readClaudeAppPayload(waitingUpTo wait: TimeInterval = 0.5, fresh: Bool = false) -> [String: Any]? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let credentialsURL = home.appendingPathComponent(".claude/.credentials.json")
-
-        let keychain = NativeKeychain.read(service: "Claude Code-credentials", waitingUpTo: wait, fresh: fresh)
-        // An inaccessible item leaves the live session unknown; only a missing
-        // item permits falling back to a possibly stale plaintext account.
-        let keychainMissing = keychain.status == errSecItemNotFound
-        guard keychain.status == errSecSuccess || keychainMissing else { return nil }
-        guard var bestPayload = claudeAppPayload(
-            keychain: keychain.data,
-            file: try? Data(contentsOf: credentialsURL)
-        ) else { return nil }
-
-        if bestPayload["email"] == nil || (bestPayload["email"] as? String)?.isEmpty == true,
-           let email = claudeCodeAccount(home: home)?["email"] {
-            bestPayload["email"] = email
-        }
-
-        return bestPayload
-    }
-
-    /// The account Claude Code is signed into, from `oauthAccount` in ~/.claude.json.
-    /// Claude Code and the VibeRouter switch write it beside the Keychain session.
-    /// Unlike the Keychain it never needs a password, so it still decides who owns a
-    /// Claude refresh token when the Keychain cannot be read.
-    static func claudeCodeAccount(
-        home: URL = FileManager.default.homeDirectoryForCurrentUser
-    ) -> [String: Any]? {
-        for path in [".claude.json", ".claude/.claude.json"] {
-            if let data = try? Data(contentsOf: home.appendingPathComponent(path)),
-               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let oauthAccount = root["oauthAccount"] as? [String: Any],
-               let email = (oauthAccount["emailAddress"] as? String)?
-                   .trimmingCharacters(in: .whitespacesAndNewlines), email.contains("@")
-            {
-                return ["type": "claude", "email": email]
-            }
-        }
-        return nil
-    }
-
-    /// Claude Code on macOS reads only its Keychain item while one exists; the
-    /// plaintext file is its fallback. A file left by an earlier account switch
-    /// is not the live session, even when its access token expires later.
-    static func claudeAppPayload(keychain: Data?, file: Data?) -> [String: Any]? {
-        guard let data = keychain ?? file,
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let oauth = root["claudeAiOauth"] as? [String: Any],
-              let accessToken = oauth["accessToken"] as? String,
-              !accessToken.isEmpty
-        else { return nil }
-
-        var payload: [String: Any] = ["access_token": accessToken]
-        if let refreshToken = oauth["refreshToken"] as? String, !refreshToken.isEmpty {
-            payload["refresh_token"] = refreshToken
-        }
-        if let email = oauth["email"] as? String, !email.isEmpty {
-            payload["email"] = email
-        }
-        if let subscription = oauth["subscriptionType"] as? String, !subscription.isEmpty {
-            payload["subscriptionType"] = subscription
-        }
-        if let tier = oauth["rateLimitTier"] as? String, !tier.isEmpty {
-            payload["rate_limit_tier"] = tier
-        }
-        if let expiresAt = oauth["expiresAt"] as? Double {
-            let exp = ISO8601DateFormatter().string(
-                from: Date(timeIntervalSince1970: expiresAt / 1000)
-            )
-            payload["expired"] = exp
-            payload["expires_at"] = exp
         }
         return payload
     }
@@ -3943,7 +3682,7 @@ enum NativeUsageFetcher {
         var bestByFamily: [CloudCodeModelFamily: RateWindow] = [:]
         for candidate in candidates {
             if let existing = bestByFamily[candidate.family] {
-                if candidate.window.usedPercent > existing.usedPercent {
+                if existing.isUnreadable || candidate.window.usedPercent > existing.usedPercent {
                     bestByFamily[candidate.family] = candidate.window
                 }
             } else {
@@ -3970,7 +3709,7 @@ enum NativeUsageFetcher {
         } else {
             usedPercent = cloudCodeUsedPercent(
                 remainingFraction: doubleValue(bucket, keys: ["remainingFraction"])
-            )
+            ) ?? .nan
         }
         let modelID = stringValue(bucket, keys: ["modelId", "model_id", "name", "bucketId"])
         let title = label.isEmpty ? (modelID ?? "Model") : label
@@ -3994,7 +3733,7 @@ enum NativeUsageFetcher {
         } else {
             usedPercent = cloudCodeUsedPercent(
                 remainingFraction: doubleValue(quotaInfo, keys: ["remainingFraction"])
-            )
+            ) ?? .nan
         }
         let resetsAt = parseISO8601(stringValue(quotaInfo, keys: ["resetTime"]))
         return RateWindow(
@@ -4089,7 +3828,7 @@ private extension RateWindow {
             usedPercent: usedPercent,
             windowMinutes: windowMinutes,
             resetsAt: resetsAt,
-            resetDescription: resetDescription,
+            resetDescription: note,
             label: label,
             remainingValue: remainingValue,
             totalValue: totalValue,

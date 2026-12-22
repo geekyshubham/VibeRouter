@@ -1,5 +1,5 @@
 /* ============================================================================
-   Shell — the authenticated frame: glass rail + scrolling content column, the
+   Shell — the authenticated frame: navigation rail + scrolling content column, the
    mobile top bar and drawer, the ⌘K palette, and focus management on route
    change so keyboard and screen-reader users land at the page heading.
    ========================================================================== */
@@ -50,7 +50,6 @@ export default function Shell() {
 
   return (
     <UsageDayProvider>
-      <div className="backdrop" aria-hidden />
       <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>
         Skip to content
       </a>

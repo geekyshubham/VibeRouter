@@ -44,17 +44,26 @@ enum Palette {
     static let hairline = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.09)
     static let text = Color.adaptive(light: 0x1B1B1D, dark: 0xEDEDEF)
     static let textSecondary = Color.adaptive(light: 0x5C5C61, dark: 0xA3A3A9)
-    /// Smallest text still clears 4.5:1 on `surface` in both themes.
-    static let textMuted = Color.adaptive(light: 0x75757B, dark: 0x8A8A91)
-    static let accent = Color.adaptive(light: 0x2E66D9, dark: 0x7DA8FF)
-    /// Text on any filled semantic or accent control.
-    static let onAccent = Color.adaptive(light: 0xFFFFFF, dark: 0x0F1830)
+    /// Every text color here clears 4.5:1 on background, surface and surfaceSunken in both themes.
+    /// ContrastTests checks it.
+    static let textMuted = Color.adaptive(light: 0x69696E, dark: 0x8F8F96)
+    /// The accent as text and icons.
+    static let accent = Color.adaptive(light: 0x2A63D8, dark: 0x7DA8FF)
+    /// The accent as a fill: the main button, switches and the brand mark. The console uses the same values.
+    static let accentFill = Color.adaptive(light: 0x2E66D9, dark: 0x396DD9)
+    static let onAccent = Color.white
+    /// The main button of something that cannot be undone.
+    static let dangerFill = Color.adaptive(light: 0xC4373A, dark: 0xC4373A)
+    /// The groove of a segmented control, and the segment that is picked. The pick is always the lighter one.
+    static let track = Color.adaptive(light: 0xEBEBEA, dark: 0x111112)
+    static let raised = Color.adaptive(light: 0xFFFFFF, dark: 0x38383C)
     static let chartGrid = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.07)
     static let barNeutral = Color.adaptive(light: 0xB4B4B9, dark: 0x55555B)
 }
 
 enum MenuBarDesign {
-    static let panelWidth: CGFloat = 392
+    /// Grows with the text size setting, so larger text does not truncate.
+    static var panelWidth: CGFloat { (392 * DS.Font.scale).rounded() }
     static let panelMaxHeight: CGFloat = 760
     static let cornerRadius: CGFloat = 16
     static let cardCornerRadius: CGFloat = 12
@@ -62,35 +71,38 @@ enum MenuBarDesign {
     static let sectionSpacing: CGFloat = 12
 
     static let accent = Palette.accent
-    static let success = Color.adaptive(light: 0x1E8A4F, dark: 0x4CC38A)
-    static let warning = Color.adaptive(light: 0xA86300, dark: 0xF0A63A)
-    static let danger = Color.adaptive(light: 0xC4373A, dark: 0xF2716C)
+    static let success = Color.adaptive(light: 0x1A7945, dark: 0x4CC38A)
+    static let warning = Color.adaptive(light: 0x9B5B00, dark: 0xF0A63A)
+    static let danger = Color.adaptive(light: 0xC23639, dark: 0xF2716C)
 
+    /// Used for icons, bars and text, so each one is readable as text in both themes.
     static func providerTint(for serviceType: ServiceType) -> Color {
         switch serviceType {
-        case .claude: return Color.adaptive(light: 0xC2643A, dark: 0xE08A5E)
-        case .codex: return Color.adaptive(light: 0x1F8A64, dark: 0x3FC08F)
-        case .gemini: return Color.adaptive(light: 0x2F6FE0, dark: 0x6F9EF5)
-        case .copilot: return Color(red: 0.35, green: 0.35, blue: 0.95)
+        case .claude: return Color.adaptive(light: 0xA35431, dark: 0xE08A5E)
+        case .codex: return Color.adaptive(light: 0x1B7756, dark: 0x3FC08F)
+        case .gemini: return Color.adaptive(light: 0x2063D8, dark: 0x6F9EF5)
+        case .copilot: return Color.adaptive(light: 0x5252F1, dark: 0x8484F5)
         case .antigravity: return Color.adaptive(light: 0x7445D6, dark: 0xA488F2)
-        case .kimi: return Color(red: 0.42, green: 0.56, blue: 0.98)
-        case .kiro: return Color.adaptive(light: 0xD8541C, dark: 0xF5864F)
+        case .kimi: return Color.adaptive(light: 0x2359F8, dark: 0x6B8FFA)
+        case .kiro: return Color.adaptive(light: 0xB44617, dark: 0xF5864F)
         // xAI is neutral; it still has to read on both themes.
         case .grok: return Color.adaptive(light: 0x55555B, dark: 0xCFCFD6)
-        case .qwen: return Color(red: 0.45, green: 0.25, blue: 0.95)
-        case .zai: return Color(red: 0.18, green: 0.72, blue: 0.62)
-        case .cursor: return Color.adaptive(light: 0xA27800, dark: 0xF2C33A)
-        case .codebuddy, .codebuddyCN: return Color(red: 0.10, green: 0.55, blue: 0.95)
-        case .gitlab: return Color(red: 0.88, green: 0.30, blue: 0.22)
-        case .kilo: return Color(red: 0.35, green: 0.75, blue: 0.45)
-        case .windsurf: return Color(red: 0.00, green: 0.72, blue: 0.85)
-        case .qoder: return Color(red: 0.45, green: 0.40, blue: 0.95)
-        case .trae: return Color(red: 0.20, green: 0.55, blue: 0.95)
-        case .zed: return Color(red: 0.70, green: 0.55, blue: 0.35)
-        case .opencodeGo: return Color.adaptive(light: 0x1A8D9A, dark: 0x45C2CF)
-        case .experientialLabs: return Color(red: 0.62, green: 0.36, blue: 0.90)
+        case .qwen: return Color.adaptive(light: 0x7340F2, dark: 0x9D79F6)
+        case .zai: return Color.adaptive(light: 0x1E7766, dark: 0x2EB89E)
+        case .cursor: return Color.adaptive(light: 0x866300, dark: 0xF2C33A)
+        case .codebuddy, .codebuddyCN: return Color.adaptive(light: 0x0B6BC1, dark: 0x2692F3)
+        case .gitlab: return Color.adaptive(light: 0xC6331F, dark: 0xE56A59)
+        case .kilo: return Color.adaptive(light: 0x2E7741, dark: 0x59BF73)
+        case .windsurf: return Color.adaptive(light: 0x007387, dark: 0x00B8D9)
+        case .qoder: return Color.adaptive(light: 0x5D4EF0, dark: 0x8B80F4)
+        case .trae: return Color.adaptive(light: 0x0D67CE, dark: 0x3D91F3)
+        case .zed: return Color.adaptive(light: 0x82643C, dark: 0xB28C59)
+        case .opencodeGo: return Color.adaptive(light: 0x167580, dark: 0x45C2CF)
+        case .experientialLabs: return Color.adaptive(light: 0x8C3DE1, dark: 0xAE77EA)
         }
     }
+
+    static let openCodeTint = Color.adaptive(light: 0xA5530B, dark: 0xF28C33)
 
     static func usageTint(remainingPercent: Double) -> Color {
         if remainingPercent > 50 { return success }
@@ -112,12 +124,12 @@ enum MenuBarDesign {
     static func statusDotHelp(_ level: ProviderStatusLevel?) -> String {
         guard let level else { return "No status feed for this provider" }
         switch level {
-        case .none: return "Operational"
-        case .minor: return "Degraded performance"
-        case .maintenance: return "Maintenance"
-        case .major: return "Partial outage"
-        case .critical: return "Major outage"
-        case .unknown: return "Status unknown"
+        case .none: return "Service is working"
+        case .minor: return "Service is having problems"
+        case .maintenance: return "Service is under maintenance"
+        case .major: return "Service is partly down"
+        case .critical: return "Service is down"
+        case .unknown: return "Service status unknown"
         }
     }
 }

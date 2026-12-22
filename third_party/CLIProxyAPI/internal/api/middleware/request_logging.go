@@ -15,14 +15,21 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
+	log "github.com/sirupsen/logrus"
 )
 
 const maxErrorOnlyCapturedRequestBodyBytes int64 = 1 << 20 // 1 MiB
 
+// errorLogsHaveBodies reports whether logs of failed requests may hold what was sent and
+// received. That is the user's conversation, so it is kept only while debug logging is on.
+func errorLogsHaveBodies() bool {
+	return log.IsLevelEnabled(log.DebugLevel)
+}
+
 // RequestLoggingMiddleware creates a Gin middleware that logs HTTP requests and responses.
 // It captures detailed information about the request and response, including headers and body,
 // and uses the provided RequestLogger to record this data. When full request logging is disabled,
-// body capture is limited to small known-size payloads to avoid large per-request memory spikes.
+// only failed requests are recorded, and their bodies only with debug on and when they are small.
 func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if logger == nil {
@@ -115,7 +122,7 @@ func shouldCaptureRequestBody(loggerEnabled bool, req *http.Request) bool {
 	if loggerEnabled {
 		return true
 	}
-	if req == nil || req.Body == nil {
+	if req == nil || req.Body == nil || !errorLogsHaveBodies() {
 		return false
 	}
 	contentType := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
