@@ -3,7 +3,7 @@ import XCTest
 
 /// Pins model→rate routing and the corrected 2026 list prices for the models the user's tools
 /// actually log. Guards against a model silently falling through to the wrong `contains()` branch
-/// or the Sonnet-priced fallback (the high-impact pricing bug class).
+/// (the high-impact pricing bug class).
 final class TokenPricingCatalogTests: XCTestCase {
 
     private func rate(_ model: String) -> TokenPricingCatalog.Rate {
@@ -19,7 +19,7 @@ final class TokenPricingCatalogTests: XCTestCase {
     // MARK: - The two headline mispricings that were fixed
 
     func testGPT56SolIsFlagshipPriced() {
-        assertRate("gpt-5.6-sol", in: 4.0, out: 20.0)
+        assertRate("gpt-5.6-sol", in: 5.0, out: 30.0)
         XCTAssertGreaterThan(rate("gpt-5.6-sol").inputPerMTok, rate("gpt-5").inputPerMTok)
     }
 
@@ -27,7 +27,7 @@ final class TokenPricingCatalogTests: XCTestCase {
         assertRate("gpt-5.6-terra", in: 2.0, out: 12.0)
         assertRate("gpt-5.6-luna", in: 0.2, out: 1.2)
         assertRate("gpt-5.6-luna-max", in: 0.2, out: 1.2)
-        assertRate("gpt-5.6", in: 4.0, out: 20.0) // bare family id defaults to Sol
+        assertRate("gpt-5.6", in: 5.0, out: 30.0) // bare family id defaults to Sol
     }
 
     func testGrok45NotOverpriced() {
@@ -73,7 +73,7 @@ final class TokenPricingCatalogTests: XCTestCase {
         // 1M input + 1M output = input + output rate.
         XCTAssertEqual(
             TokenPricingCatalog.estimateUSD(model: "gpt-5.6-sol", inputTokens: 1_000_000, outputTokens: 1_000_000),
-            24.0, accuracy: 0.001
+            35.0, accuracy: 0.001
         )
         // Anthropic cache: read @0.1x + write @1.25x of $3 sonnet input = $0.30 + $3.75.
         XCTAssertEqual(
@@ -94,7 +94,7 @@ final class TokenPricingCatalogTests: XCTestCase {
                   "grok-composer-2.5-fast", "claude-opus-4.8", "claude-sonnet-4-6",
                   "deepseek-v4-pro", "kimi-k2.6", "glm-5.2", "gemini-3.5-flash"] {
             let r = rate(m)
-            XCTAssertLessThanOrEqual(r.cacheReadPerMTok, r.inputPerMTok + 0.0001, "\(m): cacheRead ≤ input")
+            XCTAssertTrue(r.cacheReadPerMTok <= r.inputPerMTok + 0.0001, "\(m): cacheRead ≤ input")
             XCTAssertGreaterThanOrEqual(r.outputPerMTok, r.inputPerMTok, "\(m): output ≥ input")
             XCTAssertGreaterThan(r.inputPerMTok, 0, "\(m): nonzero input rate")
         }
@@ -102,7 +102,7 @@ final class TokenPricingCatalogTests: XCTestCase {
         XCTAssertLessThan(rate("gpt-5.4-mini").inputPerMTok, rate("gpt-5.4").inputPerMTok)
     }
 
-    // MARK: - Pinned static table (LiteLLM / models.dev snapshot, 2026-09-28)
+    // MARK: - Pinned static table (OpenAI and Anthropic price pages, 2026-12-22; others models.dev, 2026-09-28)
 
     private struct Pin {
         let model: String
@@ -114,11 +114,14 @@ final class TokenPricingCatalogTests: XCTestCase {
     }
 
     private let pins: [Pin] = [
+        Pin(model: "gpt-6.3-astra", inp: 8, out: 40, cr: 0.4, cw: 10),
+        Pin(model: "gpt-6.2-sol", inp: 2, out: 10, cr: 0.1, cw: 2.5),
+        Pin(model: "gpt-6.1-terra", inp: 1, out: 5, cr: 0.05, cw: 1.25),
         Pin(model: "gpt-6-astra", inp: 10, out: 50, cr: 1, cw: 12.5),
         Pin(model: "gpt-6-sol", inp: 2, out: 10, cr: 0.2, cw: 2.5),
         Pin(model: "gpt-6-luna", inp: 0.1, out: 0.5, cr: 0.01, cw: 0.125),
-        Pin(model: "gpt-5.6-sol", inp: 4, out: 20, cr: 0.4, cw: 5),
-        Pin(model: "gpt-5.6", inp: 4, out: 20, cr: 0.4, cw: 5),
+        Pin(model: "gpt-5.6-sol", inp: 5, out: 30, cr: 0.5, cw: 6.25),
+        Pin(model: "gpt-5.6", inp: 5, out: 30, cr: 0.5, cw: 6.25),
         Pin(model: "gpt-5.6-terra", inp: 2, out: 12, cr: 0.2, cw: 2.5),
         Pin(model: "gpt-5.6-luna", inp: 0.2, out: 1.2, cr: 0.02, cw: 0.25),
         Pin(model: "gpt-5.6-luna-max", inp: 0.2, out: 1.2, cr: 0.02, cw: 0.25),
@@ -133,6 +136,11 @@ final class TokenPricingCatalogTests: XCTestCase {
         Pin(model: "gpt-5.4-pro", inp: 30, out: 180, cr: 0),
         Pin(model: "gpt-5.3-codex", inp: 1.75, out: 14, cr: 0.175),
         Pin(model: "gpt-5", inp: 1.25, out: 10, cr: 0.125),
+        Pin(model: "claude-fable-5-2", inp: 8, out: 40, cr: 0.2, cw: 10, cw1h: 16),
+        Pin(model: "claude-opus-5-6", inp: 4, out: 20, cr: 0.2, cw: 5, cw1h: 8),
+        Pin(model: "claude-sonnet-5-6", inp: 2, out: 10, cr: 0.1, cw: 2.5, cw1h: 4),
+        Pin(model: "claude-haiku-5-5", inp: 0.1, out: 0.5, cr: 0.01, cw: 0.125, cw1h: 0.2),
+        Pin(model: "claude-4.6-opus-high-thinking", inp: 5, out: 25, cr: 0.5, cw: 6.25, cw1h: 10),
         Pin(model: "claude-fable-5-1", inp: 10, out: 50, cr: 0.25, cw: 12.5, cw1h: 20),
         Pin(model: "claude-fable-5", inp: 10, out: 50, cr: 1.0, cw: 12.5, cw1h: 20),
         Pin(model: "claude-mythos-5-1", inp: 10, out: 50, cr: 0.25, cw: 12.5, cw1h: 20),
@@ -201,6 +209,56 @@ final class TokenPricingCatalogTests: XCTestCase {
         }
     }
 
+    func testUnknownModelsAreUnpricedNotGuessed() {
+        for model in ["gpt-6.9-sol", "gpt-7", "claude-opus-7", "claude-opus-5-9", "claude-nova-1", "gemini-4-neon",
+                      "grok-9", "qwen-next", "glm-5.9", "some-new-model", "gemini-unknown", "auto"] {
+            XCTAssertTrue(TokenPricingCatalog.isUnpriced(model), model)
+            XCTAssertEqual(TokenPricingCatalog.requestCostUSD(model: model, uncachedInput: 1_000_000, output: 1_000_000), 0, model)
+        }
+        for model in ["gpt-6-sol", "gpt-6-sol-high", "gpt-5.4-2026-03-05", "claude-opus-5-6[1m]", "claude-opus-5-6 (estimated)",
+                      "something-free"] {
+            XCTAssertFalse(TokenPricingCatalog.isUnpriced(model), model)
+        }
+        // The feed can price a model the built-in table does not know.
+        RemotePricingCatalog.replaceRatesForTesting([
+            "gpt-7": TokenPricingCatalog.Rate(inputPerMTok: 3, outputPerMTok: 9, cacheReadPerMTok: 0.3),
+        ])
+        XCTAssertFalse(TokenPricingCatalog.isUnpriced("gpt-7"))
+        RemotePricingCatalog.replaceRatesForTesting([:])
+        XCTAssertTrue(TokenPricingCatalog.isUnpriced("gpt-7"))
+    }
+
+    func testHaiku55CostsMoreAbove100kPrompt() {
+        let small = TokenPricingCatalog.requestCostUSD(model: "claude-haiku-5-5", uncachedInput: 100_000, output: 1_000)
+        XCTAssertEqual(small, 0.0105, accuracy: 1e-9)
+        let large = TokenPricingCatalog.requestCostUSD(model: "claude-haiku-5-5", uncachedInput: 1_000, cacheRead: 199_000, output: 1_000)
+        XCTAssertEqual(large, 0.0005 + 0.00995 + 0.0025, accuracy: 1e-9)
+    }
+
+    func testFastModeAndServiceTiers() {
+        typealias Billing = TokenPricingCatalog.Billing
+        let day = Date(timeIntervalSince1970: 1_798_000_000) // December 2026
+        func factor(_ model: String, _ billing: Billing, on day: Date) -> Double {
+            TokenPricingCatalog.multiplier(for: billing, model: model, on: day)
+        }
+        XCTAssertEqual(factor("claude-opus-5-6", Billing(claudeSpeed: "fast", tier: "standard", geo: nil), on: day), 2)
+        XCTAssertEqual(factor("claude-sonnet-5-6", Billing(claudeSpeed: "fast", tier: nil, geo: nil), on: day), 1)
+        XCTAssertEqual(factor("claude-opus-5-6", Billing(claudeSpeed: nil, tier: "priority", geo: nil), on: day), 1)
+        XCTAssertEqual(factor("claude-opus-5-6", Billing(claudeSpeed: "fast", tier: nil, geo: "us"), on: day), 2.2, accuracy: 1e-9)
+        XCTAssertEqual(factor("claude-opus-5-6", Billing(claudeSpeed: nil, tier: "batch", geo: "global"), on: day), 0.5)
+        XCTAssertEqual(factor("gpt-6-sol", Billing(openAITier: "priority"), on: day), 2)
+        XCTAssertEqual(factor("gpt-5.5", Billing(openAITier: "fast"), on: day), 2.5)
+        XCTAssertEqual(factor("gpt-6-sol", Billing(openAITier: "flex"), on: day), 0.5)
+        XCTAssertEqual(factor("gpt-6-sol", Billing(openAITier: "default"), on: day), 1)
+        XCTAssertEqual(factor("gpt-6.2-sol", Billing(openAITier: "ultrafast"), on: day), 3)
+        XCTAssertEqual(factor("gpt-6.2-sol", Billing(openAITier: "ultrafast"), on: day.addingTimeInterval(90 * 86_400)), 6)
+        // A fast variant in the name is charged once.
+        let named = TokenPricingCatalog.requestCostUSD(
+            model: "gpt-6-sol-fast", uncachedInput: 0, output: 1_000_000, billing: Billing(openAITier: "fast"), day: day
+        )
+        XCTAssertEqual(named, 20, accuracy: 1e-9)
+    }
+
     func testStaticRateIgnoresFeed() {
         RemotePricingCatalog.replaceRatesForTesting([
             "gpt-6-astra": TokenPricingCatalog.Rate(inputPerMTok: 99, outputPerMTok: 99, cacheReadPerMTok: 9),
@@ -246,22 +304,22 @@ final class TokenPricingCatalogTests: XCTestCase {
     }
 
     func testTierAppliesPerRequestOnlyAboveThreshold() {
-        // gpt-5.6-sol $4 / $0.40 / $20 → above 272k: $8 / $0.80 / $30.
+        // gpt-5.6-sol $5 / $0.50 / $30 → above 272k: $10 / $1 / $45.
         let atThreshold = TokenPricingCatalog.requestCostUSD(
             model: "gpt-5.6-sol", uncachedInput: 72_000, cacheRead: 200_000, output: 1_000
         )
-        XCTAssertEqual(atThreshold, 0.388, accuracy: 1e-9, "272,000 is not above 272k")
+        XCTAssertEqual(atThreshold, 0.49, accuracy: 1e-9, "272,000 is not above 272k")
 
         let above = TokenPricingCatalog.requestCostUSD(
             model: "gpt-5.6-sol", uncachedInput: 100_000, cacheRead: 200_000, output: 1_000
         )
-        XCTAssertEqual(above, 0.99, accuracy: 1e-9)
+        XCTAssertEqual(above, 1.245, accuracy: 1e-9)
 
         // Same tokens without a prompt size (aggregates) stay at base rates.
         let flat = TokenPricingCatalog.estimateUSD(
             model: "gpt-5.6-sol", inputTokens: 100_000, outputTokens: 1_000, cacheReadTokens: 200_000
         )
-        XCTAssertEqual(flat, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(flat, 0.63, accuracy: 1e-9)
 
         // Explicit prompt size wins over the summed split (Codex input_tokens includes cached).
         let explicit = TokenPricingCatalog.estimateUSD(

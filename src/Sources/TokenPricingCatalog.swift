@@ -6,7 +6,11 @@ import Foundation
 /// 1. **Detect model** from the log line (Claude `message.model`, Codex preceding `turn_context`,
 ///    Kiro `rts_model_state.model_id`, Grok `primaryModelId`, OpenCode session.model JSON).
 /// 2. **Normalize** ID (strip provider prefixes / date suffixes).
-/// 3. **Price tokens** for that model only — never blend rates across models.
+/// 3. **Price tokens** for that model only — never blend rates across models. A model neither the
+///    feed nor the table knows is unpriced ($0 and labelled), never priced as a relative.
+///
+/// Built-in OpenAI and Anthropic prices checked 2026-12-22 against
+/// developers.openai.com/api/docs/pricing and platform.claude.com/docs/en/about-claude/pricing.
 enum TokenPricingCatalog {
     struct LongContextTier: Equatable {
         let thresholdTokens: Int
@@ -61,6 +65,27 @@ enum TokenPricingCatalog {
             self.cacheWritePerMTok = cacheWritePerMTok
             self.cacheWrite1hPerMTok = cacheWrite1hPerMTok
             self.longContextTiers = longContextTiers.sorted { $0.thresholdTokens < $1.thresholdTokens }
+        }
+
+        func scaled(by factor: Double) -> Rate {
+            guard factor != 1 else { return self }
+            return Rate(
+                inputPerMTok: inputPerMTok * factor,
+                outputPerMTok: outputPerMTok * factor,
+                cacheReadPerMTok: cacheReadPerMTok * factor,
+                cacheWritePerMTok: cacheWritePerMTok.map { $0 * factor },
+                cacheWrite1hPerMTok: cacheWrite1hPerMTok.map { $0 * factor },
+                longContextTiers: longContextTiers.map {
+                    LongContextTier(
+                        thresholdTokens: $0.thresholdTokens,
+                        inputPerMTok: $0.inputPerMTok * factor,
+                        outputPerMTok: $0.outputPerMTok * factor,
+                        cacheReadPerMTok: $0.cacheReadPerMTok * factor,
+                        cacheWritePerMTok: $0.cacheWritePerMTok.map { $0 * factor },
+                        cacheWrite1hPerMTok: $0.cacheWrite1hPerMTok.map { $0 * factor }
+                    )
+                }
+            )
         }
 
         func tier(forPromptTokens promptTokens: Int?) -> LongContextTier? {
@@ -121,13 +146,61 @@ enum TokenPricingCatalog {
         }
     }
 
-    static let fallback = Rate(
-        inputPerMTok: 3.0, outputPerMTok: 15.0, cacheReadPerMTok: 0.3, cacheWritePerMTok: 3.75, cacheWrite1hPerMTok: 6.0
-    )
     static let kiroUSDPerCredit: Double = 0.04
 
-    /// CodexBar stores per-token; we use per-1M.
-    private static func m(_ perToken: Double) -> Double { perToken * 1_000_000 }
+    /// How one request was billed, beyond its model and token counts.
+    struct Billing: Hashable {
+        enum Speed { case standard, fast, ultrafast }
+        var speed = Speed.standard
+        /// Batch and flex processing.
+        var halfPrice = false
+        /// US-only inference (Claude `inference_geo`).
+        var usOnly = false
+
+        static let standard = Billing()
+
+        init(speed: Speed = .standard, halfPrice: Bool = false, usOnly: Bool = false) {
+            self.speed = speed
+            self.halfPrice = halfPrice
+            self.usOnly = usOnly
+        }
+
+        /// From the tier Codex records; OpenAI renamed "priority" to "fast".
+        init(openAITier tier: String?) {
+            switch tier?.lowercased() {
+            case "fast", "priority": self.init(speed: .fast)
+            case "ultrafast": self.init(speed: .ultrafast)
+            case "flex", "batch": self.init(halfPrice: true)
+            default: self.init()
+            }
+        }
+
+        /// From a Claude `usage` object. Its "priority" tier is a prepaid commitment, not a surcharge.
+        init(claudeSpeed speed: String?, tier: String?, geo: String?) {
+            self.init(
+                speed: speed?.lowercased() == "fast" ? .fast : .standard,
+                halfPrice: tier?.lowercased() == "batch",
+                usOnly: geo?.lowercased() == "us"
+            )
+        }
+
+        /// One byte for the scan cache.
+        var code: UInt8 {
+            let speedCode: UInt8 = speed == .fast ? 1 : speed == .ultrafast ? 2 : 0
+            return speedCode | (halfPrice ? 4 : 0) | (usOnly ? 8 : 0)
+        }
+
+        init(code: UInt8) {
+            self.init(
+                speed: code & 3 == 1 ? .fast : code & 3 == 2 ? .ultrafast : .standard,
+                halfPrice: code & 4 != 0,
+                usOnly: code & 8 != 0
+            )
+        }
+    }
+
+    /// Anthropic bills server-side web searches per use.
+    static let webSearchUSD = 0.01
 
     // MARK: - Normalize (CodexBar-compatible)
 
@@ -170,27 +243,58 @@ enum TokenPricingCatalog {
     /// (e.g. "GPT-5.4", "openai/gpt-5.4" → "gpt-5-4"). Mirrors the key `rate()` matches on so the
     /// remote catalog and the static rules key models identically.
     static func dashedKey(_ raw: String?) -> String? {
-        guard let normalized = normalizeModelID(raw) else { return nil }
-        return normalized.lowercased().replacingOccurrences(of: ".", with: "-")
+        // Labels this app adds, such as " (estimated)", are not part of the id.
+        let bare = raw?.replacingOccurrences(of: #" \([^)]*\)$"#, with: "", options: .regularExpression)
+        guard let normalized = normalizeModelID(bare) else { return nil }
+        return normalized.lowercased()
+            .replacingOccurrences(of: #"\[[^\]]*\]$"#, with: "", options: .regularExpression) // context size: "[1m]"
+            .replacingOccurrences(of: ".", with: "-")
     }
 
+    /// Zero for a model nobody has a price for; ask `isUnpriced` before showing it as a price.
     static func rate(forModel rawModel: String?) -> Rate {
-        guard let dashed = dashedKey(rawModel) else { return fallback }
-        if isFreeKey(dashed) { return free }
+        knownRate(forModel: rawModel) ?? free
+    }
 
-        // Live remote list-price (models.dev) wins when the feed knows this model and the user
-        // has auto-update enabled. When the toggle is off, ignore any in-memory/disk cache so
-        // estimates match the built-in table only (as the Settings copy promises).
-        if AppSettings.shared.autoUpdatePricing, let dynamic = remoteRate(forDashedKey: dashed) {
-            return dynamic.longContextTiers.isEmpty ? withStaticLongContext(dynamic, dashedKey: dashed) : dynamic
+    /// The model's list price, or nil when neither the feed nor the built-in table knows it.
+    static func knownRate(forModel rawModel: String?) -> Rate? {
+        guard let rawModel, !unpricedModelIDs.contains(rawModel), !rawModel.hasSuffix(unpricedSuffix) else { return nil }
+        // When auto-update is off, ignore any in-memory/disk feed so estimates match the
+        // built-in table only (as the Settings copy promises).
+        let usesFeed = AppSettings.shared.autoUpdatePricing
+        let version = usesFeed ? RemotePricingCatalog.generation : -1
+        memoLock.lock()
+        if memoVersion != version {
+            memoVersion = version
+            memo = [:]
+        }
+        let known = memo[rawModel]
+        memoLock.unlock()
+        if let known { return known }
+
+        let rate = dashedKey(rawModel).flatMap { lookUp(dashedKey: $0, usesFeed: usesFeed) }
+        memoLock.lock()
+        if memoVersion == version { memo[rawModel] = .some(rate) }
+        memoLock.unlock()
+        return rate
+    }
+
+    private static let memoLock = NSLock()
+    private static var memoVersion = 0
+    private static var memo: [String: Rate?] = [:]
+
+    private static func lookUp(dashedKey dashed: String, usesFeed: Bool) -> Rate? {
+        if isFreeKey(dashed) { return free }
+        if usesFeed, let (key, rate) = remoteRate(forDashedKey: dashed) {
+            let tiered = rate.longContextTiers.isEmpty ? withStaticLongContext(rate, dashedKey: dashed) : rate
+            return key.contains("fast") ? tiered : surcharged(tiered, forSpeedNamedIn: dashed)
         }
         return staticRate(dashedKey: dashed)
     }
 
-    /// Built-in table only (no feed), including static long-context tiers.
+    /// Built-in table only (no feed), including static long-context tiers. Zero when unknown.
     static func staticRate(forModel rawModel: String?) -> Rate {
-        guard let dashed = dashedKey(rawModel) else { return fallback }
-        return staticRate(dashedKey: dashed)
+        dashedKey(rawModel).flatMap(staticRate(dashedKey:)) ?? free
     }
 
     /// Exact key first, then variant suffixes peeled off ("gpt-5-6-luna-max" → "gpt-5-6-luna").
@@ -218,9 +322,9 @@ enum TokenPricingCatalog {
         dashed.split(separator: "-").contains("free")
     }
 
-    private static func remoteRate(forDashedKey dashed: String) -> Rate? {
-        for key in remoteLookupKeys(forDashedKey: dashed) {
-            if let rate = RemotePricingCatalog.rate(forDashedID: key) { return rate }
+    private static func remoteRate(forDashedKey dashed: String) -> (key: String, rate: Rate)? {
+        for key in remoteLookupKeys(forDashedKey: dashed) + [claudeKey(dashed)].compactMap({ $0 }) {
+            if let rate = RemotePricingCatalog.rate(forDashedID: key) { return (key, rate) }
         }
         return nil
     }
@@ -248,9 +352,10 @@ enum TokenPricingCatalog {
     }
 
     private static func staticLongContextSpec(_ d: String) -> (threshold: Int, input: Double, cache: Double, output: Double)? {
+        if claudeKey(d) == "claude-haiku-5-5" { return (100_000, 5, 5, 5) }
         let openAI = matches(d, #"gpt-(5-[456]|6)(-|$)"#)
             && !matches(d, #"gpt-5-4-(mini|nano)"#)
-            && !d.contains("gpt-5-5-cyber")
+            && !matches(d, #"gpt-5-[56]-cyber"#)
         if openAI || d.contains("codex-auto-review") { return (272_000, 2, 2, 1.5) }
         if matches(d, #"gemini-(2-5|3(-\d+)?)-pro"#) { return (200_000, 2, 2, 1.5) }
         if d.contains("grok"), !d.contains("composer"), !d.contains("mini"), !matches(d, #"grok-4(-1)?-fast"#),
@@ -266,10 +371,56 @@ enum TokenPricingCatalog {
         return rate.withLongContext(thresholdTokens: spec.threshold, input: spec.input, cache: spec.cache, output: spec.output)
     }
 
-    private static func staticRate(dashedKey d: String) -> Rate {
+    private static func staticRate(dashedKey d: String) -> Rate? {
         if isFreeKey(d) { return free }
-        return withStaticLongContext(staticBaseRate(d), dashedKey: d)
+        return staticBaseRate(d).map { surcharged(withStaticLongContext($0, dashedKey: d), forSpeedNamedIn: d) }
     }
+
+    /// Cursor names the fast mode of a model in its id ("gpt-6-sol-fast").
+    private static func surcharged(_ rate: Rate, forSpeedNamedIn d: String) -> Rate {
+        guard d.split(separator: "-").contains("fast") else { return rate }
+        return rate.scaled(by: speedMultiplier(.fast, dashedKey: d, on: nil))
+    }
+
+    // MARK: - Fast mode and service tiers
+
+    private static let fastClaudeModels: Set<String> = [
+        "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+    ]
+    /// Ultrafast on GPT-6.2 costs 3x until this day (Pacific time) and 6x from it on.
+    private static let ultrafastPromotionEnd = Date(timeIntervalSince1970: 1_803_888_000)
+
+    /// 1 for a model the vendor does not sell at that speed.
+    private static func speedMultiplier(_ speed: Billing.Speed, dashedKey d: String, on day: Date?) -> Double {
+        switch speed {
+        case .standard:
+            return 1
+        case .fast:
+            if let claude = claudeKey(d) { return fastClaudeModels.contains(claude) ? 2 : 1 }
+            guard let model = openAIKey(d), !matches(model, "-(pro|nano|cyber)(-|$)") else { return 1 }
+            if model == "gpt-5-5" { return 2.5 }
+            if model.hasPrefix("gpt-4-1") { return 1.75 }
+            if model.hasPrefix("gpt-4o") { return 1.7 }
+            return 2
+        case .ultrafast:
+            switch openAIKey(d) {
+            case "gpt-6-2-astra", "gpt-6-2-sol": return (day ?? Date()) < ultrafastPromotionEnd ? 3 : 6
+            case "gpt-6-astra", "gpt-6-1-sol": return 6
+            default: return 1
+            }
+        }
+    }
+
+    static func multiplier(for billing: Billing, model: String?, on day: Date? = nil) -> Double {
+        guard billing != .standard, let d = dashedKey(model) else { return 1 }
+        // A name that already says "fast" carries the surcharge in its rate.
+        let named = d.split(separator: "-").contains("fast")
+        return (named ? 1 : speedMultiplier(billing.speed, dashedKey: d, on: day))
+            * (billing.halfPrice ? 0.5 : 1)
+            * (billing.usOnly && claudeKey(d) != nil ? 1.1 : 1)
+    }
+
+    // MARK: - Built-in table
 
     private static func anthropic(_ input: Double, _ output: Double, cacheRead: Double) -> Rate {
         Rate(
@@ -281,7 +432,123 @@ enum TokenPricingCatalog {
         )
     }
 
-    private static func staticBaseRate(_ d: String) -> Rate {
+    private static func openAI(_ input: Double, _ output: Double, cached: Double, billsCacheWrites: Bool = false) -> Rate {
+        Rate(
+            inputPerMTok: input,
+            outputPerMTok: output,
+            cacheReadPerMTok: cached,
+            cacheWritePerMTok: billsCacheWrites ? input * 1.25 : nil
+        )
+    }
+
+    /// Exact ids: a model that is not listed is unpriced, whatever its name resembles.
+    private static let openAIRates: [String: Rate] = [
+        "gpt-6-3-astra": openAI(8, 40, cached: 0.4, billsCacheWrites: true),
+        "gpt-6-2-astra": openAI(8, 40, cached: 0.4, billsCacheWrites: true),
+        "gpt-6-2-sol": openAI(2, 10, cached: 0.1, billsCacheWrites: true),
+        "gpt-6-2-cyber": openAI(40, 200, cached: 2, billsCacheWrites: true),
+        "gpt-6-1-sol": openAI(2, 10, cached: 0.1, billsCacheWrites: true),
+        "gpt-6-1-terra": openAI(1, 5, cached: 0.05, billsCacheWrites: true),
+        "gpt-6-astra": openAI(10, 50, cached: 1, billsCacheWrites: true),
+        "gpt-6-sol": openAI(2, 10, cached: 0.2, billsCacheWrites: true),
+        "gpt-6-luna": openAI(0.1, 0.5, cached: 0.01, billsCacheWrites: true),
+        "gpt-6-cyber": openAI(20, 100, cached: 2, billsCacheWrites: true),
+        "gpt-5-6-sol": openAI(5, 30, cached: 0.5, billsCacheWrites: true),
+        "gpt-5-6": openAI(5, 30, cached: 0.5, billsCacheWrites: true), // the bare id is Sol
+        "gpt-5-6-terra": openAI(2, 12, cached: 0.2, billsCacheWrites: true),
+        "gpt-5-6-luna": openAI(0.2, 1.2, cached: 0.02, billsCacheWrites: true),
+        "gpt-5-6-cyber": openAI(12.5, 75, cached: 1.25, billsCacheWrites: true),
+        "gpt-5-5": openAI(5, 30, cached: 0.5),
+        "gpt-5-5-pro": openAI(30, 180, cached: 0),
+        "gpt-5-5-cyber": openAI(12.5, 75, cached: 1.25),
+        "chat-latest": openAI(5, 30, cached: 0.5),
+        "codex-auto-review": openAI(5, 30, cached: 0.5),
+        "gpt-5-4": openAI(2.5, 15, cached: 0.25),
+        "gpt-5-4-pro": openAI(30, 180, cached: 0),
+        "gpt-5-4-mini": openAI(0.75, 4.5, cached: 0.075),
+        "gpt-5-4-nano": openAI(0.2, 1.25, cached: 0.02),
+        "gpt-5-3-codex": openAI(1.75, 14, cached: 0.175),
+        "gpt-5-3-codex-spark": openAI(0, 0, cached: 0),
+        "gpt-5-2": openAI(1.75, 14, cached: 0.175),
+        "gpt-5-2-codex": openAI(1.75, 14, cached: 0.175),
+        "gpt-5-2-pro": openAI(21, 168, cached: 0),
+        "gpt-5-1": openAI(1.25, 10, cached: 0.125),
+        "gpt-5-1-codex": openAI(1.25, 10, cached: 0.125),
+        "gpt-5-1-codex-mini": openAI(0.25, 2, cached: 0.025),
+        "gpt-5": openAI(1.25, 10, cached: 0.125),
+        "gpt-5-codex": openAI(1.25, 10, cached: 0.125),
+        "gpt-5-codex-mini": openAI(0.25, 2, cached: 0.025),
+        "gpt-5-search-api": openAI(1.25, 10, cached: 0.125),
+        "gpt-5-pro": openAI(15, 120, cached: 0),
+        "gpt-5-mini": openAI(0.25, 2, cached: 0.025),
+        "gpt-5-nano": openAI(0.05, 0.4, cached: 0.005),
+        "gpt-4-1": openAI(2, 8, cached: 0.5),
+        "gpt-4-1-mini": openAI(0.4, 1.6, cached: 0.1),
+        "gpt-4o": openAI(2.5, 10, cached: 1.25),
+        "gpt-4o-mini": openAI(0.15, 0.6, cached: 0.075),
+        "o3": openAI(2, 8, cached: 0.5),
+        "o1": openAI(15, 60, cached: 7.5),
+    ]
+
+    private static let claudeRates: [String: Rate] = [
+        "claude-fable-5-2": anthropic(8, 40, cacheRead: 0.2),
+        "claude-mythos-5-2": anthropic(8, 40, cacheRead: 0.2),
+        "claude-fable-5-1": anthropic(10, 50, cacheRead: 0.25),
+        "claude-mythos-5-1": anthropic(10, 50, cacheRead: 0.25),
+        "claude-fable-5": anthropic(10, 50, cacheRead: 1),
+        "claude-mythos-5": anthropic(10, 50, cacheRead: 1),
+        "claude-mythos-preview": anthropic(10, 50, cacheRead: 1),
+        "claude-opus-5-6": anthropic(4, 20, cacheRead: 0.2),
+        "claude-opus-5-5": anthropic(4, 20, cacheRead: 0.2),
+        "claude-opus-5": anthropic(5, 25, cacheRead: 0.5),
+        "claude-opus-4-8": anthropic(5, 25, cacheRead: 0.5),
+        "claude-opus-4-7": anthropic(5, 25, cacheRead: 0.5),
+        "claude-opus-4-6": anthropic(5, 25, cacheRead: 0.5),
+        "claude-opus-4-5": anthropic(5, 25, cacheRead: 0.5),
+        "claude-opus-4-1": anthropic(15, 75, cacheRead: 1.5),
+        "claude-opus-4": anthropic(15, 75, cacheRead: 1.5),
+        "claude-opus-3": anthropic(15, 75, cacheRead: 1.5),
+        "claude-sonnet-5-6": anthropic(2, 10, cacheRead: 0.1),
+        "claude-sonnet-5-5": anthropic(2, 10, cacheRead: 0.1),
+        "claude-sonnet-5": anthropic(2, 10, cacheRead: 0.2),
+        "claude-sonnet-4-6": anthropic(3, 15, cacheRead: 0.3),
+        "claude-sonnet-4-5": anthropic(3, 15, cacheRead: 0.3),
+        "claude-sonnet-4": anthropic(3, 15, cacheRead: 0.3),
+        "claude-sonnet-3-7": anthropic(3, 15, cacheRead: 0.3),
+        "claude-sonnet-3-5": anthropic(3, 15, cacheRead: 0.3),
+        "claude-haiku-5-5": anthropic(0.1, 0.5, cacheRead: 0.01), // prompts over 100k: see staticLongContextSpec
+        "claude-haiku-4-5": anthropic(1, 5, cacheRead: 0.1),
+        "claude-haiku-3-5": anthropic(0.8, 4, cacheRead: 0.08),
+    ]
+
+    /// OpenAI's own id behind a variant name ("gpt-5-6-luna-max-fast" → "gpt-5-6-luna"), or nil for other vendors.
+    private static func openAIKey(_ d: String) -> String? {
+        guard matches(d, #"^(cursor-)?(gpt-|codex|chatgpt-|chat-latest|o\d)"#) else { return nil }
+        let id = d.hasPrefix("cursor-") ? String(d.dropFirst("cursor-".count)) : d
+        // Snapshots are dated with dashes ("gpt-5-4-2026-03-05").
+        let undated = id.replacingOccurrences(of: #"-20\d\d-\d\d-\d\d$"#, with: "", options: .regularExpression)
+        let keys = remoteLookupKeys(forDashedKey: undated)
+        return keys.first { openAIRates[$0] != nil } ?? undated
+    }
+
+    /// Anthropic's id behind any order or variant the tools use ("claude-4-6-opus-high-thinking" →
+    /// "claude-opus-4-6"). Nil for other vendors, and a word nobody recognises stays in the key so
+    /// a new model never passes for an old one.
+    private static func claudeKey(_ d: String) -> String? {
+        let families: Set<String> = ["opus", "sonnet", "haiku", "fable", "mythos"]
+        var words = d.split(separator: "-").map(String.init)
+        if words.first == "cursor" || words.first == "gemini" { words.removeFirst() } // reseller prefixes
+        guard words.first == "claude" || words.first.map(families.contains) == true,
+              let family = words.first(where: families.contains)
+        else { return nil }
+        let variants: Set<String> = [
+            "claude", "thinking", "fast", "high", "low", "medium", "xhigh", "minimal", "max", "latest", "v1", "1m",
+        ]
+        let rest = words.filter { $0 != family && !variants.contains($0) }
+        return (["claude", family] + rest).joined(separator: "-")
+    }
+
+    private static func staticBaseRate(_ d: String) -> Rate? {
         // --- Cursor (checked first so "cursor-auto" never reaches a generic rule) ---
         if d.hasPrefix("cursor-auto") {
             return Rate(inputPerMTok: 1.25, outputPerMTok: 6.0, cacheReadPerMTok: 0.25, cacheWritePerMTok: 1.25)
@@ -290,125 +557,10 @@ enum TokenPricingCatalog {
             return Rate(inputPerMTok: 0.5, outputPerMTok: 2.5, cacheReadPerMTok: 0.05)
         }
 
-        // --- OpenAI / Codex (most-specific first) ---
-        if d.contains("gpt-6-astra") {
-            return Rate(inputPerMTok: 10.0, outputPerMTok: 50.0, cacheReadPerMTok: 1.0, cacheWritePerMTok: 12.5)
-        }
-        if d.contains("gpt-6-luna") {
-            return Rate(inputPerMTok: 0.1, outputPerMTok: 0.5, cacheReadPerMTok: 0.01, cacheWritePerMTok: 0.125)
-        }
-        if d.contains("gpt-6") {
-            return Rate(inputPerMTok: 2.0, outputPerMTok: 10.0, cacheReadPerMTok: 0.2, cacheWritePerMTok: 2.5)
-        }
-        if d.contains("gpt-5-6-cyber") {
-            return Rate(inputPerMTok: 12.5, outputPerMTok: 75.0, cacheReadPerMTok: 1.25, cacheWritePerMTok: 15.625)
-        }
-        if d.contains("gpt-5-6-terra") {
-            return Rate(inputPerMTok: 2.0, outputPerMTok: 12.0, cacheReadPerMTok: 0.2, cacheWritePerMTok: 2.5)
-        }
-        if d.contains("gpt-5-6-luna") {
-            return Rate(inputPerMTok: 0.2, outputPerMTok: 1.2, cacheReadPerMTok: 0.02, cacheWritePerMTok: 0.25)
-        }
-        if d.contains("gpt-5-6") {
-            // Sol (flagship) and the bare family id.
-            return Rate(inputPerMTok: 4.0, outputPerMTok: 20.0, cacheReadPerMTok: 0.4, cacheWritePerMTok: 5.0)
-        }
-        if d.contains("gpt-5-5-pro") {
-            return Rate(inputPerMTok: 30.0, outputPerMTok: 180.0, cacheReadPerMTok: 0)
-        }
-        if d.contains("gpt-5-5-cyber") {
-            return Rate(inputPerMTok: 12.5, outputPerMTok: 75.0, cacheReadPerMTok: 1.25)
-        }
-        if d.contains("gpt-5-5") || d.contains("chat-latest") || d.contains("codex-auto-review") {
-            return Rate(inputPerMTok: 5.0, outputPerMTok: 30.0, cacheReadPerMTok: 0.5)
-        }
-        if d.contains("gpt-5-4-pro") {
-            return Rate(inputPerMTok: m(3e-5), outputPerMTok: m(1.8e-4), cacheReadPerMTok: 0)
-        }
-        if d.contains("gpt-5-4-mini") {
-            return Rate(inputPerMTok: m(7.5e-7), outputPerMTok: m(4.5e-6), cacheReadPerMTok: m(7.5e-8))
-        }
-        if d.contains("gpt-5-4-nano") {
-            return Rate(inputPerMTok: m(2e-7), outputPerMTok: m(1.25e-6), cacheReadPerMTok: m(2e-8))
-        }
-        if d.contains("gpt-5-4") {
-            return Rate(inputPerMTok: m(2.5e-6), outputPerMTok: m(1.5e-5), cacheReadPerMTok: m(2.5e-7))
-        }
-        if d.contains("gpt-5-3-codex-spark") {
-            return Rate(inputPerMTok: 0, outputPerMTok: 0, cacheReadPerMTok: 0)
-        }
-        if d.contains("gpt-5-3") {
-            return Rate(inputPerMTok: m(1.75e-6), outputPerMTok: m(1.4e-5), cacheReadPerMTok: m(1.75e-7))
-        }
-        if d.contains("gpt-5-2-pro") {
-            return Rate(inputPerMTok: m(2.1e-5), outputPerMTok: m(1.68e-4), cacheReadPerMTok: 0)
-        }
-        if d.contains("gpt-5-2") {
-            return Rate(inputPerMTok: m(1.75e-6), outputPerMTok: m(1.4e-5), cacheReadPerMTok: m(1.75e-7))
-        }
-        if d.contains("gpt-5-pro") {
-            return Rate(inputPerMTok: m(1.5e-5), outputPerMTok: m(1.2e-4), cacheReadPerMTok: 0)
-        }
-        if d.contains("gpt-5-nano") {
-            return Rate(inputPerMTok: m(5e-8), outputPerMTok: m(4e-7), cacheReadPerMTok: m(5e-9))
-        }
-        if d.contains("gpt-5-mini") || d.contains("codex-mini") {
-            return Rate(inputPerMTok: m(2.5e-7), outputPerMTok: m(2e-6), cacheReadPerMTok: m(2.5e-8))
-        }
-        if d.contains("gpt-5") || d.contains("codex") {
-            return Rate(inputPerMTok: m(1.25e-6), outputPerMTok: m(1e-5), cacheReadPerMTok: m(1.25e-7))
-        }
-        if d.contains("o3") || d.contains("o4") {
-            return Rate(inputPerMTok: 2.0, outputPerMTok: 8.0, cacheReadPerMTok: 0.5)
-        }
-        if d.contains("o1") {
-            return Rate(inputPerMTok: 15.0, outputPerMTok: 60.0, cacheReadPerMTok: 7.5)
-        }
-        if d.contains("gpt-4o-mini") {
-            return Rate(inputPerMTok: 0.15, outputPerMTok: 0.6, cacheReadPerMTok: 0.075)
-        }
-        if d.contains("gpt-4o") {
-            return Rate(inputPerMTok: 2.5, outputPerMTok: 10.0, cacheReadPerMTok: 1.25)
-        }
-        if d.contains("gpt-4") {
-            return Rate(inputPerMTok: 10.0, outputPerMTok: 30.0, cacheReadPerMTok: 5.0)
-        }
+        if let model = openAIKey(d) { return openAIRates[model] }
+        if let model = claudeKey(d) { return claudeRates[model] }
 
-        // --- Anthropic / Kiro Claude (cache write 1.25x input for 5m, 2x for 1h) ---
-        if d.contains("fable-5-1") || d.contains("mythos-5-1") {
-            return anthropic(10.0, 50.0, cacheRead: 0.25)
-        }
-        if d.contains("fable-5") || d.contains("mythos-5") || d.contains("mythos-preview") {
-            return anthropic(10.0, 50.0, cacheRead: 1.0)
-        }
-        if d.contains("opus-5-5") {
-            return anthropic(4.0, 20.0, cacheRead: 0.2)
-        }
-        if d.contains("sonnet-5") {
-            return anthropic(2.0, 10.0, cacheRead: 0.2)
-        }
-        if d.contains("opus-4-8") || d.contains("opus-4-7") || d.contains("opus-4-6") || d.contains("opus-4-5") {
-            return anthropic(5.0, 25.0, cacheRead: 0.5)
-        }
-        // Legacy Opus (Opus 3 / 4 / 4.1 = $15/$75; 4.5+ = $5/$25).
-        if d.contains("claude-3-opus") || d.contains("opus-3") || d.contains("opus-4") {
-            return anthropic(15.0, 75.0, cacheRead: 1.5)
-        }
-        // Generic / current Opus family (Opus 5 and unpinned versions).
-        if d.contains("opus") {
-            return anthropic(5.0, 25.0, cacheRead: 0.5)
-        }
-        if d.contains("sonnet") {
-            return anthropic(3.0, 15.0, cacheRead: 0.3)
-        }
-        if d.contains("haiku") {
-            return anthropic(1.0, 5.0, cacheRead: 0.1)
-        }
-        if d.contains("claude") {
-            return anthropic(3.0, 15.0, cacheRead: 0.3)
-        }
-
-        // --- Google (most-specific first; bare "flash" is the 2.0 rate) ---
+        // --- Google (most-specific first) ---
         if d.contains("gemini") {
             if d.contains("3-8-flash-cyber") {
                 return Rate(inputPerMTok: 1.5, outputPerMTok: 7.5, cacheReadPerMTok: 0.15)
@@ -419,7 +571,7 @@ enum TokenPricingCatalog {
             if d.contains("3-5-flash") {
                 return Rate(inputPerMTok: 1.5, outputPerMTok: 9.0, cacheReadPerMTok: 0.15)
             }
-            if matches(d, #"gemini-3-[6-9]-flash"#) {
+            if matches(d, #"gemini-3-[678]-flash"#) {
                 return Rate(inputPerMTok: 0.75, outputPerMTok: 3.75, cacheReadPerMTok: 0.075)
             }
             if d.contains("3-1-flash-lite") {
@@ -434,25 +586,25 @@ enum TokenPricingCatalog {
             if d.contains("2-5-flash") {
                 return Rate(inputPerMTok: 0.3, outputPerMTok: 2.5, cacheReadPerMTok: 0.03)
             }
-            if d.contains("flash") {
+            if d.contains("2-0-flash") {
                 return Rate(inputPerMTok: 0.1, outputPerMTok: 0.4, cacheReadPerMTok: 0.025)
             }
-            if matches(d, #"gemini-3(-\d+)?-pro"#) {
+            if matches(d, #"gemini-3(-1)?-pro"#) {
                 return Rate(inputPerMTok: 2.0, outputPerMTok: 12.0, cacheReadPerMTok: 0.2)
             }
-            if d.contains("pro") {
+            if d.contains("2-5-pro") {
                 return Rate(inputPerMTok: 1.25, outputPerMTok: 10.0, cacheReadPerMTok: 0.125)
             }
-            return Rate(inputPerMTok: 0.5, outputPerMTok: 1.5, cacheReadPerMTok: 0.1)
+            return nil
         }
 
         // --- xAI ---
         if d.contains("grok") {
-            // "build" in any position: grok-build, grok-build-0-1, grok-4-6-build.
-            if d.split(separator: "-").contains("build") || d.contains("grok-code") {
+            // grok-build, grok-build-0-1, grok-4-6-build.
+            if d.contains("grok-build") || matches(d, "grok-4-[67]-build") || d.contains("grok-code") {
                 return Rate(inputPerMTok: 1.0, outputPerMTok: 2.0, cacheReadPerMTok: 0.2)
             }
-            if matches(d, #"grok-4(-1)?-fast"#) || d.contains("mini") {
+            if matches(d, #"grok-4(-1)?-fast"#) {
                 return Rate(inputPerMTok: 0.2, outputPerMTok: 0.5, cacheReadPerMTok: 0.05)
             }
             if d.contains("grok-4-20") || d.contains("grok-4-3") {
@@ -461,22 +613,20 @@ enum TokenPricingCatalog {
             if d.contains("grok-4-5") {
                 return Rate(inputPerMTok: 2.0, outputPerMTok: 6.0, cacheReadPerMTok: 0.3)
             }
-            // Grok 4.6 / 4.7 and the family default.
+            guard matches(d, "grok-4-[67](-|$)") else { return nil }
             return Rate(inputPerMTok: 2.0, outputPerMTok: 6.0, cacheReadPerMTok: 0.5)
         }
 
         // --- Open-weight / China ---
-        if d.contains("deepseek") {
+        if d.contains("deepseek-v4") {
             if d.contains("flash") {
                 return Rate(inputPerMTok: 0.15, outputPerMTok: 0.6, cacheReadPerMTok: 0.003)
             }
+            guard d.contains("deepseek-v4-pro") else { return nil }
             return Rate(inputPerMTok: 0.435, outputPerMTok: 0.87, cacheReadPerMTok: 0.003625)
         }
         if d.contains("qwen3-8-max") {
             return Rate(inputPerMTok: 2.0, outputPerMTok: 6.0, cacheReadPerMTok: 0.25, cacheWritePerMTok: 2.5)
-        }
-        if d.contains("qwen") {
-            return Rate(inputPerMTok: 0.4, outputPerMTok: 1.2, cacheReadPerMTok: 0.1)
         }
         if d.contains("muse-spark") {
             if d.hasSuffix("-contributor") {
@@ -494,25 +644,24 @@ enum TokenPricingCatalog {
             if d.contains("kimi-k2-5") {
                 return Rate(inputPerMTok: 0.6, outputPerMTok: 3.0, cacheReadPerMTok: 0.1)
             }
+            guard d.contains("kimi-k2-6") else { return nil }
             return Rate(inputPerMTok: 0.95, outputPerMTok: 4.0, cacheReadPerMTok: 0.16)
         }
-        if d.contains("glm") {
-            if d.contains("glm-5") {
-                if d.contains("flashx") {
-                    return Rate(inputPerMTok: 0.37, outputPerMTok: 1.25, cacheReadPerMTok: 0.075)
-                }
-                if d.contains("flash") {
-                    return Rate(inputPerMTok: 0.15, outputPerMTok: 0.5, cacheReadPerMTok: 0.03)
-                }
-                if matches(d, #"glm-5-\d"#) {
-                    return Rate(inputPerMTok: 1.4, outputPerMTok: 4.4, cacheReadPerMTok: 0.26)
-                }
-                return Rate(inputPerMTok: 1.0, outputPerMTok: 3.2, cacheReadPerMTok: 0.2)
+        if d.contains("glm-5") {
+            if d.contains("flashx") {
+                return Rate(inputPerMTok: 0.37, outputPerMTok: 1.25, cacheReadPerMTok: 0.075)
             }
-            return Rate(inputPerMTok: 0.5, outputPerMTok: 2.0, cacheReadPerMTok: 0.1)
+            if d.contains("flash") {
+                return Rate(inputPerMTok: 0.15, outputPerMTok: 0.5, cacheReadPerMTok: 0.03)
+            }
+            if matches(d, "glm-5-[123]") {
+                return Rate(inputPerMTok: 1.4, outputPerMTok: 4.4, cacheReadPerMTok: 0.26)
+            }
+            guard !matches(d, #"glm-5-\d"#) else { return nil }
+            return Rate(inputPerMTok: 1.0, outputPerMTok: 3.2, cacheReadPerMTok: 0.2)
         }
 
-        return fallback
+        return nil
     }
 
     /// Legacy flat estimate. Pass `promptTokens` only when the counts describe ONE request.
@@ -535,16 +684,16 @@ enum TokenPricingCatalog {
         )
     }
 
-    /// Per-request cost with long-context tiers; prompt defaults to the sum of the input parts.
     static let unpricedSuffix = " (unpriced)"
     /// Sentinels for usage whose model is unknown, so no family rate is invented for them.
     static let unpricedModelIDs: Set<String> = ["gemini-unknown", "antigravity-unknown"]
 
     static func isUnpriced(_ model: String?) -> Bool {
         guard let model else { return false }
-        return unpricedModelIDs.contains(model) || model.hasSuffix(unpricedSuffix)
+        return knownRate(forModel: model) == nil
     }
 
+    /// Per-request cost with long-context tiers; prompt defaults to the sum of the input parts.
     static func requestCostUSD(
         model: String?,
         uncachedInput: Int,
@@ -552,18 +701,20 @@ enum TokenPricingCatalog {
         cacheWrite5m: Int = 0,
         cacheWrite1h: Int = 0,
         output: Int,
-        promptTokens: Int? = nil
+        promptTokens: Int? = nil,
+        billing: Billing = .standard,
+        day: Date? = nil
     ) -> Double {
-        guard !isUnpriced(model) else { return 0 }
+        guard let rate = knownRate(forModel: model) else { return 0 }
         let prompt = promptTokens ?? (uncachedInput + cacheRead + cacheWrite5m + cacheWrite1h)
-        return rate(forModel: model).costUSD(
+        return rate.costUSD(
             input: uncachedInput,
             output: output,
             cacheRead: cacheRead,
             cacheWrite: cacheWrite5m,
             cacheWrite1h: cacheWrite1h,
             promptTokens: prompt
-        )
+        ) * multiplier(for: billing, model: model, on: day)
     }
 
     /// Kiro analytics $ is credits × overage rate ($0.04, est.), not an API-equivalent or the invoice.
