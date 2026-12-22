@@ -13,7 +13,7 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.5.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0"),
         .package(url: "https://github.com/jpsim/Yams", from: "5.1.3")
     ],
     targets: [
