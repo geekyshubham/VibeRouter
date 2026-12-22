@@ -7,9 +7,9 @@ enum KiroImage {
         case source, decode, size
         var errorDescription: String? {
             switch self {
-            case .source: return "Kiro images require base64 PNG, JPEG, GIF or WebP data."
+            case .source: return "Kiro can only read attached PNG, JPEG, GIF or WebP images. Attach the image itself instead of a link."
             case .decode: return "An attached image could not be decoded. Reattach it as PNG or JPEG."
-            case .size: return "The attached image could not be resized to fit Kiro's request limit."
+            case .size: return "The attached image is too large for Kiro. Attach a smaller one."
             }
         }
     }

@@ -6,6 +6,77 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23
+
+This release closes security problems in every earlier version. Please update. Versions before 1.5.0 cannot update themselves, so download this one from the Releases page.
+
+### Security
+- The proxy accepts connections only from your own Mac and no longer passes on requests to manage your accounts.
+- Requests from websites are refused by the proxy and the management console.
+- Every install has its own key. Tools you connected are updated for you. An upgraded copy accepts the old shared key until you turn it off in Settings. A tool you set up by hand needs the new key, which [FACTORY_SETUP.md](FACTORY_SETUP.md#set-it-up-by-hand) shows how to copy.
+- The management console always asks for a key. Opening it from the app signs you in with a link that works once.
+- Only Amp's own requests go to ampcode.com, and only when Amp is set up to use VibeRouter.
+- Removing an account also deletes the copies of its login that VibeRouter kept. Logins no longer end up in the app's web cache.
+- Updated the libraries used for updates, networking and encryption.
+
+### Added
+- Update checks. VibeRouter looks for a new version once a day and installs it after you agree. Copies built from source link to the download page.
+- Releases are signed and checked by Apple, so macOS opens them normally.
+- A welcome screen that finds logins you already have.
+- Alerts when a limit is nearly used up, when it resets, and when an account needs a new sign-in. The panel also says when a limit will run out at the current pace.
+- A sign-in button on accounts whose login has ended, instead of "try again in a moment".
+- Each tool can be connected and disconnected in Settings. Disconnecting puts its earlier settings back. An uninstall section removes everything VibeRouter added.
+- A log file and a diagnostics export without keys and email addresses.
+- Settings and usage history from VibeProxy are copied the first time 1.5.0 opens, unless VibeRouter already has its own.
+- A switch in Settings for the percentage in the menu bar.
+- A privacy page, a security policy, and the notices of the open source software in the app.
+
+### Changed
+- Switching an account says which apps and sessions will close before it does anything. It no longer closes sessions that use another account.
+- When an Antigravity account is nearly used up, VibeRouter suggests a switch. It no longer closes and reopens Antigravity without asking.
+- Limits come first in the panel, ahead of costs.
+- The README says which providers do not allow their subscription logins in other tools, with links to their rules.
+- The license, README and About window credit Automaze, Ltd., who wrote VibeProxy, the app VibeRouter is based on.
+
+### Fixed
+
+Accounts:
+- Switching a Claude account keeps Claude Code's MCP sign-ins and its full login.
+- Switching Codex to a subscription no longer leaves it billing an API key.
+- Claude and Gemini logins are saved with the right end time, so they are renewed in time.
+- The app and the proxy no longer renew the same login at once, which could sign you out.
+- A Claude login is saved only under its own account. Two organisations with one email address stay separate.
+- A sign-in can be cancelled, and starting a second one no longer reports a failure.
+
+Tools:
+- Connecting Codex writes settings that current Codex versions accept. Codex could stop starting before.
+- Connecting Claude Code keeps your own gateway settings.
+
+Proxy:
+- Requests end with an error when the backend stops, instead of hanging. The backend is started again, and you are told if that fails.
+- Stopping a reply in your tool also stops it at the provider, so it no longer uses up your plan.
+- If another program uses the port, Settings names it.
+- The health check reports a problem when requests cannot be served.
+- Kiro: images are sent once, not a second time as text. PDFs are sent as text, and later system messages are kept. Both used to be dropped without a word.
+- Kiro: `max_tokens`, stop sequences and `tool_choice` are followed.
+- Kiro: errors arrive as errors with a plain message, not inside a reply that looks successful. Long conversations are shortened faster.
+
+Management console:
+- Settings and provider keys are still there after a restart.
+- Adding a provider key adds one key. It no longer removes others or stops Kiro.
+- Adding an access key no longer locks out the tools VibeRouter set up.
+- The traffic chart shows traffic, switches that did nothing are gone, and the console works without an internet connection.
+
+Numbers:
+- Usage through `claude-viberouter` and separate app copies is counted.
+- OpenCode usage is counted again. It had stopped on October 15.
+- A limit that cannot be read says so, instead of showing 0% used.
+- Weekly limits for single Claude models are shown.
+- The last known limits stay on screen when a refresh fails, with their age.
+
+### Removed
+- Claims that VibeRouter can send requests through GitHub Copilot, and instructions for a Windows download that does not exist.
+
 ## [1.4.0] - 2026-12-22
 
 ### Added

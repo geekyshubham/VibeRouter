@@ -1,0 +1,85 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # release.yml runs these same tests before it builds anything.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    name: Swift
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Some tests read source files relative to this folder.
+      - run: swift test
+        working-directory: src
+      - run: python3 scripts/verify-kiro-stability.py
+
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Not go.mod's version: that is the oldest one that works, without later security fixes.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: third_party/CLIProxyAPI/go.sum
+      - run: go test ./...
+        working-directory: third_party/CLIProxyAPI
+      - name: Known vulnerabilities in code that is reachable
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./cmd/server
+        working-directory: third_party/CLIProxyAPI
+      - name: The Windows app still compiles
+        run: go build -o /dev/null .
+        working-directory: windows/tray
+        env:
+          GOOS: windows
+
+  console:
+    name: Console
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: third_party/CLIProxyAPI/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: management-ui/package-lock.json
+      - run: npm ci
+        working-directory: management-ui
+      - name: Known vulnerabilities in packages that ship
+        run: npm audit --omit=dev --audit-level=high
+        working-directory: management-ui
+      - name: Known vulnerabilities in the build tools (for information)
+        run: npm audit
+        working-directory: management-ui
+        continue-on-error: true
+      - run: npx playwright install --with-deps chromium
+        working-directory: management-ui
+      - run: ./scripts/test-console.sh
+      - name: Keep the screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: console-screenshots
+          path: management-ui/uitest/shots
+          if-no-files-found: ignore
+          retention-days: 7

@@ -3,14 +3,16 @@
 
 All credentials used by these cases are synthetic and live in temporary directories.
 With Xcode installed, the same cases also run normally through `swift test`.
+Pass class names to run only those.
 """
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-subprocess.run(["swift", "build"], cwd=root / "src", check=True)
+subprocess.run(["swift", "build", "-j", "4"], cwd=root / "src", check=True)
 build = (root / "src/.build/debug").resolve()
 objects = [str(p) for target in ["CLIProxyMenuBar", "Yams", "CYaml"]
            for p in (build / (target + ".build")).rglob("*.o") if p.name != "main.swift.o"
@@ -20,7 +22,9 @@ objects = [str(p) for target in ["CLIProxyMenuBar", "Yams", "CYaml"]
 compiler = ["swiftc", "-parse-as-library", "-I", str(build / "Modules"),
             "-I", str(root / "src/.build/checkouts/Yams/Sources/CYaml/include"),
             "-F", str(build), "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", str(build)]
-test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests", "KiroProfileArnTests", "T3AntigravityInstancesTests", "OAuthCallbackPasteTests", "UsagePromotionTests", "LocalRequestGuardTests", "FoundationTests", "ToolSetupTests", "UninstallerTests"]
+test_classes = ["GlobalAccountIsolationTests", "MultiAccountIsolationTests", "ManualTokenImporterTests", "TokenRefreshServiceTests", "GrokUsageSyncTests", "ClaudeUsagePollerTests", "ClaudeProtocolTests", "ClaudeNativeSessionRefreshTests", "KiroProxyUsageTests", "AntigravityCLISwitchTests", "AntigravitySwitchTests", "AntigravityManualChoiceTests", "AppInstanceTests", "ClaudeDesktopSessionTests", "ProviderModelDiscoveryTests", "KiroAccountSwitchTests", "KiroProfileArnTests", "T3AntigravityInstancesTests", "OAuthCallbackPasteTests", "UsagePromotionTests", "LocalRequestGuardTests", "FoundationTests", "ToolSetupTests", "UninstallerTests", "KiroHistoryRepairTests", "KiroRequestTests", "UpdateControllerTests", "LegacyMigrationTests"]
+only = sys.argv[1:]
+if only: test_classes = only
 test_sources = [(name, (root / f"src/Tests/{name}.swift").read_text()) for name in test_classes]
 methods = [(name, method, asynchronous, throwing) for name, source in test_sources
            for method, asynchronous, throwing in re.findall(r"func (test\w+)\(\)( async)?( throws)?\s*\{", source)]
@@ -54,6 +58,9 @@ func XCTAssertGreaterThanOrEqual<T: Comparable>(_ a: T, _ b: T, _ message: Strin
 }
 func XCTAssertLessThan<T: Comparable>(_ a: T, _ b: T, _ message: String = "", file: StaticString = #file, line: UInt = #line) {
     if !(a < b) { XCTFail(message.isEmpty ? "Expected smaller value" : message, file: file, line: line) }
+}
+func XCTAssertLessThanOrEqual<T: Comparable>(_ a: T, _ b: T, _ message: String = "", file: StaticString = #file, line: UInt = #line) {
+    if !(a <= b) { XCTFail(message.isEmpty ? "Expected smaller or equal value" : message, file: file, line: line) }
 }
 func XCTAssertFalse(_ value: Bool, _ message: String = "", file: StaticString = #file, line: UInt = #line) {
     if value { XCTFail(message.isEmpty ? "Expected false" : message, file: file, line: line) }
@@ -97,8 +104,10 @@ with tempfile.TemporaryDirectory(prefix="viberouter-account-verification-") as d
         test_file = Path(directory) / f"{name}.swift"
         test_file.write_text(tests.replace("import XCTest\n", "import Foundation\n"))
         sources.append(str(test_file))
-    subprocess.run([*compiler, *sources, *objects, "-o", str(binary)], check=True)
+    # Exit quietly: the compiler has already said what is wrong, and a traceback would bury it.
+    if subprocess.run([*compiler, *sources, *objects, "-o", str(binary)]).returncode: sys.exit("The tests do not compile.")
     subprocess.run([str(binary)], cwd=root, check=True)
+    if only: sys.exit()
     for name in ["ZAIAPIKeyStoreSpec", "CustomProviderCredentialStoreSpec", "AntigravityCLITokenSpec", "ClaudeLoginExpirySpec"]:
         spec_source = Path(directory) / f"{name}.swift"
         spec_binary = Path(directory) / name

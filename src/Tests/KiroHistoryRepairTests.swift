@@ -257,7 +257,7 @@ final class KiroHistoryRepairTests: XCTestCase {
             ["role": "user", "content": "Run a command"],
             ["role": "assistant", "content": [[
                 "type": "tool_use", "id": "tooluse_latest", "name": "Bash", "input": [:],
-            ]],
+            ]]],
             ["role": "user", "content": [[
                 "type": "tool_result", "tool_use_id": "tooluse_latest", "content": "output",
             ]]],
@@ -278,7 +278,7 @@ final class KiroHistoryRepairTests: XCTestCase {
             ["role": "user", "content": "Run a command"],
             ["role": "assistant", "content": [[
                 "type": "tool_use", "id": "tooluse_big", "name": "Bash", "input": [:],
-            ]],
+            ]]],
             ["role": "user", "content": [[
                 "type": "tool_result", "tool_use_id": "tooluse_big", "content": output,
             ]]],

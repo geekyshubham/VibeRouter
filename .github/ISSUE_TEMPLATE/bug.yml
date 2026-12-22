@@ -1,0 +1,56 @@
+name: Something does not work
+description: Report a problem with VibeRouter
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public. Do not paste tokens, API keys, sign-in links, or files from `~/.cli-proxy-api`.** Hide email addresses in screenshots.
+        If you pasted a login by mistake, sign out of that account at the provider. Editing the issue is not enough.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can someone else see it happen?
+      placeholder: |
+        1. Open …
+        2. Click …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: VibeRouter version
+      description: Shown in About VibeRouter.
+      placeholder: "1.5.0"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      placeholder: macOS 15.5, Apple silicon
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider and tool, if it is about one
+      placeholder: Codex account, used from Claude Code
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics
+      description: Settings can export a diagnostics file. Keys and email addresses are removed, but look through it before you attach it.
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send
+      options:
+        - label: This report has no tokens, keys, sign-in links or login files.
+          required: true

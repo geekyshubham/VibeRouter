@@ -99,10 +99,9 @@ struct AboutView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             bullet("Live usage limits & reset countdowns (Codex, Claude Code, Gemini, Kiro, Copilot, more)")
-            bullet("Local token/credit analytics and estimated API-equivalent $")
-            bullet("Multi-account import, one-click account switch, proactive token refresh")
-            bullet("Auto “wake 5h window” keep-alive for supported providers")
-            bullet("Provider status & incidents · glass menu bar UX")
+            bullet("Tokens, credits and estimated API cost from the logs on this Mac")
+            bullet("Import several accounts and switch between them")
+            bullet("Provider status pages and incidents")
         }
     }
 
@@ -120,13 +119,15 @@ struct AboutView: View {
 
     private var disclaimer: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Attribution")
+            Text("Credits and terms")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text(Self.attribution)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            ForEach([Self.copyright, Self.trademarks, Self.providerTerms], id: \.self) { paragraph in
+                Text(paragraph)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -138,6 +139,10 @@ struct AboutView: View {
             linkRow(title: "GitHub · Releases", url: "https://github.com/Geekyshubham/VibeRouter/releases")
             linkRow(title: "Report an issue", url: "https://github.com/Geekyshubham/VibeRouter/issues")
             linkRow(title: "Source repository", url: "https://github.com/Geekyshubham/VibeRouter")
+            linkRow(title: "Original project: VibeProxy by Automaze", url: "https://github.com/automazeio/vibeproxy")
+            linkRow(title: "Privacy", url: "https://github.com/Geekyshubham/VibeRouter/blob/main/PRIVACY.md")
+            fileRow(title: "License", resource: "LICENSE")
+            fileRow(title: "Third-party notices", resource: "THIRD_PARTY_NOTICES")
         }
     }
 
@@ -157,16 +162,30 @@ struct AboutView: View {
         }
     }
 
+    /// The build puts these files in the bundle. A plain `swift build` does not, so it shows no link.
+    @ViewBuilder
+    private func fileRow(title: String, resource: String) -> some View {
+        if let file = Bundle.main.url(forResource: resource, withExtension: "txt") {
+            linkRow(title: title, url: file.absoluteString)
+        }
+    }
+
     // MARK: - Product copy
 
     static let tagline =
-        "VibeRouter — macOS menu bar proxy with live AI usage limits, quotas, and analytics."
+        "Usage limits, costs and accounts for your AI coding tools, in the menu bar."
 
     static let summary =
-        "Route Claude Code, ChatGPT/Codex, Gemini, Antigravity, GitHub Copilot, Kiro, Grok, Z.AI, OpenCode, and more through a local proxy — with live usage limits, credit/token analytics, account switching, and session keep-alive."
+        "Shows what is left on Claude Code, Codex, Gemini, Antigravity, Kiro, Grok, Z.AI, OpenCode, Cursor and GitHub Copilot, and when it resets. A local proxy can serve models from connected accounts to your tools. Cursor and GitHub Copilot are shown for usage only."
 
-    static let attribution =
-        "© 2026 Geekyshubham · VibeRouter · MIT License. Not affiliated with OpenAI, Anthropic, Google, xAI, GitHub, or any AI provider. Use at your own risk regarding provider terms of service."
+    static let copyright =
+        "© 2025 Automaze, Ltd. © 2026 Geekyshubham. MIT License. VibeRouter is based on VibeProxy by Automaze and includes CLIProxyAPI."
+
+    static let trademarks =
+        "Product names and logos belong to their owners. VibeRouter is not affiliated with or endorsed by them."
+
+    static let providerTerms =
+        "Several providers do not allow a subscription sign-in to be used in other tools, and may suspend the account. Check your provider's terms before you connect it to the proxy."
 }
 
 // MARK: - Presenter
