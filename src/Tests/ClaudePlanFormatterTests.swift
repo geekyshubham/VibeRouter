@@ -60,7 +60,7 @@ final class ClaudePlanFormatterTests: XCTestCase {
     }
 
     func testThrottledPollKeepsLastKnownPlan() async {
-        let poller = ClaudeUsagePoller()
+        let poller = UsagePoller()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let original = ProviderUsageSnapshot(
             id: "c", providerID: "claude", source: "Claude OAuth",

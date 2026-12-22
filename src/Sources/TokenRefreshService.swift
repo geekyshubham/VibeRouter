@@ -1090,7 +1090,7 @@ enum TokenRefreshService {
                     await OAuthRefreshFlight.shared.block(token: "claude:" + refresh, until: .distantFuture)
                     NSLog("[TokenRefresh] Claude refresh grant is no longer valid; reconnect this account")
                 } else {
-                    let delay = max(5 * 60, ClaudeUsagePoller.retryDelay(
+                    let delay = max(5 * 60, UsagePoller.retryDelay(
                         http.value(forHTTPHeaderField: "Retry-After"), now: now))
                     await OAuthRefreshFlight.shared.block(token: "claude:" + refresh, until: now.addingTimeInterval(delay))
                 }

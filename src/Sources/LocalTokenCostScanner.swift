@@ -41,9 +41,55 @@ struct ModelTokenUsage: Equatable, Identifiable {
         self.volumeUnit = volumeUnit
         self.estimateBasis = estimateBasis
     }
+
+    func adding(_ other: ModelTokenUsage) -> ModelTokenUsage {
+        ModelTokenUsage(
+            model: model,
+            inputTokens: inputTokens + other.inputTokens,
+            outputTokens: outputTokens + other.outputTokens,
+            cacheReadTokens: cacheReadTokens + other.cacheReadTokens,
+            cacheWriteTokens: cacheWriteTokens + other.cacheWriteTokens,
+            totalTokens: totalTokens + other.totalTokens,
+            estimatedCostUSD: estimatedCostUSD + other.estimatedCostUSD,
+            requestCount: requestCount + other.requestCount,
+            volumeUnit: volumeUnit,
+            estimateBasis: estimateBasis
+        )
+    }
 }
 
 extension ProviderCostSnapshot {
+    /// Totals of per-day rows that are all in tokens.
+    static func make(providerID: String, days: [UsageDayKey: DailyProviderUsage], now: Date) -> ProviderCostSnapshot {
+        let today = days[UsageDayKey(date: now)]
+        var models: [String: ModelTokenUsage] = [:]
+        for day in days.keys.sorted() {
+            for row in days[day]?.models ?? [] {
+                let usage = ModelTokenUsage(
+                    model: row.model,
+                    inputTokens: row.inputTokens,
+                    outputTokens: row.outputTokens,
+                    cacheReadTokens: row.cacheReadTokens,
+                    cacheWriteTokens: row.cacheWriteTokens,
+                    totalTokens: row.totalVolume,
+                    estimatedCostUSD: row.estimatedCostUSD,
+                    requestCount: row.requestCount
+                )
+                models[row.model] = models[row.model]?.adding(usage) ?? usage
+            }
+        }
+        let rows = models.values.sorted { $0.totalTokens != $1.totalTokens ? $0.totalTokens > $1.totalTokens : $0.model < $1.model }
+        return make(
+            providerID: providerID,
+            sessionTokens: today?.totalVolume ?? 0,
+            sessionCostUSD: today?.totalCostUSD ?? 0,
+            last30DaysTokens: rows.reduce(0) { $0 + $1.totalTokens },
+            last30DaysCostUSD: rows.reduce(0) { $0 + $1.estimatedCostUSD },
+            models: rows,
+            updatedAt: now
+        )
+    }
+
     static func make(
         providerID: String,
         sessionTokens: Int,
@@ -82,95 +128,194 @@ extension ProviderCostSnapshot {
 /// - Claude writes ONE line per content block of an assistant turn, each repeating that
 ///   API request's usage. Requests are deduped by `message.id`|`requestId` — last line wins
 ///   within a file, the most complete copy (largest output) wins across files.
-/// - Requests are priced one at a time so long-context tiers and 1-hour cache writes apply.
+/// - Requests keep their own prompt size and service tier, so long-context tiers, 1-hour cache
+///   writes and fast mode apply per request. They are priced when added up, not when read.
 /// - Files are streamed line by line with a substring pre-filter, so no size cap is needed;
 ///   append-only `.jsonl` files resume from the last parsed byte offset.
-/// - `kiro/…` models in Claude Code transcripts are Kiro proxy traffic, not Anthropic usage.
+/// - Any tool can be pointed at VibeRouter, so a row belongs to the provider that answered
+///   (`UsageRouting`), not to the tool that logged it. `kiro/…` models are counted by the Kiro ledger.
 enum LocalTokenCostScanner {
-    struct ScanRoots {
-        let providerID: String
-        let directories: [URL]
+    // MARK: - Entry points
+
+    /// Everything the app shows about local usage, from one pass over the logs.
+    static func sweep(now: Date = Date(), historyDays: Int = 30) -> (costs: [ProviderCostSnapshot], daily: [ProviderDailyScan]) {
+        let trees = scanTrees(now: now, historyDays: historyDays)
+        return (costSnapshots(trees, now: now, historyDays: historyDays), dailyScans(trees, now: now, historyDays: historyDays))
     }
 
-    static func snapshot(for serviceType: ServiceType, now: Date = Date(), historyDays: Int = 30) -> ProviderCostSnapshot? {
-        let roots = roots(for: serviceType)
-        guard !roots.directories.isEmpty else { return nil }
-        let detail = scan(providerID: roots.providerID, directories: roots.directories, now: now, historyDays: historyDays)
-        guard detail.sessionTokens > 0 || detail.last30DaysTokens > 0 else { return nil }
-        return ProviderCostSnapshot.make(
-            providerID: roots.providerID,
-            sessionTokens: detail.sessionTokens,
-            sessionCostUSD: detail.sessionCostUSD,
-            last30DaysTokens: detail.last30DaysTokens,
-            last30DaysCostUSD: detail.last30DaysCostUSD,
-            models: detail.models,
-            updatedAt: now
-        )
+    /// Totals per provider, for callers that do not need the per-day rows.
+    static func allProviderSnapshots(now: Date = Date(), historyDays: Int = 30) -> [ProviderCostSnapshot] {
+        costSnapshots(scanTrees(now: now, historyDays: historyDays), now: now, historyDays: historyDays)
     }
 
-    static func codexSnapshot(now: Date = Date(), historyDays: Int = 30) -> ProviderCostSnapshot? {
-        snapshot(for: .codex, now: now, historyDays: historyDays)
-    }
-
-    static func claudeSnapshot(now: Date = Date(), historyDays: Int = 30) -> ProviderCostSnapshot? {
-        snapshot(for: .claude, now: now, historyDays: historyDays)
-    }
-
-    /// Per-day usage for every provider we can attribute to a calendar day.
-    static func allProviderDailyUsage(
+    /// One-off rebuild of whole-history rows (store migrations). Ignores the analytics window.
+    static func fullHistoryDailyScans(
+        providers: Set<String>,
         now: Date = Date(),
-        historyDays: Int = 30
-    ) -> [[UsageDayKey: DailyProviderUsage]] {
-        allProviderDailyScans(now: now, historyDays: historyDays)
-            .map(\.days)
-            .filter { !$0.isEmpty }
+        historyDays: Int = UsageDailyStore.retentionDays
+    ) -> [ProviderDailyScan] {
+        dailyScans(scanTrees(now: now, historyDays: historyDays), now: now, historyDays: historyDays, only: providers)
+    }
+
+    /// Whether a scan could find anything new. Walks folders, so never call it on the main thread.
+    static func hasActivity(since date: Date) -> Bool {
+        UsageLogRoots.current().hasActivity(since: date)
+    }
+
+    private static func scanTrees(now: Date, historyDays: Int) -> TreeScan {
+        scanTrees(.current(), routing: .current(), now: now, historyDays: historyDays, cache: .shared)
+    }
+
+    /// Each provider is isolated so one bad tree/DB cannot blank the whole Analytics tab.
+    private static func costSnapshots(_ trees: TreeScan, now: Date, historyDays: Int) -> [ProviderCostSnapshot] {
+        let readers: [() -> ProviderCostSnapshot?] = [
+            { LocalKiroCredits.costSnapshot(now: now, historyDays: historyDays, proxyEntries: trees.kiroProxyEntries) },
+            { LocalGrokUsage.costSnapshot(now: now, historyDays: historyDays) },
+            { LocalCursorUsage.costSnapshot(now: now, historyDays: historyDays) },
+            { LocalOpenCodeUsage.costSnapshot(now: now, historyDays: historyDays) },
+            { LocalAntigravityUsage.costSnapshot(now: now, historyDays: historyDays) },
+            { LocalCopilotUsage.costSnapshot(now: now, historyDays: historyDays) },
+        ]
+        // autoreleasepool keeps transient JSON/SQLite buffers from accumulating across providers.
+        let own = readers.compactMap { read in autoreleasepool { read() } }
+        var results = merging(own, with: trees.costSnapshots(now: now))
+        if trees.hasCompressedCodexLogs {
+            let window = UsageDayKey(date: analyticsCutoffStart(now: now, historyDays: historyDays))...UsageDayKey(date: now)
+            let codex = codexSnapshot(trees, remembered: UsageDailyStore.summaries(from: window.lowerBound, to: window.upperBound), now: now)
+            results.removeAll { $0.providerID == "codex" }
+            results.append(codex)
+        }
+        NSLog("[UsageScan] snapshots=%d providers=%@", results.count, results.map(\.providerID).joined(separator: ","))
+        return results
     }
 
     /// Per-provider daily scans, each flagged authoritative (with its covered day range) only
     /// when every source was read successfully.
     ///
-    /// Coverage matches `allProviderSnapshots`, deliberately: a provider omitted here
+    /// Covers the same providers as `costSnapshots`, deliberately: a provider omitted here
     /// would make the by-date view under-report the very same day the Overview reports
     /// correctly. Providers whose day attribution is weaker carry an honest
     /// `DailyUsageFidelity` and the UI shows the caveat.
-    static func allProviderDailyScans(now: Date = Date(), historyDays: Int = 30) -> [ProviderDailyScan] {
-        var results: [ProviderDailyScan] = []
-
-        // Antigravity is handled by LocalAntigravityUsage (conversation DBs), not the empty ~/.antigravity tree.
-        for type in [ServiceType.codex, .claude, .gemini] {
-            let roots = roots(for: type)
-            guard !roots.directories.isEmpty else { continue }
-            results.append(dailyScan(providerID: roots.providerID, directories: roots.directories, now: now, historyDays: historyDays))
-        }
-
-        results.append(kiroDailyScan(now: now, historyDays: historyDays))
-
-        // Aggregators are authoritative for their window only when every source was read.
-        // Copilot has no generic-tree fallback here (unlike allProviderSnapshots): the
-        // generic scan buckets by file mtime, which would pin an append-only transcript's
-        // whole history onto the day it was last reopened.
-        let specialized: [() -> LocalDailyUsageScan] = [
-            { LocalOpenCodeUsage.dailyUsageScan(now: now, historyDays: historyDays) },
-            { LocalAntigravityUsage.dailyUsageScan(now: now, historyDays: historyDays) },
-            { LocalGrokUsage.dailyUsageScan(now: now, historyDays: historyDays) },
-            { LocalCopilotUsage.dailyUsageScan(now: now, historyDays: historyDays) },
+    private static func dailyScans(
+        _ trees: TreeScan,
+        now: Date,
+        historyDays: Int,
+        only wanted: Set<String>? = nil
+    ) -> [ProviderDailyScan] {
+        let readers: [(id: String, read: () -> ProviderDailyScan)] = [
+            ("kiro", { kiroDailyScan(now: now, historyDays: historyDays, proxyEntries: trees.kiroProxyEntries) }),
+            ("opencode", { providerDailyScan(LocalOpenCodeUsage.dailyUsageScan(now: now, historyDays: historyDays)) }),
+            ("antigravity", { providerDailyScan(LocalAntigravityUsage.dailyUsageScan(now: now, historyDays: historyDays)) }),
+            ("grok", { providerDailyScan(LocalGrokUsage.dailyUsageScan(now: now, historyDays: historyDays)) }),
+            ("copilot", { providerDailyScan(LocalCopilotUsage.dailyUsageScan(now: now, historyDays: historyDays)) }),
+            ("cursor", {
+                let cursor = LocalCursorUsage.scan(now: now, historyDays: historyDays)
+                return providerDailyScan(LocalDailyUsageScan(
+                    providerID: "cursor",
+                    days: LocalCursorUsage.dailyUsage(from: cursor.entries),
+                    cutoffStart: analyticsCutoffStart(now: now, historyDays: historyDays),
+                    now: now,
+                    isComplete: cursor.complete,
+                    sources: cursor.sources,
+                    oldestSource: cursor.oldestChatStore
+                ))
+            }),
         ]
-        for block in specialized {
-            autoreleasepool {
-                results.append(providerDailyScan(block()))
-            }
+        let own = readers.filter { wanted?.contains($0.id) != false }.map { reader in autoreleasepool { reader.read() } }
+        return merging(own, with: trees.dailyScans(now: now).filter { wanted?.contains($0.providerID) != false })
+    }
+
+    static let compressedCodexNotice =
+        "Codex has compressed some older sessions, which VibeRouter cannot read. Days it had already counted are included."
+
+    /// Fills in days whose rollouts Codex has compressed since from what earlier scans recorded.
+    static func codexSnapshot(_ trees: TreeScan, remembered: [DailyUsageSummary], now: Date) -> ProviderCostSnapshot {
+        var days = trees.dailyScans(now: now).first { $0.providerID == "codex" }?.days ?? [:]
+        for summary in remembered {
+            guard let stored = summary.providers.first(where: { $0.providerID == "codex" }),
+                  stored.totalVolume > days[summary.day]?.totalVolume ?? 0
+            else { continue }
+            days[summary.day] = stored
         }
-        autoreleasepool {
-            let cursor = LocalCursorUsage.scan(now: now, historyDays: historyDays)
-            results.append(providerDailyScan(LocalDailyUsageScan(
-                providerID: "cursor",
-                days: LocalCursorUsage.dailyUsage(from: cursor.entries),
-                cutoffStart: analyticsCutoffStart(now: now, historyDays: historyDays),
-                now: now,
-                isComplete: cursor.complete,
-                sources: cursor.sources,
-                oldestSource: cursor.oldestChatStore
-            )))
+        var snapshot = ProviderCostSnapshot.make(providerID: "codex", days: days, now: now)
+        snapshot.notice = compressedCodexNotice
+        return snapshot
+    }
+
+    // MARK: - Joining a provider's own logs with what other tools logged for it
+
+    static func merging(_ own: [ProviderCostSnapshot], with routed: [ProviderCostSnapshot]) -> [ProviderCostSnapshot] {
+        var results = own
+        for extra in routed {
+            guard let index = results.firstIndex(where: { $0.providerID == extra.providerID }) else {
+                results.append(extra)
+                continue
+            }
+            let base = results[index]
+            // Exact tokens and a provider's own estimates never share a headline; estimates stay as rows.
+            let addsUp = base.volumeUnit == extra.volumeUnit
+            var models = base.models
+            for row in extra.models {
+                if let same = models.firstIndex(where: { $0.model == row.model && $0.volumeUnit == row.volumeUnit }) {
+                    models[same] = models[same].adding(row)
+                } else {
+                    models.append(row)
+                }
+            }
+            results[index] = ProviderCostSnapshot.make(
+                providerID: base.providerID,
+                sessionTokens: (addsUp ? base.sessionTokens : 0) + extra.sessionTokens,
+                sessionCostUSD: (addsUp ? base.sessionCostUSD ?? 0 : 0) + (extra.sessionCostUSD ?? 0),
+                last30DaysTokens: (addsUp ? base.last30DaysTokens : 0) + extra.last30DaysTokens,
+                last30DaysCostUSD: (addsUp ? base.last30DaysCostUSD ?? 0 : 0) + (extra.last30DaysCostUSD ?? 0),
+                models: models.sorted { $0.totalTokens > $1.totalTokens },
+                volumeUnit: extra.volumeUnit,
+                updatedAt: extra.updatedAt,
+                estimatedTokensLowerBound30d: base.estimatedTokensLowerBound30d
+            )
+        }
+        return results
+    }
+
+    static func merging(_ own: [ProviderDailyScan], with routed: [ProviderDailyScan]) -> [ProviderDailyScan] {
+        var results = own
+        for extra in routed {
+            guard let index = results.firstIndex(where: { $0.providerID == extra.providerID }) else {
+                results.append(extra)
+                continue
+            }
+            let base = results[index]
+            var days = base.days
+            for (day, usage) in extra.days {
+                guard let existing = days[day] else {
+                    days[day] = usage
+                    continue
+                }
+                var models = existing.models
+                for row in usage.models {
+                    if let same = models.firstIndex(where: { $0.model == row.model && $0.volumeUnit == row.volumeUnit }) {
+                        models[same].merge(row)
+                    } else {
+                        models.append(row)
+                    }
+                }
+                days[day] = DailyProviderUsage(
+                    providerID: existing.providerID,
+                    models: models,
+                    volumeUnit: usage.volumeUnit,
+                    fidelity: existing.fidelity == .exact ? usage.fidelity : existing.fidelity
+                )
+            }
+            // Only what both sources cover is known in full.
+            var coverage: DailyScanCoverage?
+            if let ours = base.coverage, let theirs = extra.coverage {
+                coverage = DailyScanCoverage(
+                    from: max(ours.from, theirs.from),
+                    through: min(ours.through, theirs.through),
+                    sources: ours.sources.merging(theirs.sources) { max($0, $1) }
+                )
+            }
+            results[index] = ProviderDailyScan(providerID: base.providerID, days: days, coverage: coverage)
         }
         return results
     }
@@ -185,152 +330,9 @@ enum LocalTokenCostScanner {
         )
     }
 
-    /// One-off rebuild of whole-history rows (store migrations). Ignores the analytics window.
-    static func fullHistoryDailyScans(
-        providers: Set<String>,
-        now: Date = Date(),
-        historyDays: Int = UsageDailyStore.retentionDays
-    ) -> [ProviderDailyScan] {
-        var results: [ProviderDailyScan] = []
-        for type in [ServiceType.codex, .claude, .gemini] {
-            let roots = roots(for: type)
-            guard providers.contains(roots.providerID), !roots.directories.isEmpty else { continue }
-            results.append(dailyScan(providerID: roots.providerID, directories: roots.directories, now: now, historyDays: historyDays))
-        }
-        if providers.contains("kiro") {
-            results.append(kiroDailyScan(now: now, historyDays: historyDays))
-        }
-        if providers.contains("antigravity") {
-            results.append(providerDailyScan(LocalAntigravityUsage.dailyUsageScan(now: now, historyDays: historyDays)))
-        }
-        if providers.contains("opencode") {
-            results.append(providerDailyScan(LocalOpenCodeUsage.dailyUsageScan(now: now, historyDays: historyDays)))
-        }
-        if providers.contains("grok") {
-            results.append(providerDailyScan(LocalGrokUsage.dailyUsageScan(now: now, historyDays: historyDays)))
-        }
-        return results
-    }
-
-    /// All providers with local logs we know how to scan.
-    ///
-    /// Each provider is isolated so one bad tree/DB cannot blank the whole Analytics tab.
-    static func allProviderSnapshots(now: Date = Date(), historyDays: Int = 30) -> [ProviderCostSnapshot] {
-        var results: [ProviderCostSnapshot] = []
-
-        func take(_ label: String, _ body: () -> ProviderCostSnapshot?) {
-            // autoreleasepool keeps transient JSON/SQLite buffers from accumulating across providers.
-            autoreleasepool {
-                if let snap = body() {
-                    results.append(snap)
-                } else {
-                    NSLog("[UsageScan] %@ produced no snapshot", label)
-                }
-            }
-        }
-
-        // Classic CLI jsonl trees (Antigravity uses LocalAntigravityUsage below).
-        for type in [ServiceType.codex, .claude, .gemini] {
-            take(type.rawValue) { snapshot(for: type, now: now, historyDays: historyDays) }
-        }
-
-        take("kiro") { LocalKiroCredits.costSnapshot(now: now, historyDays: historyDays) }
-        take("grok") { LocalGrokUsage.costSnapshot(now: now, historyDays: historyDays) }
-        take("cursor") { LocalCursorUsage.costSnapshot(now: now, historyDays: historyDays) }
-        take("opencode") { LocalOpenCodeUsage.costSnapshot(now: now, historyDays: historyDays) }
-        take("antigravity") { LocalAntigravityUsage.costSnapshot(now: now, historyDays: historyDays) }
-        take("copilot") { LocalCopilotUsage.costSnapshot(now: now, historyDays: historyDays) }
-
-        NSLog("[UsageScan] snapshots=%d providers=%@", results.count, results.map(\.providerID).joined(separator: ","))
-        return results
-    }
-
-    /// Kiro-proxied requests that Claude Code logged with a `kiro/` model prefix, as ledger entries.
-    static func kiroProxyEntriesFromClaudeLogs(since: Date) -> [KiroProxyUsageLedger.Entry] {
-        kiroProxyEntries(inClaudeDirectories: roots(for: .claude).directories, since: since)
-    }
-
-    static func kiroProxyEntries(inClaudeDirectories directories: [URL], since: Date) -> [KiroProxyUsageLedger.Entry] {
-        var winners: [String: KiroProxyUsageLedger.Entry] = [:]
-        _ = walkFiles(providerID: "claude", directories: directories, cutoff: since) { _, aggregate in
-            for (key, entry) in aggregate.kiroEntries where entry.timestamp >= since {
-                if let existing = winners[key], existing.outputTokens >= entry.outputTokens { continue }
-                winners[key] = entry
-            }
-        }
-        return winners.values.sorted { $0.timestamp < $1.timestamp }
-    }
-
-    /// Drops every cached per-file parse (e.g. after a timezone change).
-    static func invalidateFileCache() {
-        cacheLock.lock()
-        fileCache = [:]
-        cacheLock.unlock()
-    }
-
-    // MARK: - Roots
-
-    private static func roots(for serviceType: ServiceType) -> ScanRoots {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        switch serviceType {
-        case .codex:
-            return ScanRoots(providerID: "codex", directories: [
-                home.appendingPathComponent(".codex/sessions"),
-                home.appendingPathComponent(".codex/archived_sessions"),
-            ])
-        case .claude:
-            // Claude Code docs: CLAUDE_CONFIG_DIR relocates ~/.claude (including projects/).
-            // Also scan legacy defaults and de-dupe resolved paths.
-            var claudeDirs: [URL] = [
-                home.appendingPathComponent(".claude/projects"),
-                home.appendingPathComponent(".config/claude/projects"),
-            ]
-            if let configDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-               !configDir.isEmpty
-            {
-                claudeDirs.insert(
-                    URL(fileURLWithPath: configDir, isDirectory: true)
-                        .appendingPathComponent("projects"),
-                    at: 0
-                )
-            }
-            var seen = Set<String>()
-            let unique = claudeDirs.filter { url in
-                let key = url.standardizedFileURL.resolvingSymlinksInPath().path
-                return seen.insert(key).inserted
-            }
-            return ScanRoots(providerID: "claude", directories: unique)
-        case .gemini:
-            return ScanRoots(providerID: "gemini", directories: [
-                home.appendingPathComponent(".gemini/tmp"),
-                home.appendingPathComponent(".config/gemini"),
-            ])
-        case .copilot:
-            // LocalCopilotUsage parses session-state/jb by per-message timestamp; the generic
-            // walker would bucket whole transcripts by file mtime.
-            return ScanRoots(providerID: "copilot", directories: [])
-        case .antigravity:
-            // Token costs come from LocalAntigravityUsage (conversation DBs). Do not point the
-            // generic jsonl walker at brain/ (51MB+ of transcripts without usage fields) — that
-            // only burns CPU and used to make Analytics look stuck/empty.
-            return ScanRoots(providerID: "antigravity", directories: [])
-        default:
-            return ScanRoots(providerID: serviceType.usageProviderID ?? serviceType.rawValue, directories: [])
-        }
-    }
-
     // MARK: - Aggregation types
 
-    private struct AggregateDetail {
-        var sessionTokens = 0
-        var last30DaysTokens = 0
-        var sessionCostUSD = 0.0
-        var last30DaysCostUSD = 0.0
-        var models: [ModelTokenUsage] = []
-    }
-
-    private struct ModelBucket {
+    fileprivate struct ModelBucket {
         var input = 0
         var output = 0
         var cacheRead = 0
@@ -350,85 +352,132 @@ enum LocalTokenCostScanner {
         }
     }
 
-    /// One billed sampling pass attributed to one model. `bucket.requests` is 0 or 1.
-    private struct UsagePart {
-        let model: String
-        let bucket: ModelBucket
+    /// Whole-number sums of requests that share a price, so the cost does not depend on file order.
+    private struct PricedCounts {
+        var input = 0
+        var output = 0
+        var cacheRead = 0
+        var cacheWrite5m = 0
+        var cacheWrite1h = 0
+        var total = 0
+        var webSearches = 0
+        var requests = 0
+
+        mutating func add(_ row: UsageLogRow) {
+            input += Int(row.input)
+            output += Int(row.output)
+            cacheRead += Int(row.cacheRead)
+            cacheWrite5m += Int(row.cacheWrite5m)
+            cacheWrite1h += Int(row.cacheWrite1h)
+            total += Int(row.total)
+            webSearches += Int(row.webSearches)
+            requests += Int(row.requests)
+        }
     }
 
     /// Usage extracted from a single log line.
     private struct LineUsage {
-        let parts: [UsagePart]
+        /// `key`, `time` and `model` are filled in when the line is stored.
+        let passes: [(model: String, row: UsageLogRow)]
         let timestamp: Date?
         /// Stable per-request identity (Claude `message.id`|`requestId`, Codex `response_id`).
         var dedupKey: String? = nil
     }
 
-    /// Final usage snapshot for one deduplicatable API request within a file.
-    private struct KeyedRequest {
-        let day: Int
-        let parts: [UsagePart]
-
-        var output: Int { parts.reduce(0) { $0 + $1.bucket.output } }
-        var total: Int { parts.reduce(0) { $0 + $1.bucket.total } }
-    }
-
-    /// Parser state carried across lines, and across incremental resumes of the same file.
-    private struct ParseState {
-        var currentModel: String
-        // Codex re-emits `token_count` events on rate-limit refreshes with an identical
-        // `last_token_usage` while `total_token_usage` is unchanged; skip those.
-        var codexPrevCumulative = -1
-        var codexSawSessionMeta = false
-        var codexHistoryStartOrdinal: Int?
-        var codexUsesRecords = false
-        var codexSkipForkReplay = false
-        var codexForkCreatedAtMs: Int64?
-        var codexForkReplayDeadline: Date?
-        // Gemini CLI rewrites the same assistant message id with identical `tokens`.
-        var seenGeminiMessageIDs = Set<String>()
-    }
-
-    /// Per-file parsed result, cached by (path, mtime, size, pricing key). Buckets are kept
-    /// per-day so the history cutoff (and "today") are applied at aggregation time.
-    private struct FileAggregate {
-        var mtime: Date
-        var size: Int
-        let pricingKey: String
-        var parsedOffset = 0
-        var tailFingerprint = Data()
-        var state: ParseState
-        /// day-start epoch (local) -> (model -> bucket), for lines with no request identity
-        var perDayModels: [Int: [String: ModelBucket]] = [:]
-        /// request identity -> final usage snapshot, deduped globally in `scanPerDay`.
-        var keyedRequests: [String: KeyedRequest] = [:]
-        /// Claude-logged Kiro proxy requests keyed by message id.
-        var kiroEntries: [String: KiroProxyUsageLedger.Entry] = [:]
-        var readFailed = false
-    }
-
-    private struct WalkResult {
+    fileprivate struct WalkResult {
         var failedFiles = 0
         var enumerationFailed = false
         var oldestMtime: Date?
         var sources: [String: Double] = [:]
-        var liveKeys = Set<String>()
+        var present = Set<String>()
+        var files: [(path: String, file: UsageLogFile, isRouted: Bool)] = []
+        /// Codex rollouts it has compressed since. macOS has no decoder for them.
+        var compressedFiles = 0
 
         var succeeded: Bool { failedFiles == 0 && !enumerationFailed }
     }
 
-    private struct PerDayScan {
-        var perDay: [Int: [String: ModelBucket]] = [:]
-        var walk = WalkResult()
-        var cutoff: Date
+    /// Usage of one provider found in one tool's logs.
+    fileprivate struct ProviderDays {
+        /// day-start epoch (local) -> (model -> bucket)
+        var days: [Int: [String: ModelBucket]] = [:]
+        var sources: [String: Double] = [:]
     }
 
-    private static let cacheLock = NSLock()
-    private static var fileCache: [String: FileAggregate] = [:]
+    /// One tool's logs, split by the provider that answered.
+    fileprivate struct ToolScan {
+        let toolProviderID: String
+        var providers: [String: ProviderDays] = [:]
+        var walk = WalkResult()
+        var cutoff: Date
+
+        func dailyScan(_ providerID: String, now: Date) -> ProviderDailyScan {
+            let found = providers[providerID] ?? ProviderDays()
+            // The tool's own provider answers for every file, so a day without rows is known to be empty.
+            let sources = providerID == toolProviderID ? walk.sources : found.sources
+            return ProviderDailyScan(
+                providerID: providerID,
+                days: dailyProviderUsage(providerID: providerID, perDay: found.days, fidelity: walk.succeeded ? .exact : .partial),
+                coverage: walk.succeeded
+                    ? coverageRange(cutoff: cutoff, oldestSource: walk.oldestMtime, now: now, sources: sources)
+                    : nil
+            )
+        }
+    }
+
+    struct TreeScan {
+        fileprivate var tools: [ToolScan] = []
+        fileprivate(set) var kiroProxyEntries: [KiroProxyUsageLedger.Entry] = []
+
+        func costSnapshots(now: Date) -> [ProviderCostSnapshot] {
+            tools.reduce(into: []) { results, tool in
+                let snapshots = tool.providers.keys.sorted().compactMap { id in
+                    LocalTokenCostScanner.costSnapshot(providerID: id, perDay: tool.providers[id]?.days ?? [:], now: now)
+                }
+                results = LocalTokenCostScanner.merging(results, with: snapshots)
+            }
+        }
+
+        /// Whether some of the window's Codex sessions could not be read.
+        var hasCompressedCodexLogs: Bool { tools.contains { $0.walk.compressedFiles > 0 } }
+
+        func dailyScans(now: Date) -> [ProviderDailyScan] {
+            tools.reduce(into: []) { results, tool in
+                let ids = Set(tool.providers.keys).union([tool.toolProviderID])
+                results = LocalTokenCostScanner.merging(results, with: ids.sorted().map { tool.dailyScan($0, now: now) })
+            }
+        }
+    }
+
     private static let tailFingerprintLength = 64
     private static let readChunkSize = 1 << 20
 
     // MARK: - Scan
+
+    /// Reads the Codex, Claude Code and Gemini CLI logs once.
+    static func scanTrees(
+        _ roots: UsageLogRoots,
+        routing: UsageRouting,
+        now: Date,
+        historyDays: Int,
+        cache: UsageScanCache,
+        kiroLedger: [KiroProxyUsageLedger.Entry]? = nil
+    ) -> TreeScan {
+        var result = TreeScan()
+        let cutoff = analyticsCutoffStart(now: now, historyDays: historyDays)
+        var kiroEntries: [KiroProxyUsageLedger.Entry] = []
+        for (providerID, folders) in [("codex", roots.codex), ("claude", roots.claude), ("gemini", roots.gemini)] {
+            var tool = scanTool(providerID, folders: folders, routing: routing, cutoff: cutoff, cache: cache)
+            if providerID == "claude" { kiroEntries = self.kiroEntries(in: tool.walk.files, since: cutoff) }
+            tool.walk.files = []
+            result.tools.append(tool)
+        }
+        result.kiroProxyEntries = LocalKiroCredits.mergeProxyEntries(
+            ledger: kiroLedger ?? KiroProxyUsageLedger.read(since: cutoff),
+            claudeLog: kiroEntries
+        )
+        return result
+    }
 
     /// Daily rows for one provider tree, with coverage only when every file was readable.
     static func dailyScan(
@@ -437,16 +486,43 @@ enum LocalTokenCostScanner {
         now: Date = Date(),
         historyDays: Int = 30
     ) -> ProviderDailyScan {
-        let result = scanPerDay(providerID: providerID, directories: directories, now: now, historyDays: historyDays)
-        let fidelity: DailyUsageFidelity = result.walk.succeeded ? .exact : .partial
-        let coverage = result.walk.succeeded
-            ? coverageRange(cutoff: result.cutoff, oldestSource: result.walk.oldestMtime, now: now, sources: result.walk.sources)
-            : nil
-        return ProviderDailyScan(
-            providerID: providerID,
-            days: dailyProviderUsage(providerID: providerID, perDay: result.perDay, fidelity: fidelity),
-            coverage: coverage
+        scanTool(
+            providerID,
+            folders: directories.map { .init(url: $0) },
+            routing: UsageRouting(),
+            cutoff: analyticsCutoffStart(now: now, historyDays: historyDays),
+            cache: memoryCache
+        ).dailyScan(providerID, now: now)
+    }
+
+    /// For scans of a folder given by the caller, which must not touch the app's saved cache.
+    private static let memoryCache = UsageScanCache(url: nil)
+
+    static func kiroProxyEntries(inClaudeDirectories directories: [URL], since: Date) -> [KiroProxyUsageLedger.Entry] {
+        kiroEntries(
+            in: walk("claude", folders: directories.map { .init(url: $0) }, cutoff: since, cache: memoryCache).files,
+            since: since
         )
+    }
+
+    /// Kiro-proxied requests that Claude Code logged with a `kiro/` model prefix, as ledger entries.
+    private static func kiroEntries(
+        in files: [(path: String, file: UsageLogFile, isRouted: Bool)],
+        since: Date
+    ) -> [KiroProxyUsageLedger.Entry] {
+        var winners: [String: KiroProxyUsageLedger.Entry] = [:]
+        for (_, file, _) in files {
+            for (key, entry) in file.details.kiroEntries where entry.timestamp >= since {
+                if let existing = winners[key], existing.outputTokens >= entry.outputTokens { continue }
+                winners[key] = entry
+            }
+        }
+        return winners.values.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
+    }
+
+    /// Drops every remembered parse of `dailyScan` and `kiroProxyEntries`.
+    static func invalidateFileCache() {
+        memoryCache.removeAll()
     }
 
     /// Covered days start after the oldest surviving source's last write: anything earlier
@@ -462,8 +538,12 @@ enum LocalTokenCostScanner {
         )
     }
 
-    private static func kiroDailyScan(now: Date, historyDays: Int) -> ProviderDailyScan {
-        let scan = LocalKiroCredits.dailyUsageScan(now: now, historyDays: historyDays)
+    private static func kiroDailyScan(
+        now: Date,
+        historyDays: Int,
+        proxyEntries: [KiroProxyUsageLedger.Entry]
+    ) -> ProviderDailyScan {
+        let scan = LocalKiroCredits.dailyUsageScan(now: now, historyDays: historyDays, proxyEntries: proxyEntries)
         let coverage = scan.isComplete ? kiroSessionCoverage(now: now, historyDays: historyDays) : nil
         return ProviderDailyScan(providerID: "kiro", days: scan.days, coverage: coverage)
     }
@@ -498,30 +578,24 @@ enum LocalTokenCostScanner {
         return coverageRange(cutoff: cutoff, oldestSource: oldest, now: now, sources: sources)
     }
 
-    private static func historyCutoff(now: Date, historyDays: Int) -> Date {
-        // CodexBar: rolling window is inclusive — 30-day display starts 29 days before now.
-        let lookback = max(0, historyDays - 1)
-        let cutoffDate = Calendar.current.date(byAdding: .day, value: -lookback, to: now) ?? now
-        return Calendar.current.startOfDay(for: cutoffDate)
-    }
-
-    /// Visits the parsed aggregate of every log file touched at or after `cutoff`.
-    private static func walkFiles(
-        providerID: String,
-        directories: [URL],
+    /// Reads every log file touched at or after `cutoff`, sorted by path.
+    private static func walk(
+        _ providerID: String,
+        folders: [UsageLogRoots.Folder],
         cutoff: Date,
-        _ visit: (String, FileAggregate) -> Void
+        cache: UsageScanCache
     ) -> WalkResult {
         let fileManager = FileManager.default
-        let pricingKey = currentPricingKey()
         var result = WalkResult()
-        var seenPaths = Set<String>()
+        var rootPaths: [String] = []
 
-        for root in directories where fileManager.fileExists(atPath: root.path) {
+        for folder in folders where fileManager.fileExists(atPath: folder.url.path) {
+            let root = realURL(folder.url)
+            rootPaths.append(root.path)
             var enumerationFailed = false
             guard let enumerator = fileManager.enumerator(
                 at: root,
-                includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey],
+                includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
                 options: [.skipsHiddenFiles],
                 errorHandler: { _, _ in enumerationFailed = true; return true }
             ) else {
@@ -529,114 +603,202 @@ enum LocalTokenCostScanner {
                 continue
             }
 
-            for case let fileURL as URL in enumerator {
-                let ext = fileURL.pathExtension.lowercased()
+            for case let entry as URL in enumerator {
+                let ext = entry.pathExtension.lowercased()
+                if ext == "zst", entry.deletingPathExtension().pathExtension == "jsonl" {
+                    let modified = try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                    if let modified, modified >= cutoff { result.compressedFiles += 1 }
+                    continue
+                }
                 guard ext == "jsonl" || ext == "json" else { continue }
 
+                var url = entry
+                var values = try? url.resourceValues(
+                    forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]
+                )
+                if values?.isSymbolicLink == true {
+                    url = realURL(entry)
+                    values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey])
+                }
                 // De-dup overlapping roots / symlinks.
-                let canonical = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
-                guard seenPaths.insert(canonical).inserted else { continue }
-
-                guard let values = try? fileURL.resourceValues(
-                    forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
-                ) else {
+                let path = url.path
+                guard result.present.insert(path).inserted else { continue }
+                guard let values else {
                     result.failedFiles += 1
                     continue
                 }
                 guard values.isRegularFile != false else { continue }
                 let modified = values.contentModificationDate ?? .distantPast
-                let size = values.fileSize ?? 0
                 result.oldestMtime = min(result.oldestMtime ?? modified, modified)
 
                 // A file untouched since before the window cannot hold an in-window event.
                 guard modified >= cutoff else { continue }
 
-                result.liveKeys.insert(canonical)
-                result.sources[canonical] = modified.timeIntervalSince1970
-                let aggregate = autoreleasepool {
-                    fileAggregate(path: canonical, url: fileURL, providerID: providerID, mtime: modified, size: size, pricingKey: pricingKey)
-                }
-                if aggregate.readFailed {
-                    result.failedFiles += 1
-                    NSLog("[UsageScan] %@: could not read %@", providerID, fileURL.lastPathComponent)
+                result.sources[path] = modified.timeIntervalSince1970
+                let size = values.fileSize ?? 0
+                let known = cache.file(atPath: path).flatMap { $0.providerID == providerID ? $0 : nil }
+                if let known, known.mtime == modified, known.size == size {
+                    result.files.append((path, known, folder.isRouted))
                     continue
                 }
-                visit(canonical, aggregate)
+                let parsed = autoreleasepool {
+                    parseFile(url: url, providerID: providerID, mtime: modified, size: size, previous: known)
+                }
+                guard let parsed else {
+                    result.failedFiles += 1
+                    NSLog("[UsageScan] %@: could not read %@", providerID, url.lastPathComponent)
+                    continue
+                }
+                cache.set(parsed, forPath: path)
+                result.files.append((path, parsed, folder.isRouted))
             }
             if enumerationFailed { result.enumerationFailed = true }
+        }
+        cache.save(keeping: result.present, under: rootPaths)
+        result.files.sort { $0.path < $1.path }
+        return result
+    }
+
+    /// Adds up one tool's logs per provider, day and model.
+    ///
+    /// The totals and the date-indexed rows both build on this, so the two can never disagree
+    /// about what a given day contains.
+    private static func scanTool(
+        _ providerID: String,
+        folders: [UsageLogRoots.Folder],
+        routing: UsageRouting,
+        cutoff: Date,
+        cache: UsageScanCache
+    ) -> ToolScan {
+        /// A model as answered by one provider, with what is needed to price it.
+        struct Line {
+            let providerID: String
+            let model: String
+            let rate: TokenPricingCatalog.Rate?
+            let thresholds: [Int]
+        }
+        var lines: [Line] = []
+        var lineIDs: [String: Int] = [:]
+        func lineID(rawModel: String, origin: UsageRouting.Origin, isRouted: Bool) -> Int? {
+            // The Kiro ledger already holds what VibeRouter sent to Kiro.
+            guard !isKiroProxyModel(rawModel) else { return nil }
+            let owner = routing.provider(forModel: rawModel, origin: origin, isRouted: isRouted)
+            let model = normalizeModel(rawModel) ?? rawModel
+            let id = "\(owner)\n\(model)"
+            if let known = lineIDs[id] { return known }
+            let rate = TokenPricingCatalog.knownRate(forModel: model)
+            lines.append(Line(
+                providerID: owner, model: model, rate: rate, thresholds: rate?.longContextTiers.map(\.thresholdTokens) ?? []
+            ))
+            lineIDs[id] = lines.count - 1
+            return lines.count - 1
+        }
+
+        var result = ToolScan(toolProviderID: providerID, cutoff: cutoff)
+        result.walk = walk(providerID, folders: folders, cutoff: cutoff, cache: cache)
+
+        // A forked or resumed file can hold a truncated mid-stream copy of a request;
+        // keep the most complete copy rather than whichever file enumerates first.
+        let cutoffTime = UInt32(clamping: Int(cutoff.timeIntervalSince1970))
+        var kept: [(row: UsageLogRow, line: Int, file: Int)] = []
+        var positions: [UInt64: Int] = [:]
+        for (fileIndex, entry) in result.walk.files.enumerated() {
+            var resolved: [Int: Int?] = [:]
+            for row in entry.file.rows where row.time >= cutoffTime {
+                let slot = Int(row.model) << 8 | Int(row.origin)
+                let line: Int?
+                if let known = resolved[slot] {
+                    line = known
+                } else {
+                    line = lineID(
+                        rawModel: entry.file.details.models[Int(row.model)],
+                        origin: UsageRouting.Origin(rawValue: row.origin) ?? .unknown,
+                        isRouted: entry.isRouted
+                    )
+                    resolved[slot] = .some(line)
+                }
+                guard let line else { continue }
+                if let position = positions[row.key] {
+                    let existing = kept[position].row
+                    if (existing.output, existing.total) >= (row.output, row.total) { continue }
+                    kept[position] = (row, line, fileIndex)
+                } else {
+                    positions[row.key] = kept.count
+                    kept.append((row, line, fileIndex))
+                }
+            }
+        }
+
+        // Days start on a quarter hour in every timezone, so one lookup serves a quarter hour of rows.
+        var dayOfQuarter: [UInt32: Int] = [:]
+        struct PriceKey: Hashable, Comparable {
+            let day: Int
+            let line: Int
+            let tier: Int
+            let billing: UInt8
+            static func < (a: PriceKey, b: PriceKey) -> Bool {
+                (a.day, a.line, a.tier, a.billing) < (b.day, b.line, b.tier, b.billing)
+            }
+        }
+        var counts: [PriceKey: PricedCounts] = [:]
+        for (row, line, fileIndex) in kept {
+            let quarter = row.time / 900
+            let day: Int
+            if let known = dayOfQuarter[quarter] {
+                day = known
+            } else {
+                day = dayKey(for: Date(timeIntervalSince1970: TimeInterval(row.time)))
+                dayOfQuarter[quarter] = day
+            }
+            let prompt = row.promptTokens
+            let tier = lines[line].thresholds.reduce(0) { prompt > $1 ? $0 + 1 : $0 }
+            counts[PriceKey(day: day, line: line, tier: tier, billing: row.billing), default: PricedCounts()].add(row)
+
+            let owner = lines[line].providerID
+            if owner != providerID {
+                let path = result.walk.files[fileIndex].path
+                result.providers[owner, default: ProviderDays()].sources[path] = result.walk.sources[path]
+            }
+        }
+
+        for key in counts.keys.sorted() {
+            guard let sum = counts[key] else { continue }
+            let line = lines[key.line]
+            var cost = 0.0
+            if let rate = line.rate {
+                cost = rate.costUSD(
+                    input: sum.input,
+                    output: sum.output,
+                    cacheRead: sum.cacheRead,
+                    cacheWrite: sum.cacheWrite5m,
+                    cacheWrite1h: sum.cacheWrite1h,
+                    promptTokens: key.tier == 0 ? nil : line.thresholds[key.tier - 1] + 1
+                )
+                cost *= TokenPricingCatalog.multiplier(
+                    for: TokenPricingCatalog.Billing(code: key.billing),
+                    model: line.model,
+                    on: Date(timeIntervalSince1970: TimeInterval(key.day))
+                )
+                cost += Double(sum.webSearches) * TokenPricingCatalog.webSearchUSD
+            }
+            result.providers[line.providerID, default: ProviderDays()]
+                .days[key.day, default: [:]][line.model, default: ModelBucket()]
+                .add(ModelBucket(
+                    input: sum.input,
+                    output: sum.output,
+                    cacheRead: sum.cacheRead,
+                    cacheWrite: sum.cacheWrite5m + sum.cacheWrite1h,
+                    total: sum.total,
+                    requests: sum.requests,
+                    cost: cost
+                ))
         }
         return result
     }
 
-    /// Walks the provider's log trees and returns per-day, per-model buckets within the
-    /// history window: `day-start epoch (local) -> (model -> bucket)`.
-    ///
-    /// Both the rolled-up `scan()` and the date-indexed daily API build on this, so the
-    /// two can never disagree about what a given day contains.
-    private static func scanPerDay(
-        providerID: String,
-        directories: [URL],
-        now: Date,
-        historyDays: Int
-    ) -> PerDayScan {
-        let cutoff = historyCutoff(now: now, historyDays: historyDays)
-        let cutoffDay = dayKey(for: cutoff)
-        var perDay: [Int: [String: ModelBucket]] = [:]
-        var winners: [String: KeyedRequest] = [:]
-        var visited: [(path: String, aggregate: FileAggregate)] = []
-
-        let walk = walkFiles(providerID: providerID, directories: directories, cutoff: cutoff) { path, aggregate in
-            visited.append((path, aggregate))
-        }
-
-        // Float sums follow path and request-key order, so an unchanged tree always yields identical costs.
-        for (_, aggregate) in visited.sorted(by: { $0.path < $1.path }) {
-            // Codex perDayModels only hold token_count usage from before a rollout's first token_usage_record.
-            for (day, models) in aggregate.perDayModels where day >= cutoffDay {
-                var dayModels = perDay[day] ?? [:]
-                for (model, bucket) in models {
-                    dayModels[model, default: ModelBucket()].add(bucket)
-                }
-                perDay[day] = dayModels
-            }
-            // A forked or resumed file can hold a truncated mid-stream copy of a request;
-            // keep the most complete snapshot rather than whichever file enumerates first.
-            for (key, request) in aggregate.keyedRequests {
-                if let existing = winners[key], (existing.output, existing.total) >= (request.output, request.total) {
-                    continue
-                }
-                winners[key] = request
-            }
-        }
-
-        for key in winners.keys.sorted() {
-            guard let request = winners[key], request.day >= cutoffDay else { continue }
-            var dayModels = perDay[request.day] ?? [:]
-            for part in request.parts {
-                dayModels[part.model, default: ModelBucket()].add(part.bucket)
-            }
-            perDay[request.day] = dayModels
-        }
-
-        pruneCache(keeping: walk.liveKeys, roots: directories)
-        return PerDayScan(perDay: perDay, walk: walk, cutoff: cutoff)
-    }
-
-    /// Per-day, per-model usage for one provider, keyed by calendar day.
-    /// Returns nil when this provider has no scannable log trees.
-    static func dailyUsage(
-        for serviceType: ServiceType,
-        now: Date = Date(),
-        historyDays: Int = 30
-    ) -> [UsageDayKey: DailyProviderUsage]? {
-        let roots = roots(for: serviceType)
-        guard !roots.directories.isEmpty else { return nil }
-        return dailyScan(providerID: roots.providerID, directories: roots.directories, now: now, historyDays: historyDays).days
-    }
-
     /// Converts raw day buckets into the shared date-indexed model.
     /// These trees carry per-event timestamps, so fidelity is `.exact` unless a file was unreadable.
-    private static func dailyProviderUsage(
+    fileprivate static func dailyProviderUsage(
         providerID: String,
         perDay: [Int: [String: ModelBucket]],
         fidelity: DailyUsageFidelity
@@ -657,7 +819,7 @@ enum LocalTokenCostScanner {
                         volumeUnit: .tokens
                     )
                 }
-                .sorted { $0.totalVolume > $1.totalVolume }
+                .sorted { $0.totalVolume != $1.totalVolume ? $0.totalVolume > $1.totalVolume : $0.model < $1.model }
             guard !rows.isEmpty else { continue }
             result[UsageDayKey(epoch: day)] = DailyProviderUsage(
                 providerID: providerID,
@@ -669,13 +831,11 @@ enum LocalTokenCostScanner {
         return result
     }
 
-    private static func scan(providerID: String, directories: [URL], now: Date, historyDays: Int) -> AggregateDetail {
-        let perDay = scanPerDay(
-            providerID: providerID,
-            directories: directories,
-            now: now,
-            historyDays: historyDays
-        ).perDay
+    fileprivate static func costSnapshot(
+        providerID: String,
+        perDay: [Int: [String: ModelBucket]],
+        now: Date
+    ) -> ProviderCostSnapshot? {
         let todayKey = dayKey(for: now)
 
         var totalBuckets: [String: ModelBucket] = [:]
@@ -713,151 +873,172 @@ enum LocalTokenCostScanner {
             }
             .sorted { lhs, rhs in
                 if lhs.totalTokens != rhs.totalTokens { return lhs.totalTokens > rhs.totalTokens }
-                return lhs.estimatedCostUSD > rhs.estimatedCostUSD
+                return lhs.model < rhs.model
             }
 
-        return AggregateDetail(
+        guard historyTokens > 0 else { return nil }
+        return ProviderCostSnapshot.make(
+            providerID: providerID,
             sessionTokens: sessionTokens,
-            last30DaysTokens: historyTokens,
             sessionCostUSD: sessionCost,
+            last30DaysTokens: historyTokens,
             last30DaysCostUSD: historyCost,
-            models: models
+            models: models,
+            updatedAt: now
         )
     }
 
-    // MARK: - Per-file cache
-
-    /// Cached costs are only valid for the price table and timezone they were computed with.
-    private static func currentPricingKey() -> String {
-        "\(RemotePricingCatalog.generation)|\(AppSettings.shared.autoUpdatePricing)|\(TimeZone.current.identifier)"
-    }
-
-    private static func fileAggregate(
-        path: String,
-        url: URL,
-        providerID: String,
-        mtime: Date,
-        size: Int,
-        pricingKey: String
-    ) -> FileAggregate {
-        cacheLock.lock()
-        let cached = fileCache[path]
-        cacheLock.unlock()
-        if let cached, cached.mtime == mtime, cached.size == size, cached.pricingKey == pricingKey, !cached.readFailed {
-            return cached
-        }
-
-        let parsed = parseFile(url: url, providerID: providerID, mtime: mtime, size: size, pricingKey: pricingKey, previous: cached)
-
-        cacheLock.lock()
-        fileCache[path] = parsed
-        cacheLock.unlock()
-        return parsed
-    }
+    // MARK: - Per-file parse
 
     /// Byte offset the cached parse of `path` stopped at, for tests.
     static func cachedParsedOffset(forPath path: String) -> Int? {
-        let canonical = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        return fileCache[canonical]?.parsedOffset
+        memoryCache.file(atPath: realURL(URL(fileURLWithPath: path)).path)?.details.parsedOffset
     }
 
     /// Append-only `.jsonl` logs resume from the last parsed offset when the bytes just
-    /// before it are unchanged; anything else (rewrite, truncation, repricing) re-parses.
-    private static func canResume(_ previous: FileAggregate, url: URL, size: Int, pricingKey: String) -> Bool {
-        guard previous.pricingKey == pricingKey,
-              !previous.readFailed,
-              url.pathExtension.lowercased() == "jsonl",
-              previous.parsedOffset > 0,
-              size >= previous.parsedOffset,
-              !previous.tailFingerprint.isEmpty
+    /// before it are unchanged; anything else (rewrite, truncation) re-parses.
+    private static func canResume(_ previous: UsageLogFile, url: URL, size: Int) -> Bool {
+        let details = previous.details
+        guard url.pathExtension.lowercased() == "jsonl",
+              details.parsedOffset > 0,
+              size >= details.parsedOffset,
+              !details.tailFingerprint.isEmpty
         else { return false }
-        let start = previous.parsedOffset - previous.tailFingerprint.count
-        return readBytes(url: url, offset: start, count: previous.tailFingerprint.count) == previous.tailFingerprint
+        let start = details.parsedOffset - details.tailFingerprint.count
+        return readBytes(url: url, offset: start, count: details.tailFingerprint.count) == details.tailFingerprint
     }
 
-    private static func parseFile(
-        url: URL,
-        providerID: String,
-        mtime: Date,
-        size: Int,
-        pricingKey: String,
-        previous: FileAggregate?
-    ) -> FileAggregate {
-        let fresh = FileAggregate(
+    /// Nil when the file cannot be read.
+    private static func parseFile(url: URL, providerID: String, mtime: Date, size: Int, previous: UsageLogFile?) -> UsageLogFile? {
+        var file = UsageLogFile(
+            providerID: providerID,
             mtime: mtime,
             size: size,
-            pricingKey: pricingKey,
-            state: ParseState(currentModel: defaultModel(for: providerID))
+            details: .init(state: .init(currentModel: defaultModel(for: providerID)))
         )
-        var aggregate = fresh
-        if let previous, canResume(previous, url: url, size: size, pricingKey: pricingKey) {
-            aggregate = previous
-            aggregate.mtime = mtime
-            aggregate.size = size
+        if let previous, canResume(previous, url: url, size: size) {
+            file.details = previous.details
+            file.rows = previous.rows
         }
 
+        var builder = FileBuilder(file: file, name: url.lastPathComponent)
         let needles = prefilterNeedles(for: providerID)
-        let end = forEachLine(url: url, from: aggregate.parsedOffset) { base, count, trailing in
+        let end = forEachLine(url: url, from: file.details.parsedOffset) { base, count, trailing in
             if !trailing, !containsAny(base, count, needles) { return true }
             let object = try? JSONSerialization.jsonObject(with: Data(bytes: base, count: count))
             guard let object else { return !trailing }
             guard let json = object as? [String: Any], containsAny(base, count, needles) else { return true }
-            consume(json, into: &aggregate, providerID: providerID)
+            consume(json, into: &builder)
             return true
         }
+        guard let end else { return nil }
 
-        guard let end else {
-            var failed = fresh
-            failed.readFailed = true
-            return failed
-        }
-        aggregate.parsedOffset = end
+        file = builder.file
+        file.details.parsedOffset = end
         let fingerprintLength = min(tailFingerprintLength, end)
-        aggregate.tailFingerprint = readBytes(url: url, offset: end - fingerprintLength, count: fingerprintLength) ?? Data()
-        return aggregate
+        file.details.tailFingerprint = readBytes(url: url, offset: end - fingerprintLength, count: fingerprintLength) ?? Data()
+        return file
     }
 
-    private static func consume(_ json: [String: Any], into aggregate: inout FileAggregate, providerID: String) {
-        if let model = trackModel(from: json, providerID: providerID) {
-            aggregate.state.currentModel = model
+    /// Collects a file's rows; within one file the last line of a request wins.
+    private struct FileBuilder {
+        var file: UsageLogFile
+        private let name: String
+        private var positions: [UInt64: Int]
+        private var modelIDs: [String: UInt16]
+
+        init(file: UsageLogFile, name: String) {
+            self.file = file
+            self.name = name
+            positions = Dictionary(file.rows.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { $1 })
+            modelIDs = Dictionary(file.details.models.enumerated().map { ($1, UInt16($0)) }, uniquingKeysWith: { $1 })
+        }
+
+        mutating func store(_ usage: LineUsage) {
+            // Attribute to the moment the line was written (falls back to file mtime).
+            let time = UInt32(clamping: Int((usage.timestamp ?? file.mtime).timeIntervalSince1970))
+            for (index, pass) in usage.passes.enumerated() {
+                var row = pass.row
+                row.time = time
+                row.model = modelID(pass.model)
+                if let key = usage.dedupKey {
+                    row.key = Self.hash(index == 0 ? key : "\(key)#\(index)")
+                } else {
+                    // No identity: the file name and the line's own figures tell a copied file from a new request.
+                    row.key = Self.hash("\(name)|\(file.details.state.codexPrevCumulative)|\(file.rows.count)|\(time)|\(row.input)|\(row.output)")
+                }
+                if let position = positions[row.key] {
+                    file.rows[position] = row
+                } else {
+                    positions[row.key] = file.rows.count
+                    file.rows.append(row)
+                }
+            }
+        }
+
+        private mutating func modelID(_ model: String) -> UInt16 {
+            if let known = modelIDs[model] { return known }
+            guard let id = UInt16(exactly: file.details.models.count) else { return 0 }
+            file.details.models.append(model)
+            modelIDs[model] = id
+            return id
+        }
+
+        /// FNV-1a. Swift's own hash changes with every launch, and these are stored.
+        private static func hash(_ text: String) -> UInt64 {
+            text.utf8.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
+        }
+    }
+
+    private static func consume(_ json: [String: Any], into builder: inout FileBuilder) {
+        if let model = trackModel(from: json, providerID: builder.file.providerID) {
+            builder.file.details.state.currentModel = model
         }
 
         let usage: LineUsage?
-        switch providerID {
+        switch builder.file.providerID {
         case "codex":
-            usage = consumeCodex(json, state: &aggregate.state)
+            usage = consumeCodex(json, state: &builder.file.details.state)
         case "claude":
-            if let kiro = kiroProxyEntry(from: json, fallbackDate: aggregate.mtime) {
-                aggregate.kiroEntries[kiro.key] = kiro.entry
+            if let kiro = kiroProxyEntry(from: json, fallbackDate: builder.file.mtime) {
+                builder.file.details.kiroEntries[kiro.key] = kiro.entry
                 return
             }
             usage = extractClaudeUsage(from: json)
-        case "gemini":
-            guard let extracted = extractGeminiUsage(from: json, fallbackModel: aggregate.state.currentModel) else { return }
-            if let messageID = json["id"] as? String, !messageID.isEmpty,
-               !aggregate.state.seenGeminiMessageIDs.insert(messageID).inserted
-            {
-                return
-            }
-            usage = extracted
         default:
-            usage = extractGenericUsage(from: json, fallbackModel: aggregate.state.currentModel)
+            usage = extractGeminiUsage(from: json, fallbackModel: builder.file.details.state.currentModel)
         }
-        guard let usage, !usage.parts.isEmpty else { return }
+        if let usage { builder.store(usage) }
+    }
 
-        // Attribute to the day the line happened (falls back to file mtime).
-        let day = dayKey(for: usage.timestamp ?? aggregate.mtime)
-        if let key = usage.dedupKey {
-            aggregate.keyedRequests[key] = KeyedRequest(day: day, parts: usage.parts)
-            return
-        }
-        var dayModels = aggregate.perDayModels[day] ?? [:]
-        for part in usage.parts {
-            dayModels[part.model, default: ModelBucket()].add(part.bucket)
-        }
-        aggregate.perDayModels[day] = dayModels
+    /// Clamped, since a corrupt line must not trap.
+    private static func row(
+        input: Int,
+        output: Int,
+        cacheRead: Int = 0,
+        cacheWrite5m: Int = 0,
+        cacheWrite1h: Int = 0,
+        total: Int,
+        webSearches: Int = 0,
+        origin: UsageRouting.Origin = .unknown,
+        billing: TokenPricingCatalog.Billing = .standard,
+        countsAsRequest: Bool = true
+    ) -> UsageLogRow {
+        UsageLogRow(
+            key: 0,
+            time: 0,
+            input: UInt32(clamping: input),
+            output: UInt32(clamping: output),
+            cacheRead: UInt32(clamping: cacheRead),
+            cacheWrite5m: UInt32(clamping: cacheWrite5m),
+            cacheWrite1h: UInt32(clamping: cacheWrite1h),
+            total: UInt32(clamping: total),
+            webSearches: UInt16(clamping: webSearches),
+            model: 0,
+            origin: origin.rawValue,
+            billing: billing.code,
+            requests: countsAsRequest ? 1 : 0
+        )
     }
 
     // MARK: - Streaming
@@ -865,10 +1046,9 @@ enum LocalTokenCostScanner {
     private static func prefilterNeedles(for providerID: String) -> [[UInt8]] {
         let strings: [String]
         switch providerID {
-        case "codex": strings = ["token_count", "token_usage_record", "session_meta", "\"model"]
+        case "codex": strings = ["token_count", "token_usage_record", "session_meta", "\"model", "\"service_tier\""]
         case "claude": strings = ["\"usage\""]
-        case "gemini": strings = ["\"tokens\"", "\"model"]
-        default: strings = ["\"usage\"", "\"model"]
+        default: strings = ["\"tokens\"", "\"model"]
         }
         return strings.map { Array($0.utf8) }
     }
@@ -932,6 +1112,13 @@ enum LocalTokenCostScanner {
         return bufferStart
     }
 
+    /// Foundation's own resolver drops `/private`, which the folder enumerator keeps.
+    private static func realURL(_ url: URL) -> URL {
+        guard let real = realpath(url.path, nil) else { return url }
+        defer { free(real) }
+        return URL(fileURLWithPath: String(cString: real))
+    }
+
     private static func readBytes(url: URL, offset: Int, count: Int) -> Data? {
         guard offset >= 0, count > 0, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
@@ -947,10 +1134,9 @@ enum LocalTokenCostScanner {
 
     private static func defaultModel(for providerID: String) -> String {
         switch providerID {
-        case "codex": return "gpt-5.4" // current default family in local sessions
-        case "claude": return "claude-sonnet-4"
-        case "gemini": return "gemini-unknown"
-        default: return providerID
+        case "codex": return "codex-unknown"
+        case "claude": return "claude"
+        default: return "gemini-unknown"
         }
     }
 
@@ -962,41 +1148,35 @@ enum LocalTokenCostScanner {
             let type = json["type"] as? String
             if let payload = json["payload"] as? [String: Any] {
                 // session_meta / turn_context payload.model
-                if let model = normalizeModel(stringValue(payload, keys: ["model", "model_name"])) {
-                    return model
-                }
+                if let model = stringValue(payload, keys: ["model", "model_name"]) { return model }
                 if let mode = payload["collaboration_mode"] as? [String: Any],
                    let settings = mode["settings"] as? [String: Any],
-                   let model = normalizeModel(stringValue(settings, keys: ["model"]))
+                   let model = stringValue(settings, keys: ["model"])
                 {
                     return model
                 }
                 // Some builds nest model under info
-                if let info = payload["info"] as? [String: Any],
-                   let model = normalizeModel(stringValue(info, keys: ["model"]))
-                {
-                    return model
-                }
+                if let info = payload["info"] as? [String: Any], let model = stringValue(info, keys: ["model"]) { return model }
             }
             // Top-level model on turn_context events
-            if type == "turn_context" || type == "session_meta",
-               let model = normalizeModel(stringValue(json, keys: ["model"]))
-            {
-                return model
-            }
+            if type == "turn_context" || type == "session_meta" { return stringValue(json, keys: ["model"]) }
             return nil
         case "claude":
             return nil
         default:
-            return normalizeModel(extractGenericModel(from: json))
+            return stringValue(json, keys: ["model", "model_name", "modelName"])
         }
     }
 
     /// Codex: `token_usage_record` (exact per response) when the rollout has them, else the
     /// per-turn `token_count` delta. Replayed parent history in subagent and forked rollouts is skipped.
-    private static func consumeCodex(_ json: [String: Any], state: inout ParseState) -> LineUsage? {
+    private static func consumeCodex(_ json: [String: Any], state: inout UsageLogFile.ParseState) -> LineUsage? {
         let type = json["type"] as? String
         let payload = json["payload"] as? [String: Any]
+
+        if let settings = payload?["thread_settings"] as? [String: Any] {
+            state.codexServiceTier = stringValue(settings, keys: ["service_tier"])
+        }
 
         if type == "session_meta" {
             if !state.codexSawSessionMeta {
@@ -1026,10 +1206,12 @@ enum LocalTokenCostScanner {
         if type == "token_usage_record" {
             guard !isReplay, let payload, let usage = payload["usage"] as? [String: Any] else { return nil }
             state.codexUsesRecords = true
-            let model = normalizeModel(stringValue(payload, keys: ["model"])) ?? state.currentModel
+            let model = stringValue(payload, keys: ["model"]) ?? state.currentModel
             let key = stringValue(payload, keys: ["response_id"]).map { "codex-response:\($0)" }
                 ?? "codex-record:\(stringValue(payload, keys: ["thread_id"]) ?? "")|\(optionalInt(json["ordinal"]) ?? -1)|\(stringValue(json, keys: ["timestamp"]) ?? "")"
-            return codexLineUsage(usage, model: model, timestamp: parseTimestamp(json["timestamp"]), dedupKey: key)
+            return codexLineUsage(
+                usage, model: model, tier: state.codexServiceTier, timestamp: parseTimestamp(json["timestamp"]), dedupKey: key
+            )
         }
 
         guard type == "event_msg",
@@ -1046,17 +1228,17 @@ enum LocalTokenCostScanner {
         // Use only the per-turn delta; total_token_usage is cumulative for the whole session.
         guard !isReplay, !state.codexUsesRecords, let last = info["last_token_usage"] as? [String: Any] else { return nil }
 
-        let model = normalizeModel(stringValue(payload, keys: ["model"]))
-            ?? normalizeModel(stringValue(info, keys: ["model"]))
-            ?? state.currentModel
-        return codexLineUsage(last, model: model, timestamp: parseTimestamp(json["timestamp"]), dedupKey: nil)
+        let model = stringValue(payload, keys: ["model"]) ?? stringValue(info, keys: ["model"]) ?? state.currentModel
+        return codexLineUsage(
+            last, model: model, tier: state.codexServiceTier, timestamp: parseTimestamp(json["timestamp"]), dedupKey: nil
+        )
     }
 
     /// A fork without a subagent ordinal opens with a replay of the parent's turns, written in one burst.
     private static let codexForkReplayBurst: TimeInterval = 60
 
     /// Replay ends at the first turn whose UUIDv7 id postdates the fork, or the first line written after the burst.
-    private static func endsForkReplay(_ json: [String: Any], type: String?, payload: [String: Any]?, state: ParseState) -> Bool {
+    private static func endsForkReplay(_ json: [String: Any], type: String?, payload: [String: Any]?, state: UsageLogFile.ParseState) -> Bool {
         if let deadline = state.codexForkReplayDeadline, let at = parseTimestamp(json["timestamp"]), at > deadline {
             return true
         }
@@ -1075,9 +1257,14 @@ enum LocalTokenCostScanner {
         return Int64(hex.prefix(12), radix: 16)
     }
 
-    /// `input_tokens` includes cached reads and cache writes; the long-context tier is chosen
-    /// from that full prompt size, per request.
-    private static func codexLineUsage(_ usage: [String: Any], model: String, timestamp: Date?, dedupKey: String?) -> LineUsage? {
+    /// `input_tokens` includes cached reads and cache writes.
+    private static func codexLineUsage(
+        _ usage: [String: Any],
+        model: String,
+        tier: String?,
+        timestamp: Date?,
+        dedupKey: String?
+    ) -> LineUsage? {
         let inputTokens = intValue(usage, keys: ["input_tokens"])
         let cachedInput = min(inputTokens, intValue(usage, keys: ["cached_input_tokens", "cache_read_input_tokens"]))
         let cacheWrite = min(max(0, inputTokens - cachedInput), intValue(usage, keys: ["cache_write_input_tokens"]))
@@ -1086,25 +1273,15 @@ enum LocalTokenCostScanner {
         if total == 0 { total = inputTokens + outputTokens }
         if total == 0 { return nil }
 
-        let uncached = max(0, inputTokens - cachedInput - cacheWrite)
-        let cost = TokenPricingCatalog.requestCostUSD(
-            model: model,
-            uncachedInput: uncached,
+        let row = row(
+            input: max(0, inputTokens - cachedInput - cacheWrite),
+            output: outputTokens,
             cacheRead: cachedInput,
             cacheWrite5m: cacheWrite,
-            output: outputTokens,
-            promptTokens: inputTokens
-        )
-        let bucket = ModelBucket(
-            input: uncached,
-            output: outputTokens,
-            cacheRead: cachedInput,
-            cacheWrite: cacheWrite,
             total: total,
-            requests: 1,
-            cost: cost
+            billing: .init(openAITier: tier)
         )
-        return LineUsage(parts: [UsagePart(model: model, bucket: bucket)], timestamp: timestamp, dedupKey: dedupKey)
+        return LineUsage(passes: [(model, row)], timestamp: timestamp, dedupKey: dedupKey)
     }
 
     private static func isKiroProxyModel(_ raw: String) -> Bool {
@@ -1118,65 +1295,67 @@ enum LocalTokenCostScanner {
               let usage = message["usage"] as? [String: Any]
         else { return nil }
 
-        let rawModel = stringValue(message, keys: ["model"])
-        if let rawModel, isKiroProxyModel(rawModel) { return nil }
-        let model = normalizeModel(rawModel) ?? "claude"
-        // Skip Claude's internal synthetic/interrupt messages (<synthetic>).
-        guard isPlausibleModel(model) else { return nil }
-
-        let parts = claudeUsageParts(usage, model: model)
-        guard !parts.isEmpty else { return nil }
+        // Every id is a real model here; only Claude's internal `<synthetic>` messages are not.
+        let model = stringValue(message, keys: ["model"]) ?? "claude"
+        guard !model.hasPrefix("<"), !model.contains(" ") else { return nil }
 
         // Identity of the billed API request. Every content-block line of one turn (and any
         // copy in a resumed session's file) repeats it, so the scanner counts per key, not
         // per line. Keyless lines (very old logs) fall back to per-line counting.
         let messageID = stringValue(message, keys: ["id"])
         let requestID = stringValue(json, keys: ["requestId"])
+        let origin: UsageRouting.Origin = messageID?.hasPrefix("resp_") == true ? .openAI : requestID != nil ? .anthropic : .unknown
+        let passes = claudePasses(usage, model: model, origin: origin)
+        guard !passes.isEmpty else { return nil }
         let dedupKey: String? = (messageID != nil || requestID != nil)
             ? "\(messageID ?? "")|\(requestID ?? "")"
             : nil
 
-        return LineUsage(parts: parts, timestamp: parseTimestamp(json["timestamp"]), dedupKey: dedupKey)
+        return LineUsage(passes: passes, timestamp: parseTimestamp(json["timestamp"]), dedupKey: dedupKey)
     }
 
     /// Server-side fallback bills several sampling passes (`usage.iterations`), each on its own
     /// model; the top-level fields only describe the last one.
-    private static func claudeUsageParts(_ usage: [String: Any], model: String) -> [UsagePart] {
-        if let iterations = usage["iterations"] as? [[String: Any]], iterations.count > 1 {
-            return iterations.enumerated().compactMap { index, iteration in
-                let iterationModel = normalizeModel(stringValue(iteration, keys: ["model"])).flatMap { isPlausibleModel($0) ? $0 : nil }
-                return anthropicPart(iteration, model: iterationModel ?? model, countsAsRequest: index == iterations.count - 1)
-            }
-        }
-        return anthropicPart(usage, model: model, countsAsRequest: true).map { [$0] } ?? []
-    }
+    private static func claudePasses(
+        _ usage: [String: Any],
+        model: String,
+        origin: UsageRouting.Origin
+    ) -> [(model: String, row: UsageLogRow)] {
+        let billing = TokenPricingCatalog.Billing(
+            claudeSpeed: stringValue(usage, keys: ["speed"]),
+            tier: stringValue(usage, keys: ["service_tier"]),
+            geo: stringValue(usage, keys: ["inference_geo"])
+        )
+        let searches = (usage["server_tool_use"] as? [String: Any]).map { intValue($0, keys: ["web_search_requests"]) } ?? 0
 
-    private static func anthropicPart(_ usage: [String: Any], model: String, countsAsRequest: Bool) -> UsagePart? {
-        let input = intValue(usage, keys: ["input_tokens"])
-        let output = intValue(usage, keys: ["output_tokens"])
-        let cacheRead = intValue(usage, keys: ["cache_read_input_tokens"])
-        let writes = cacheWriteSplit(usage)
-        let cacheWrite = writes.fiveMinute + writes.oneHour
-        let total = input + output + cacheRead + cacheWrite
-        guard total > 0 else { return nil }
-        let cost = TokenPricingCatalog.requestCostUSD(
-            model: model,
-            uncachedInput: input,
-            cacheRead: cacheRead,
-            cacheWrite5m: writes.fiveMinute,
-            cacheWrite1h: writes.oneHour,
-            output: output
-        )
-        let bucket = ModelBucket(
-            input: input,
-            output: output,
-            cacheRead: cacheRead,
-            cacheWrite: cacheWrite,
-            total: total,
-            requests: countsAsRequest ? 1 : 0,
-            cost: cost
-        )
-        return UsagePart(model: model, bucket: bucket)
+        func pass(_ usage: [String: Any], model: String, isLast: Bool) -> (model: String, row: UsageLogRow)? {
+            let input = intValue(usage, keys: ["input_tokens"])
+            let output = intValue(usage, keys: ["output_tokens"])
+            let cacheRead = intValue(usage, keys: ["cache_read_input_tokens"])
+            let writes = cacheWriteSplit(usage)
+            let total = input + output + cacheRead + writes.fiveMinute + writes.oneHour
+            guard total > 0 else { return nil }
+            return (model, row(
+                input: input,
+                output: output,
+                cacheRead: cacheRead,
+                cacheWrite5m: writes.fiveMinute,
+                cacheWrite1h: writes.oneHour,
+                total: total,
+                webSearches: isLast ? searches : 0,
+                origin: origin,
+                billing: billing,
+                countsAsRequest: isLast
+            ))
+        }
+
+        guard let iterations = usage["iterations"] as? [[String: Any]], iterations.count > 1 else {
+            return pass(usage, model: model, isLast: true).map { [$0] } ?? []
+        }
+        return iterations.enumerated().compactMap { index, iteration in
+            let own = stringValue(iteration, keys: ["model"]).flatMap { $0.hasPrefix("<") ? nil : $0 }
+            return pass(iteration, model: own ?? model, isLast: index == iterations.count - 1)
+        }
     }
 
     /// 5-minute vs 1-hour cache writes. Without a `cache_creation` breakdown every write is 5-minute.
@@ -1221,31 +1400,21 @@ enum LocalTokenCostScanner {
 
     /// Gemini CLI writes per-response lines as `{"type":"gemini","model":…,"timestamp":…,
     /// "tokens":{"input","output","cached","thoughts","tool","total"}}` — a TOP-LEVEL `tokens`
-    /// object, NOT the OpenAI-style `usage` dict the generic extractor looks for.
+    /// object, not an OpenAI-style `usage` dict.
     private static func extractGeminiUsage(from json: [String: Any], fallbackModel: String) -> LineUsage? {
         guard (json["type"] as? String) == "gemini",
               let tokens = json["tokens"] as? [String: Any]
         else { return nil }
-        let model = normalizeModel(stringValue(json, keys: ["model"])) ?? fallbackModel
-        guard isPlausibleModel(model) else { return nil }
-
+        let model = stringValue(json, keys: ["model"]) ?? fallbackModel
         let b = geminiTokenBreakdown(tokens)
         if b.total == 0 { return nil }
-        let cost = TokenPricingCatalog.requestCostUSD(
-            model: model,
-            uncachedInput: b.nonCachedInput,
-            cacheRead: b.cacheRead,
-            output: b.billedOutput
+        let row = row(input: b.nonCachedInput, output: b.billedOutput, cacheRead: b.cacheRead, total: b.total)
+        return LineUsage(
+            passes: [(model, row)],
+            timestamp: parseTimestamp(json["timestamp"]),
+            // Gemini CLI rewrites the same assistant message with identical `tokens`.
+            dedupKey: stringValue(json, keys: ["id"]).map { "gemini:\($0)" }
         )
-        let bucket = ModelBucket(
-            input: b.nonCachedInput,
-            output: b.billedOutput,
-            cacheRead: b.cacheRead,
-            total: b.total,
-            requests: 1,
-            cost: cost
-        )
-        return LineUsage(parts: [UsagePart(model: model, bucket: bucket)], timestamp: parseTimestamp(json["timestamp"]))
     }
 
     /// Pure token math for a Gemini `tokens` object. `input` (promptTokenCount) already
@@ -1264,88 +1433,10 @@ enum LocalTokenCostScanner {
         return (nonCachedInput, billedOutput, cached, total)
     }
 
-    /// Best-effort for other providers. Only counts lines with both a usage dict and a
-    /// *plausible* model, so session titles / junk never show up as "random models".
-    private static func extractGenericUsage(from json: [String: Any], fallbackModel: String) -> LineUsage? {
-        guard let usage = genericUsageDict(from: json) else { return nil }
-        let model = normalizeModel(extractGenericModel(from: json)) ?? fallbackModel
-        guard isPlausibleModel(model) else { return nil }
-
-        let input = intValue(usage, keys: ["input_tokens", "prompt_tokens", "inputTokens", "promptTokens"])
-        let output = intValue(usage, keys: ["output_tokens", "completion_tokens", "outputTokens", "completionTokens"])
-        let cacheRead = intValue(usage, keys: [
-            "cache_read_input_tokens", "cache_read_tokens", "cacheReadInputTokens", "cached_tokens",
-        ])
-        let writes = cacheWriteSplit(usage)
-        let cacheWrite = writes.fiveMinute + writes.oneHour
-        let total = input + output + cacheRead + cacheWrite
-        if total == 0 { return nil }
-
-        let cost = TokenPricingCatalog.requestCostUSD(
-            model: model,
-            uncachedInput: input,
-            cacheRead: cacheRead,
-            cacheWrite5m: writes.fiveMinute,
-            cacheWrite1h: writes.oneHour,
-            output: output
-        )
-        let bucket = ModelBucket(
-            input: input,
-            output: output,
-            cacheRead: cacheRead,
-            cacheWrite: cacheWrite,
-            total: total,
-            requests: 1,
-            cost: cost
-        )
-        return LineUsage(parts: [UsagePart(model: model, bucket: bucket)], timestamp: parseTimestamp(json["timestamp"]))
-    }
-
-    private static func genericUsageDict(from json: [String: Any]) -> [String: Any]? {
-        if let usage = json["usage"] as? [String: Any] { return usage }
-        if let message = json["message"] as? [String: Any], let usage = message["usage"] as? [String: Any] {
-            return usage
-        }
-        if let response = json["response"] as? [String: Any], let usage = response["usage"] as? [String: Any] {
-            return usage
-        }
-        if let body = json["body"] as? [String: Any], let usage = body["usage"] as? [String: Any] {
-            return usage
-        }
-        return nil
-    }
-
-    private static func extractGenericModel(from json: [String: Any]) -> String? {
-        // NOTE: "slug" intentionally excluded — it is a session title in Claude logs and
-        // was the main cause of bogus "models" in analytics.
-        if let direct = stringValue(json, keys: ["model", "model_name", "modelName"]) { return direct }
-        if let message = json["message"] as? [String: Any],
-           let m = stringValue(message, keys: ["model", "model_name"]) { return m }
-        if let request = json["request"] as? [String: Any],
-           let m = stringValue(request, keys: ["model", "model_name"]) { return m }
-        return nil
-    }
-
     // MARK: - Model helpers
 
     private static func normalizeModel(_ raw: String?) -> String? {
         TokenPricingCatalog.normalizeModelID(raw)
-    }
-
-    /// Rejects session titles, `<synthetic>`, prose, and other non-model strings.
-    private static func isPlausibleModel(_ name: String) -> Bool {
-        let n = name.lowercased()
-        if n.isEmpty || n == "unknown" { return false }
-        if n.hasPrefix("<") { return false }        // <synthetic>
-        if n.count > 80 { return false }
-        if n.contains(" ") { return false }         // titles / sentences
-        let families = [
-            "gpt", "o1", "o3", "o4", "codex", "claude", "sonnet", "opus", "haiku",
-            "gemini", "grok", "glm", "qwen", "kimi", "moonshot", "deepseek",
-            "llama", "mistral", "gemma", "flash", "pro", "command", "nova",
-            "kiro", "copilot", "opencode", "auto",
-        ]
-        return families.contains { n.contains($0) }
     }
 
     // MARK: - Primitive helpers
@@ -1356,7 +1447,7 @@ enum LocalTokenCostScanner {
 
     private static func parseTimestamp(_ value: Any?) -> Date? {
         if let s = value as? String, !s.isEmpty {
-            return isoFormatterWithFraction.date(from: s) ?? isoFormatter.date(from: s)
+            return utcDate(s) ?? isoFormatterWithFraction.date(from: s) ?? isoFormatter.date(from: s)
         }
         if let ms = value as? Double {
             return Date(timeIntervalSince1970: ms > 1_000_000_000_000 ? ms / 1000 : ms)
@@ -1366,6 +1457,41 @@ enum LocalTokenCostScanner {
             return Date(timeIntervalSince1970: d > 1_000_000_000_000 ? d / 1000 : d)
         }
         return nil
+    }
+
+    /// `2026-09-28T10:00:00.000Z`, which every tool writes, without a formatter: reading a date is
+    /// otherwise the most expensive step of a scan.
+    static func utcDate(_ text: String) -> Date? {
+        let bytes = Array(text.utf8)
+        guard bytes.count >= 20, bytes.last == UInt8(ascii: "Z"), bytes[10] == UInt8(ascii: "T"),
+              bytes[4] == UInt8(ascii: "-"), bytes[7] == UInt8(ascii: "-"),
+              bytes[13] == UInt8(ascii: ":"), bytes[16] == UInt8(ascii: ":")
+        else { return nil }
+        func number(_ range: Range<Int>) -> Int? {
+            var value = 0
+            for byte in bytes[range] {
+                guard byte >= 48, byte <= 57 else { return nil }
+                value = value * 10 + Int(byte - 48)
+            }
+            return value
+        }
+        guard let year = number(0..<4), let month = number(5..<7), let day = number(8..<10),
+              let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19),
+              (1...12).contains(month), (1...31).contains(day), hour < 24, minute < 60, second < 61
+        else { return nil }
+        var fraction = 0.0
+        if bytes.count > 20 {
+            guard bytes[19] == UInt8(ascii: "."), bytes.count <= 30, let digits = number(20..<(bytes.count - 1)) else { return nil }
+            fraction = Double(digits) / pow(10, Double(bytes.count - 21))
+        }
+        // Days since 1970 in the proleptic Gregorian calendar, with years starting in March.
+        let y = month <= 2 ? year - 1 : year
+        let era = y / 400
+        let yearOfEra = y - era * 400
+        let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        let days = era * 146_097 + dayOfEra - 719_468
+        return Date(timeIntervalSince1970: Double(days * 86_400 + hour * 3_600 + minute * 60 + second) + fraction)
     }
 
     private static let isoFormatterWithFraction: ISO8601DateFormatter = {
@@ -1401,18 +1527,5 @@ enum LocalTokenCostScanner {
             if let v = dict[key] as? String, !v.isEmpty { return v }
         }
         return nil
-    }
-
-    /// Drop cache entries for files that no longer exist under the scanned roots,
-    /// so the in-memory cache can't grow unbounded over time.
-    private static func pruneCache(keeping liveKeys: Set<String>, roots: [URL]) {
-        let rootPaths = roots.map { $0.standardizedFileURL.resolvingSymlinksInPath().path }
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        fileCache = fileCache.filter { path, _ in
-            // Keep entries outside these roots (other providers) untouched.
-            let belongsToScan = rootPaths.contains { path == $0 || path.hasPrefix($0 + "/") }
-            return !belongsToScan || liveKeys.contains(path)
-        }
     }
 }

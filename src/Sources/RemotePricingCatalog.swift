@@ -5,8 +5,8 @@ import Foundation
 /// feed OpenCode uses. Per-provider JSON with `cost: { input, output, cache_read }` in $/1M tok.
 ///
 /// Precedence: a remote rate (when present) wins in `TokenPricingCatalog.rate(forModel:)`;
-/// the built-in static rules remain the offline / unknown-model fallback so the app never
-/// shows $0 due to a network failure or a model the feed doesn't list.
+/// the built-in table covers the models it lists when the feed is offline or lacks them. A model
+/// neither knows is shown as unpriced.
 ///
 /// Robustness:
 /// - Disk cache (Application Support) is loaded synchronously at launch, so rates are ready
@@ -36,7 +36,7 @@ enum RemotePricingCatalog {
 
     static var lastUpdated: Date? { lock.lock(); defer { lock.unlock() }; return fetchedAt }
     static var modelCount: Int { lock.lock(); defer { lock.unlock() }; return rates.count }
-    /// Bumped whenever the live table changes, so cost caches can invalidate.
+    /// Bumped whenever a price in the live table changes, so remembered rates can be dropped.
     static var generation: Int { lock.lock(); defer { lock.unlock() }; return storeGeneration }
 
     /// Test hook: inject a rate table to verify remote-overrides-static wiring without a network
@@ -89,7 +89,11 @@ enum RemotePricingCatalog {
     }
 
     private static func store(_ newRates: [String: TokenPricingCatalog.Rate], at date: Date) {
-        lock.lock(); rates = newRates; fetchedAt = date; storeGeneration += 1; lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        // A daily refetch usually brings the same prices back.
+        if rates != newRates { storeGeneration += 1 }
+        rates = newRates
+        fetchedAt = date
     }
 
     // MARK: - Parse models.dev
@@ -182,7 +186,7 @@ enum RemotePricingCatalog {
     }
 
     private static func isAnthropicKey(_ key: String) -> Bool {
-        key.contains("claude") || key.contains("opus") || key.contains("sonnet") || key.contains("haiku")
+        ["claude", "opus", "sonnet", "haiku", "fable", "mythos"].contains { key.contains($0) }
     }
 
     private static let familyOwners: [(prefix: String, owner: String)] = [

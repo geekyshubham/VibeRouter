@@ -215,6 +215,42 @@ final class UsageDailyStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: backup), original, "an existing backup is never overwritten")
     }
 
+    /// Whole paths were most of the file, which is rewritten as sessions grow.
+    func testSourcePathsAreStoredOncePerFolderAndOldFilesStillLoad() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let long = "/Users/someone/.claude/projects/-Users-someone-work-a-project"
+        let files = Dictionary(uniqueKeysWithValues: (0..<100).map { ("\(long)/session-\($0).jsonl", Double($0)) })
+            .merging(["/root.jsonl": 7]) { a, _ in a }
+        let url = folder.appendingPathComponent("usage-daily.json")
+        UsageDailyStore.writeForTesting(.init(days: [:], sources: ["claude": files], pendingFullRescan: [], needsWrite: false), to: url)
+        let written = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "\\/", with: "/")
+        XCTAssertEqual(written.components(separatedBy: long).count, 2)
+        let start = UsageDayKey(value: "2026-09-01")
+        XCTAssertEqual(UsageDailyStore.loadState(at: url, windowStart: start)?.sources, ["claude": files])
+
+        let old = try JSONSerialization.data(withJSONObject: ["version": 3, "updatedAt": 0, "days": [String: Any](), "sources": ["claude": files]])
+        try old.write(to: url)
+        XCTAssertEqual(UsageDailyStore.loadState(at: url, windowStart: start)?.sources, ["claude": files])
+    }
+
+    func testAnUnchangedHistoryIsNotRewritten() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder); UsageDailyStore.resetForTesting() }
+        let url = folder.appendingPathComponent("usage-daily.json")
+        UsageDailyStore.resetForTesting()
+        let days = [key("2026-09-05"): usage("claude", volume: 10)]
+        UsageDailyStore.record(scans: [ProviderDailyScan(providerID: "claude", days: days, coverage: nil)], to: url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        try FileManager.default.removeItem(at: url)
+        UsageDailyStore.record(scans: [ProviderDailyScan(providerID: "claude", days: days, coverage: nil)], to: url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        UsageDailyStore.record(scans: [ProviderDailyScan(providerID: "claude", days: [key("2026-09-05"): usage("claude", volume: 11)], coverage: nil)], to: url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testOlderBuildOverwriteGetsLegacyRowsBackFromTheBackup() throws {
         let dir = try storeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

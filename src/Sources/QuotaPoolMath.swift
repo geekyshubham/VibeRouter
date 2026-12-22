@@ -1,10 +1,28 @@
 import Foundation
 
-/// One account's share of a provider pool: percent left in its longest window.
+/// One account's share of a provider pool. The longest window decides how fast the pool drains over
+/// days; a shorter one, such as the 5-hour limit, holds the account back until it resets.
 struct QuotaPoolAccount: Equatable {
-    var remaining: Double
-    var resetsAt: Date?
-    var periodMinutes: Int
+    struct ShorterLimit: Equatable {
+        let remaining: Double
+        let resetsAt: Date?
+    }
+
+    /// Percent usable now: the tightest of all its limits.
+    let remaining: Double
+    let longestRemaining: Double
+    /// Reset and length of the longest window.
+    let resetsAt: Date?
+    let periodMinutes: Int
+    let shorterLimits: [ShorterLimit]
+
+    init(remaining: Double, resetsAt: Date?, periodMinutes: Int, shorterLimits: [ShorterLimit] = []) {
+        longestRemaining = remaining
+        self.remaining = shorterLimits.map(\.remaining).reduce(remaining, min)
+        self.resetsAt = resetsAt
+        self.periodMinutes = periodMinutes
+        self.shorterLimits = shorterLimits
+    }
 }
 
 /// Pooled remaining percent at one moment (capacity = accounts × 100).
@@ -12,6 +30,9 @@ struct QuotaPoolSample: Codable, Equatable {
     let at: Date
     let remaining: Double
     let capacity: Double
+    /// The same sum over the longest windows alone, when a shorter limit makes it differ. The burn
+    /// is measured on this one: 5-hour limits empty and refill several times a day.
+    var longestRemaining: Double?
 }
 
 struct QuotaProjection: Equatable {
@@ -48,13 +69,14 @@ enum QuotaPoolMath {
         guard span >= 600 else { return nil }
         var drained = 0.0
         for (a, b) in zip(series, series.dropFirst()) where a.capacity == b.capacity {
-            drained += max(0, a.remaining - b.remaining)
+            drained += max(0, (a.longestRemaining ?? a.remaining) - (b.longestRemaining ?? b.remaining))
         }
         return drained / (span / 3600)
     }
 
     /// Steps forward draining `burnPerHour` evenly across accounts that still
-    /// have quota, and refills each account to 100 at its reset.
+    /// have quota, and refills each account to 100 at its reset. A shorter limit caps its account
+    /// until that limit resets.
     static func project(
         _ accounts: [QuotaPoolAccount],
         burnPerHour: Double,
@@ -65,7 +87,8 @@ enum QuotaPoolMath {
         guard !accounts.isEmpty else {
             return QuotaProjection(points: [], resets: [], poolEmptyAt: nil, firstEmptyAt: nil)
         }
-        var remaining = accounts.map { min(100, max(0, $0.remaining)) }
+        var remaining = accounts.map { min(100, max(0, $0.longestRemaining)) }
+        var caps = accounts.map(\.shorterLimits)
         let periods = accounts.map { TimeInterval(max(1, $0.periodMinutes) * 60) }
         var nextReset: [Date?] = accounts.enumerated().map { index, account in
             guard var reset = account.resetsAt else { return nil }
@@ -73,27 +96,31 @@ enum QuotaPoolMath {
             return reset
         }
         let burn = max(0, burnPerHour)
-        var total: Double { remaining.reduce(0, +) }
+        func usable(_ index: Int) -> Double {
+            max(0, caps[index].map(\.remaining).reduce(remaining[index], min))
+        }
+        var total: Double { remaining.indices.reduce(0) { $0 + usable($1) } }
         var points = [QuotaProjection.Point(at: now, remaining: total)]
         var resets: [QuotaProjection.Reset] = []
         var poolEmptyAt: Date? = burn > 0 && total <= 0 ? now : nil
-        var firstEmptyAt: Date? = remaining.contains { $0 <= 0 } ? now : nil
+        var firstEmptyAt: Date? = remaining.indices.contains { usable($0) <= 0 } ? now : nil
 
         func drain(from start: Date, to end: Date) {
             let amount = burn * end.timeIntervalSince(start) / 3600
             guard amount > 0 else { return }
-            let active = remaining.indices.filter { remaining[$0] > 1e-9 }
+            let active = remaining.indices.filter { usable($0) > 1e-9 }
+            let available = active.reduce(0) { $0 + remaining[$1] }
             if firstEmptyAt == nil, let smallest = active.map({ remaining[$0] }).min() {
                 let hours = smallest * Double(active.count) / burn
                 let at = start.addingTimeInterval(hours * 3600)
                 if at <= end { firstEmptyAt = at }
             }
-            if poolEmptyAt == nil, total > 0, total <= amount {
-                poolEmptyAt = start.addingTimeInterval(total / burn * 3600)
+            if poolEmptyAt == nil, available > 0, available <= amount {
+                poolEmptyAt = start.addingTimeInterval(available / burn * 3600)
             }
             var left = amount
             while left > 1e-9 {
-                let open = remaining.indices.filter { remaining[$0] > 1e-9 }
+                let open = active.filter { remaining[$0] > 1e-9 }
                 guard !open.isEmpty else { break }
                 let share = left / Double(open.count)
                 for index in open {
@@ -108,11 +135,15 @@ enum QuotaPoolMath {
         var t = now
         while t < end {
             let stepEnd = min(end, t.addingTimeInterval(step))
-            let reset = nextReset.compactMap { $0 }.filter { $0 <= stepEnd }.min()
+            let capResets = caps.joined().compactMap(\.resetsAt)
+            let reset = (nextReset.compactMap { $0 } + capResets).filter { $0 <= stepEnd }.min()
             let event = reset ?? stepEnd
             drain(from: t, to: event)
             if let reset {
                 let before = total
+                for index in caps.indices {
+                    caps[index].removeAll { $0.resetsAt.map { $0 <= reset } ?? false }
+                }
                 for index in remaining.indices where nextReset[index] == reset {
                     remaining[index] = 100
                     nextReset[index] = reset.addingTimeInterval(periods[index])

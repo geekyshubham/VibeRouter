@@ -2,21 +2,17 @@ import XCTest
 @testable import CLIProxyMenuBar
 
 final class LocalTokenCostScannerTests: XCTestCase {
-    private var root: URL!
+    /// Made with the instance rather than in `setUp`, which `verify-account-isolation.py` does not call.
+    private let root: URL = {
+        RemotePricingCatalog.replaceRatesForTesting([:])
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("scanner-tests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }()
     private let now = ISO8601DateFormatter().date(from: "2026-09-28T18:00:00Z")!
 
-    override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("scanner-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        RemotePricingCatalog.replaceRatesForTesting([:])
-    }
-
-    override func tearDownWithError() throws {
-        RemotePricingCatalog.replaceRatesForTesting([:])
-        LocalTokenCostScanner.invalidateFileCache()
-        try? FileManager.default.removeItem(at: root)
-    }
+    deinit { try? FileManager.default.removeItem(at: root) }
 
     // MARK: - Fixture helpers
 
@@ -475,6 +471,7 @@ final class LocalTokenCostScannerTests: XCTestCase {
         RemotePricingCatalog.replaceRatesForTesting([
             "claude-test-reprice": TokenPricingCatalog.Rate(inputPerMTok: 123, outputPerMTok: 0, cacheReadPerMTok: 0),
         ])
+        defer { RemotePricingCatalog.replaceRatesForTesting([:]) }
         let after = try XCTUnwrap(row(scan("claude"), "claude-test-reprice")).estimatedCostUSD
         XCTAssertNotEqual(before, after)
         XCTAssertEqual(after, 123, accuracy: 1e-9)

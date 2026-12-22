@@ -23,7 +23,6 @@ final class QuotaWakeScheduler: ObservableObject {
     private let settings: AppSettings
     private weak var usageStore: UsageStore?
     private var accountsProvider: () -> [ServiceType: [AuthAccount]] = { [:] }
-    private var proxyPortProvider: () -> Int = { 8317 }
 
     private var timer: Timer?
     private var inFlight = Set<String>()
@@ -40,6 +39,7 @@ final class QuotaWakeScheduler: ObservableObject {
         loadLastWakeTimes()
     }
 
+    /// `proxyPortProvider` is unused and stays until its caller drops it: waking never goes through the proxy.
     func configure(
         usageStore: UsageStore,
         accountsProvider: @escaping () -> [ServiceType: [AuthAccount]],
@@ -47,7 +47,6 @@ final class QuotaWakeScheduler: ObservableObject {
     ) {
         self.usageStore = usageStore
         self.accountsProvider = accountsProvider
-        self.proxyPortProvider = proxyPortProvider
     }
 
     /// Call on the main thread.
@@ -125,9 +124,8 @@ final class QuotaWakeScheduler: ObservableObject {
         lastWakeAt[account.id] = now
         persistLastWakeTimes()
 
-        let port = proxyPortProvider()
         Task { [weak self] in
-            let result = await QuotaWakeService.wake(account: account, proxyPort: port)
+            let result = await QuotaWakeService.wake(account: account)
             DispatchQueue.main.async {
                 self?.applyResult(account, result)
             }

@@ -39,8 +39,11 @@ enum UsageDailyStore {
         var updatedAt: Double
         /// day key -> provider ID -> that provider's usage on that day.
         var days: [String: [String: DailyProviderUsage]]
-        /// provider ID -> source file path -> mtime, from the last authoritative scan.
+        /// provider ID -> source file path -> mtime. Only read: older builds wrote whole paths,
+        /// which were most of the file.
         var sources: [String: [String: Double]]?
+        /// provider ID -> folder -> file name -> mtime, from the last authoritative scan.
+        var sourceFolders: [String: [String: [String: Double]]]?
         var pendingFullRescan: [String]?
     }
 
@@ -51,6 +54,8 @@ enum UsageDailyStore {
     private static var pendingFullRescan: Set<String> = []
     private static var loaded = false
     private static var migrationHistoryDays = 30
+    /// What the file holds, so a scan that found nothing new does not rewrite it.
+    private static var written: PersistedState?
 
     // MARK: - Paths
 
@@ -104,7 +109,7 @@ enum UsageDailyStore {
         let snapshot = persistedStateLocked()
         lock.unlock()
 
-        if state.needsWrite { write(snapshot, to: url) }
+        if state.needsWrite { save(snapshot, to: url) } else { markWritten(snapshot) }
     }
 
     private static func decodePayload(_ data: Data?) -> Payload? {
@@ -143,7 +148,7 @@ enum UsageDailyStore {
         if payload.version < 3 { pending.formUnion(fullRescanProvidersOnMigration) }
         return LoadedState(
             days: migrated,
-            sources: payload.sources ?? [:],
+            sources: payload.sourceFolders.map(sourceTable) ?? payload.sources ?? [:],
             pendingFullRescan: pending,
             needsWrite: payload.version != schemaVersion
         )
@@ -231,6 +236,10 @@ enum UsageDailyStore {
     /// Record one sweep. Authoritative scans also delete their provider's stored days inside
     /// the covered range that the scan no longer reports (stale, day-shifted or ghost rows).
     static func record(scans: [ProviderDailyScan]) {
+        record(scans: scans, to: fileURL)
+    }
+
+    static func record(scans: [ProviderDailyScan], to url: URL?) {
         guard !scans.isEmpty else { return }
         bootstrap()
 
@@ -240,7 +249,7 @@ enum UsageDailyStore {
         let snapshot = persistedStateLocked()
         lock.unlock()
 
-        if let url = fileURL { write(snapshot, to: url) }
+        if let url { save(snapshot, to: url) }
     }
 
     /// Core merge, exposed for tests. A covered range never reaches back past the newest
@@ -333,7 +342,7 @@ enum UsageDailyStore {
         let snapshot = persistedStateLocked()
         lock.unlock()
 
-        if let url = fileURL { write(snapshot, to: url) }
+        if let url = fileURL { save(snapshot, to: url) }
     }
 
     // MARK: - Queries
@@ -400,7 +409,7 @@ enum UsageDailyStore {
         days = days.filter { $0.key >= cutoff }
     }
 
-    private struct PersistedState {
+    private struct PersistedState: Equatable {
         let days: DayTable
         let sources: SourceTable
         let pendingFullRescan: Set<String>
@@ -411,18 +420,49 @@ enum UsageDailyStore {
         PersistedState(days: days, sources: sources, pendingFullRescan: pendingFullRescan)
     }
 
-    private static func write(_ snapshot: PersistedState, to url: URL) {
+    private static func save(_ snapshot: PersistedState, to url: URL) {
+        lock.lock()
+        let isUnchanged = written == snapshot
+        lock.unlock()
+        if !isUnchanged, write(snapshot, to: url) { markWritten(snapshot) }
+    }
+
+    private static func markWritten(_ snapshot: PersistedState) {
+        lock.lock(); written = snapshot; lock.unlock()
+    }
+
+    static func sourceFolders(_ table: SourceTable) -> [String: [String: [String: Double]]] {
+        table.mapValues { files in
+            files.reduce(into: [:]) { folders, file in
+                let path = file.key as NSString
+                folders[path.deletingLastPathComponent, default: [:]][path.lastPathComponent] = file.value
+            }
+        }
+    }
+
+    static func sourceTable(_ folders: [String: [String: [String: Double]]]) -> SourceTable {
+        folders.mapValues { folders in
+            folders.reduce(into: [:]) { files, folder in
+                for (name, mtime) in folder.value {
+                    files[(folder.key as NSString).appendingPathComponent(name)] = mtime
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    private static func write(_ snapshot: PersistedState, to url: URL) -> Bool {
         let payload = Payload(
             version: schemaVersion,
             updatedAt: Date().timeIntervalSince1970,
             days: snapshot.days,
-            sources: snapshot.sources,
+            sourceFolders: sourceFolders(snapshot.sources),
             pendingFullRescan: snapshot.pendingFullRescan.isEmpty ? nil : snapshot.pendingFullRescan.sorted()
         )
-        guard let data = try? JSONEncoder().encode(payload) else { return }
+        guard let data = try? JSONEncoder().encode(payload) else { return false }
         // Atomic so a crash mid-write can't leave a truncated file that fails to decode
         // and silently wipes accumulated history.
-        try? data.write(to: url, options: .atomic)
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 
     // MARK: - Test hooks
@@ -457,6 +497,6 @@ enum UsageDailyStore {
     }
 
     static func resetForTesting() {
-        lock.lock(); days = [:]; sources = [:]; pendingFullRescan = []; loaded = true; lock.unlock()
+        lock.lock(); days = [:]; sources = [:]; pendingFullRescan = []; written = nil; loaded = true; lock.unlock()
     }
 }

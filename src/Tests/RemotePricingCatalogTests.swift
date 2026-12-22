@@ -5,11 +5,8 @@ import XCTest
 /// Anthropic cache-write derivation, and that a live rate overrides the static catalog.
 final class RemotePricingCatalogTests: XCTestCase {
 
-    override func tearDown() {
-        // Never leak an injected table into other tests / the running app.
-        RemotePricingCatalog.replaceRatesForTesting([:])
-        super.tearDown()
-    }
+    // Never leak an injected table into other tests.
+    deinit { RemotePricingCatalog.replaceRatesForTesting([:]) }
 
     private let sample = Data("""
     {
@@ -62,8 +59,8 @@ final class RemotePricingCatalogTests: XCTestCase {
     func testSkipsZeroCostFreePlanRows() {
         let r = RemotePricingCatalog.parse(sample)
         // zai-coding-plan lists glm-5.2 at $0; native zai list price must win (and free row skipped).
-        XCTAssertEqual(r["glm-5-2"]?.inputPerMTok, 1.4, accuracy: 0.001)
-        XCTAssertEqual(r["glm-5-2"]?.outputPerMTok, 4.4, accuracy: 0.001)
+        XCTAssertEqual(r["glm-5-2"]?.inputPerMTok ?? -1, 1.4, accuracy: 0.001)
+        XCTAssertEqual(r["glm-5-2"]?.outputPerMTok ?? -1, 4.4, accuracy: 0.001)
     }
 
     func testOwnerZeroCostBeatsResellerPrice() {
@@ -86,7 +83,7 @@ final class RemotePricingCatalogTests: XCTestCase {
         {"anthropic":{"models":{"claude-sonnet-4-6":{"cost":{"input":3,"output":15,"cache_read":0.3}}}}}
         """.utf8)
         let r = RemotePricingCatalog.parse(data)
-        XCTAssertEqual(r["claude-sonnet-4-6"]?.cacheWritePerMTok, 3.75, accuracy: 0.001)
+        XCTAssertEqual(r["claude-sonnet-4-6"]?.cacheWritePerMTok ?? -1, 3.75, accuracy: 0.001)
     }
 
     func testGarbageParsesToEmpty() {
