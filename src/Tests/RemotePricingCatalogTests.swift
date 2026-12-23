@@ -5,9 +5,6 @@ import XCTest
 /// Anthropic cache-write derivation, and that a live rate overrides the static catalog.
 final class RemotePricingCatalogTests: XCTestCase {
 
-    // Never leak an injected table into other tests.
-    deinit { RemotePricingCatalog.replaceRatesForTesting([:]) }
-
     private let sample = Data("""
     {
       "openai":   { "models": {
@@ -95,6 +92,7 @@ final class RemotePricingCatalogTests: XCTestCase {
         let staticGlm = TokenPricingCatalog.rate(forModel: "glm-5.2")
         XCTAssertEqual(staticGlm.inputPerMTok, 1.4, accuracy: 0.001)
 
+        defer { RemotePricingCatalog.replaceRatesForTesting([:]) }
         RemotePricingCatalog.replaceRatesForTesting([
             "glm-5-2": TokenPricingCatalog.Rate(inputPerMTok: 1.1, outputPerMTok: 3.85, cacheReadPerMTok: 0.275),
         ])
@@ -166,6 +164,7 @@ final class RemotePricingCatalogTests: XCTestCase {
     }
 
     func testFeedRateWithoutTiersGetsStaticTier() {
+        defer { RemotePricingCatalog.replaceRatesForTesting([:]) }
         RemotePricingCatalog.replaceRatesForTesting(RemotePricingCatalog.parse(tierSample))
         let gpt54 = TokenPricingCatalog.rate(forModel: "gpt-5.4")
         XCTAssertEqual(gpt54.longContext?.thresholdTokens, 272_000)
@@ -182,6 +181,7 @@ final class RemotePricingCatalogTests: XCTestCase {
     // MARK: - Lookup fallbacks
 
     func testSuffixedIdFallsBackToFeedBaseKey() {
+        defer { RemotePricingCatalog.replaceRatesForTesting([:]) }
         RemotePricingCatalog.replaceRatesForTesting([
             "gemini-3-8-flash": TokenPricingCatalog.Rate(inputPerMTok: 0.8, outputPerMTok: 4, cacheReadPerMTok: 0.08),
             "gpt-5-6-luna": TokenPricingCatalog.Rate(inputPerMTok: 0.21, outputPerMTok: 1.3, cacheReadPerMTok: 0.021),

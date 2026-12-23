@@ -228,7 +228,9 @@ final class ConsoleSettingsTests: XCTestCase {
     }
 
     func testBundledSettingsNameTheBackendsNonZeroDefaults() throws {
-        let bundled = try XCTUnwrap(ConsoleSettings.load(URL(fileURLWithPath: "src/Sources/Resources/config.yaml")))
+        // `swift test` runs in src, the script in the folder above it.
+        let bundled = try XCTUnwrap(["Sources", "src/Sources"].lazy
+            .compactMap { ConsoleSettings.load(URL(fileURLWithPath: "\($0)/Resources/config.yaml")) }.first)
         XCTAssertEqual(bundled["error-logs-max-files"] as? Int, 10)
         XCTAssertEqual(bundled["redis-usage-queue-retention-seconds"] as? Int, 60)
         XCTAssertTrue(ConfigComposer.unreadKeys.isDisjoint(with: bundled.keys))
