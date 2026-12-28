@@ -163,7 +163,8 @@ enum TokenRefreshService {
             case "claude": _ = NativeUsageFetcher.overlayClaudeCLICredentialsIfFresher(onto: file)
             default: break
             }
-            if force || shouldRefresh(payload: seen) { await ToolLoginSync.pull(onto: file, kind: kind, copies: copies) }
+            // What a tool renewed has to reach the server before the server uses the old token.
+            if force || shouldRefresh(payload: seen) || RemoteServer.shared.route != nil { await ToolLoginSync.pull(onto: file, kind: kind, copies: copies) }
         }
         guard let payload = NativeUsageFetcher.readAuthPayload(at: file).map(flattenedAuth) else { return .failed }
         let isUsable = (accessTokenExpiry(from: payload) ?? .distantFuture) > Date()
@@ -182,6 +183,11 @@ enum TokenRefreshService {
             return .stillValid
         }
         if live, kind == "claude", claudeCodeHolds(payload) { return isUsable ? .stillValid : .failed }
+        if live, RemoteServer.shared.renews(id, kind: kind, isUsable: isUsable) {
+            // Two computers renewing one login end it. The server's renewal arrives with the next sync.
+            Task { await AccountSyncRunner.shared.run() }
+            return isUsable ? .stillValid : .failed
+        }
         guard AccountCredentialIdentity.isConsistent(payload) else { return .failed }
 
         switch await grant(kind: kind, payload: payload, send: send) {
@@ -199,14 +205,31 @@ enum TokenRefreshService {
             guard store(updated, kind: kind, replacing: refresh, in: file) else { return .failed }
             AccountRenewal.saved(kind: kind, token: refresh)
             AccountHealth.clear(id)
-            _ = propagateRotatedTokens(oldRefresh: refresh, updated: updated,
-                                       authDirectory: live ? nil : file.deletingLastPathComponent(), skipping: [file.path])
-            if live {
-                syncNativeCredentialStores(type: kind, oldRefresh: refresh, updated: updated)
-                ToolLoginSync.push(kind: kind, oldRefresh: refresh, updated: updated, copies: copies)
-            }
+            spread(updated, kind: kind, replacing: refresh, from: file, live: live, copies: copies)
             NSLog("[TokenRefresh] Refreshed %@", id)
             return .renewed
+        }
+    }
+
+    /// Gives the renewed login to every other file and tool that still holds the old one.
+    private static func spread(_ updated: [String: Any], kind: String, replacing refresh: String, from file: URL, live: Bool,
+                               copies: [ToolLoginSync.Copy]) {
+        _ = propagateRotatedTokens(oldRefresh: refresh, updated: updated,
+                                   authDirectory: live ? nil : file.deletingLastPathComponent(), skipping: [file.path])
+        guard live else { return }
+        syncNativeCredentialStores(type: kind, oldRefresh: refresh, updated: updated)
+        ToolLoginSync.push(kind: kind, oldRefresh: refresh, updated: updated, copies: copies)
+    }
+
+    /// The server renewed the login of `file`. The tools on this Mac that share it need the new one too.
+    static func handOn(_ file: URL, before: [String: Any], after: [String: Any]) async {
+        let updated = flattenedAuth(after)
+        guard let kind = (updated["type"] as? String)?.lowercased(), let old = refreshToken(from: before), refreshToken(from: updated) != nil else { return }
+        if old != refreshToken(from: updated) { AccountRenewal.consume(kind: kind, token: old) }
+        spread(updated, kind: kind, replacing: old, from: file, live: isLive(file), copies: ToolLoginSync.copies(kind: kind))
+        if kind == "antigravity" {
+            pushAntigravityTokensToCLIIfFresher(authDirectory: liveAuthDirectory)
+            pushAntigravityTokensToACPIfFresher(authDirectory: liveAuthDirectory)
         }
     }
 
@@ -251,6 +274,14 @@ enum TokenRefreshService {
                 AccountHealth.markNeedsSignIn(file.lastPathComponent, reason: refusal.reason)
             }
         }
+    }
+
+    static func claudeCodeRenews(_ payload: [String: Any]) -> Bool {
+        let payload = flattenedAuth(payload)
+        guard (payload["type"] as? String)?.lowercased() == "claude" else { return false }
+        return AccountCredentialIdentity.value(payload, [parkedRefreshTokenKey]) != nil && refreshToken(from: payload) == nil
+            || InstanceSessions.claudeOwner(of: payload) != nil
+            || !shouldNetworkRefreshClaude(payload: payload, native: NativeUsageFetcher.readClaudeAppPayload())
     }
 
     private static func claudeCodeHolds(_ payload: [String: Any]) -> Bool {

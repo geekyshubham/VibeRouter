@@ -7,6 +7,7 @@ struct SettingsView: View {
         case alerts = "Alerts"
         case usage = "Usage"
         case copies = "App copies"
+        case server = "Server"
         case advanced = "Advanced"
         var id: String { rawValue }
 
@@ -17,6 +18,7 @@ struct SettingsView: View {
             case .alerts: return "bell"
             case .usage: return "chart.bar"
             case .copies: return "macwindow.on.rectangle"
+            case .server: return "server.rack"
             case .advanced: return "wrench.and.screwdriver"
             }
         }
@@ -47,6 +49,7 @@ struct SettingsView: View {
             case .alerts: SettingsAlertsPane()
             case .usage: usage
             case .copies: AppInstancesView(authManager: authManager, usageStore: usageStore)
+            case .server: SettingsServerPane()
             case .advanced: SettingsAdvancedPane(serverManager: serverManager)
             }
         }

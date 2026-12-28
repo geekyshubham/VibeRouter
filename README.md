@@ -73,6 +73,20 @@ The proxy listens only on this Mac, at `http://localhost:8317`, and asks for a k
 pbcopy < ~/.cli-proxy-api/local-api-key.txt
 ```
 
+### Use the VibeRouter on another computer
+
+VibeRouter can run all day on a Raspberry Pi or another Linux computer, and the Mac app can work with that one:
+
+1. Open **Settings**, then **Server**.
+2. Enter the address of the server's console and the key you sign in there with. The address must start with `https`, or be a private Tailscale or local one.
+3. Click **Connect**.
+
+While the server is on, tools on this Mac use its models, and the app shows its limits. When the server is off, this Mac does everything itself with the same accounts. Accounts you add or remove on either one change on both.
+
+Your tools keep their settings: they still use `http://localhost:8317` with this Mac's key. GitHub Copilot and Cursor accounts stay on the Mac.
+
+A login that Claude Code on this Mac renews is shared without its refresh token. If the Mac is off for some hours, the server needs a sign-in of its own for that account.
+
 ### Codex and Gemini CLI
 
 Connecting them leaves `codex` and `gemini` with your own sign-in. To use VibeRouter, run `codex --profile viberouter` or `gemini-viberouter`.

@@ -7,6 +7,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- The Mac app can work with the VibeRouter on another computer, such as a Raspberry Pi. Enter the address and key of its console under Settings, Server, or run `viberouter server connect`.
+  - While the server is on, tools on the Mac use its models and the app shows its limits. When it is off, the Mac answers by itself, and goes back to the server when it returns.
+  - Accounts and API keys added or removed on one are added or removed on the other. The newer sign-in wins, and only one of them renews it.
 - The management console shows the logos of over 50 providers and model makers, OpenCode Go and Experiential Labs among them. A model has the logo of its maker, whoever serves it.
 - The Overview shows what is left at every provider and what the last 7 days cost. Settings has a list of its sections.
 - When the price list of models.dev cannot be read, prices come from OpenRouter.
@@ -19,6 +22,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The fallback chain. A request is answered by the model it asks for, or fails.
 
 ### Fixed
+- In the console, typing right after choosing a filter no longer undoes it, and a copy box no longer copies the text of the tool shown before.
 - A Claude sign-in copied from a Mac to another computer asks for a new sign-in once it ends, instead of waiting for Claude Code to renew it.
 
 ## [1.5.0] - 2026-12-23

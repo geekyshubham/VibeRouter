@@ -32,6 +32,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// renewalGrace is how long after the start no sign-in is renewed in the background.
+const renewalGrace = time.Minute
+
 // Service wraps the proxy server lifecycle so external programs can embed the CLI proxy.
 // It manages the complete lifecycle including authentication, file watching, HTTP server,
 // and integration with various AI service providers.
@@ -948,19 +951,26 @@ func (s *Service) Run(ctx context.Context) error {
 		log.Info("file watcher started for config and auth directory changes")
 	}
 
-	// Prefer core auth manager auto refresh if available.
+	// The Mac app may have renewed sign-ins while this computer was off. The ones saved here
+	// are used up then, and sending them would end the login, so the app gets to send its own first.
+	var renewals <-chan time.Time
 	if s.coreManager != nil && !homeEnabled && !s.cfg.DisableAuthAutoRefresh {
-		interval := 15 * time.Minute
-		s.coreManager.StartAutoRefresh(context.Background(), interval)
-		log.Infof("core auth auto-refresh started (interval=%s)", interval)
+		s.coreManager.HoldRenewals(renewalGrace)
+		renewals = time.After(renewalGrace)
 	}
 
-	select {
-	case <-ctx.Done():
-		log.Debug("service context cancelled, shutting down...")
-		return ctx.Err()
-	case errServer := <-s.serverErr:
-		return errServer
+	for {
+		select {
+		case <-renewals:
+			interval := 15 * time.Minute
+			s.coreManager.StartAutoRefresh(context.Background(), interval)
+			log.Infof("core auth auto-refresh started (interval=%s)", interval)
+		case <-ctx.Done():
+			log.Debug("service context cancelled, shutting down...")
+			return ctx.Err()
+		case errServer := <-s.serverErr:
+			return errServer
+		}
 	}
 }
 

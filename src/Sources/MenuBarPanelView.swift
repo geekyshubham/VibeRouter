@@ -15,6 +15,7 @@ struct MenuBarPanelView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var proxy = ProxyController.shared
     @ObservedObject private var network = NetworkStatus.shared
+    @ObservedObject private var remote = RemoteServer.shared
     /// The exact overall panel height, provided by the controller (which sets the
     /// popover's `contentSize` to match). The scroll area fills the space left after
     /// the header, tab bar, and footer, so content scrolls inside a fixed window
@@ -216,8 +217,9 @@ struct MenuBarPanelView: View {
 
     private var footer: some View {
         HStack(spacing: DS.Space.md) {
-            PulsingDot(color: proxy.state.color, active: proxy.state != .stopped, size: 7)
-            Text(proxy.state.title)
+            let server = proxy.state.isRunning ? remote.footer : nil
+            PulsingDot(color: server == nil ? proxy.state.color : remote.color, active: proxy.state != .stopped, size: 7)
+            Text(server ?? proxy.state.title)
                 .font(DS.Font.label)
                 .foregroundStyle(Palette.text)
                 .lineLimit(1)

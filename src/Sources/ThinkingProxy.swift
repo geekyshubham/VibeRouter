@@ -27,6 +27,9 @@ final class ThinkingProxy {
     private let ampEnabled: (() -> Bool)?
     private let timeouts: Timeouts
     private(set) var isRunning = false
+    /// The server that answers instead of this Mac, while it can be reached.
+    var remote: () -> ServerConnection? = { RemoteServer.shared.route }
+    var remoteFailed: () -> Void = { RemoteServer.shared.requestFailed() }
     /// The listener died after it had started, for example because the network stack was reset.
     var onUnexpectedStop: (() -> Void)?
 
@@ -147,47 +150,97 @@ final class ThinkingProxy {
         switch route {
         case .amp(let target):
             relayToAmp(exchange, target: target)
-        case .backend(let rewrittenPath):
-            guard head.method == "POST", !exchange.body.isEmpty else {
-                // The list is tagged with each model's provider, which the backend leaves out.
-                if head.method == "GET", rewrittenPath.prefix(while: { $0 != "?" }).hasSuffix("/v1/models") {
-                    serveMergedModelCatalog(exchange)
-                } else {
-                    relayToBackend(exchange, target: rewrittenPath, body: exchange.body)
-                }
-                return
+        case .backend(let path):
+            if head.method == "POST", !exchange.body.isEmpty { ProxyActivity.mark() }
+            if let server = remote(), head.path != "/healthz" {
+                relayToServer(server, exchange, path)
+            } else {
+                serveHere(exchange, path)
             }
-            ProxyActivity.mark()
-            let request = ProxyRequestRewriter.rewrite(exchange.body, path: rewrittenPath, headers: head.headers)
-            exchange.note(model: request.model)
-            let kiroRoute = KiroDirectProvider.httpRoute(for: rewrittenPath)
-
-            // The backend has no Kiro executor and would answer "unknown provider".
-            if let kiroRoute, let model = request.model, KiroDirectProvider.isKiroModel(model) {
-                let text = String(decoding: request.body, as: UTF8.self)
-                switch kiroRoute {
-                case .countTokens:
-                    exchange.respond(json: ["input_tokens": KiroDirectProvider.translateRequest(anthropicBody: text)?.estimatedInputTokens ?? 1])
-                case .messages:
-                    guard let translated = KiroDirectProvider.translateRequest(anthropicBody: text) else {
-                        return exchange.fail(400, "Could not read this Kiro request.")
-                    }
-                    serveKiro(translated, exchange)
-                }
-                return
-            }
-            let vercel = vercelConfig
-            // Vercel is called with the Anthropic format only.
-            if vercel.isActive, kiroRoute == .messages, let model = request.model,
-               ProxyRequestRewriter.isClaude(model), !request.usesCopilotAlias {
-                relayToVercel(exchange, request, apiKey: vercel.apiKey)
-                return
-            }
-            relayToBackend(exchange, target: rewrittenPath, body: request.body, wantsThinkingHeader: request.wantsThinkingHeader)
         case .console, .management, .unknown:
             // Answered before the body was read.
             break
         }
+    }
+
+    /// Answers with the accounts on this Mac.
+    private func serveHere(_ exchange: ProxyExchange, _ rewrittenPath: String) {
+        let head = exchange.head
+        guard head.method == "POST", !exchange.body.isEmpty else {
+            // The list is tagged with each model's provider, which the backend leaves out.
+            if head.method == "GET", rewrittenPath.prefix(while: { $0 != "?" }).hasSuffix("/v1/models") {
+                serveMergedModelCatalog(exchange)
+            } else {
+                relayToBackend(exchange, target: rewrittenPath, body: exchange.body)
+            }
+            return
+        }
+        let request = ProxyRequestRewriter.rewrite(exchange.body, path: rewrittenPath, headers: head.headers)
+        exchange.note(model: request.model)
+        let kiroRoute = KiroDirectProvider.httpRoute(for: rewrittenPath)
+
+        // The backend has no Kiro executor and would answer "unknown provider".
+        if let kiroRoute, let model = request.model, KiroDirectProvider.isKiroModel(model) {
+            let text = String(decoding: request.body, as: UTF8.self)
+            switch kiroRoute {
+            case .countTokens:
+                exchange.respond(json: ["input_tokens": KiroDirectProvider.translateRequest(anthropicBody: text)?.estimatedInputTokens ?? 1])
+            case .messages:
+                guard let translated = KiroDirectProvider.translateRequest(anthropicBody: text) else {
+                    return exchange.fail(400, "Could not read this Kiro request.")
+                }
+                serveKiro(translated, exchange)
+            }
+            return
+        }
+        let vercel = vercelConfig
+        // Vercel is called with the Anthropic format only.
+        if vercel.isActive, kiroRoute == .messages, let model = request.model,
+           ProxyRequestRewriter.isClaude(model), !request.usesCopilotAlias {
+            relayToVercel(exchange, request, apiKey: vercel.apiKey)
+            return
+        }
+        relayToBackend(exchange, target: rewrittenPath, body: request.body, wantsThinkingHeader: request.wantsThinkingHeader)
+    }
+
+    // MARK: - The server
+
+    /// Time to reach the server before this Mac answers itself. A tool waits for it, so it is short.
+    private static let serverConnectTime: TimeInterval = 4
+
+    private func relayToServer(_ server: ServerConnection, _ exchange: ProxyExchange, _ path: String) {
+        let here = { [weak self] in
+            guard let self else { return }
+            self.remoteFailed()
+            self.serveHere(exchange, path)
+        }
+        var head = exchange.head, body = exchange.body, wantsThinkingHeader = false
+        if head.method == "GET", path.prefix(while: { $0 != "?" }).hasSuffix("/v1/models") {
+            return serveModels(exchange, from: server.address.appendingPathComponent("v1/models"),
+                               keys: [("Authorization", "Bearer \(server.accessKey)")], timeout: Self.serverConnectTime * 2, instead: here)
+        }
+        if head.method == "POST", !body.isEmpty {
+            let request = ProxyRequestRewriter.rewrite(body, path: path, headers: head.headers)
+            // Copilot has no place on the server.
+            if request.usesCopilotAlias { return serveHere(exchange, path) }
+            exchange.note(model: request.model)
+            (body, wantsThinkingHeader) = (request.body, request.wantsThinkingHeader)
+        }
+        // This Mac's keys mean nothing there, and the server refuses requests that a web page sent.
+        head.headers = Self.forwarded(head, without: ["authorization", "x-api-key", "x-goog-api-key", "origin", "referer", "cookie",
+                                                      "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"],
+                                      bodyCount: body.count, host: server.hostHeader, wantsThinkingHeader: wantsThinkingHeader)
+            + [("Authorization", "Bearer \(server.accessKey)")]
+        head.target = path
+        guard let port = NWEndpoint.Port(rawValue: server.port) else { return here() }
+        let fromPage = exchange.callerOrigin != nil
+        exchange.relay(head, body: body, to: .hostPort(host: .init(server.host), port: port), tls: server.usesTLS,
+                       unreachable: Self.backendDown, connectWithin: Self.serverConnectTime,
+                       rewriteHead: { [weak self] answer in
+                           // Tailscale answers with this while VibeRouter is not running there.
+                           if ProxyResponse.status(in: Data(answer.utf8)) == 502 { self?.remoteFailed() }
+                           return fromPage ? Self.readableByLocalPages(answer) : answer
+                       }, instead: here)
     }
 
     private static let interleavedThinking = "interleaved-thinking-2025-05-14"
@@ -368,14 +421,18 @@ final class ThinkingProxy {
     // MARK: - Model list
 
     private func serveMergedModelCatalog(_ exchange: ProxyExchange) {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(targetPort)/v1/models")!)
-        request.timeoutInterval = 15
-        for (name, value) in exchange.head.headers where ["authorization", "x-api-key", "x-goog-api-key"].contains(name.lowercased()) {
-            request.setValue(value, forHTTPHeaderField: name)
-        }
+        let keys = exchange.head.headers.filter { ["authorization", "x-api-key", "x-goog-api-key"].contains($0.0.lowercased()) }
+        serveModels(exchange, from: URL(string: "http://127.0.0.1:\(targetPort)/v1/models")!, keys: keys, timeout: 15)
+    }
+
+    private func serveModels(_ exchange: ProxyExchange, from url: URL, keys: [(String, String)], timeout: TimeInterval, instead: (() -> Void)? = nil) {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        for (name, value) in keys { request.setValue(value, forHTTPHeaderField: name) }
         let task = Task { [request] in
-            guard let (data, response) = try? await AppHTTP.session.data(for: request),
-                  let status = (response as? HTTPURLResponse)?.statusCode else {
+            let answer = try? await AppHTTP.session.data(for: request)
+            guard !Task.isCancelled else { return }
+            if let instead, (answer?.1 as? HTTPURLResponse)?.statusCode != 200 { return instead() }
+            guard let (data, response) = answer, let status = (response as? HTTPURLResponse)?.statusCode else {
                 return exchange.fail(503, Self.backendDown)
             }
             guard status == 200, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

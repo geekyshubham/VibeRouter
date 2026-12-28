@@ -56,6 +56,9 @@ enum VibeRouterCLI {
             }
         }
 
+        // Or this command would renew sign-ins that the server renews.
+        RemoteServer.shared.start()
+
         if args.isEmpty { args = ["tui"] }
         let command = args.removeFirst().lowercased()
 
@@ -549,6 +552,25 @@ enum VibeRouterCLI {
                 try await waitForProxy(wanted: true)
             }
             emit(["running": verb == "restart"], human: "Proxy \(verb == "stop" ? "stopped" : "restarted")", options: options)
+        case "connect":
+            // From standard input, so the key does not end up in the shell's history.
+            guard let address = args.first else { throw missing("address of the server's console") }
+            try rejectExtra(Array(args.dropFirst()))
+            if isatty(STDIN_FILENO) != 0 { print("Console key: ", terminator: ""); fflush(stdout) }
+            guard let key = isatty(STDIN_FILENO) != 0 ? getpass("").map({ String(cString: $0) }) : readLine(), !key.isEmpty else {
+                throw missing("console key on standard input")
+            }
+            do { try await RemoteServer.shared.connect(address: address, consoleKey: key) }
+            catch { throw Failure("not_connected", error.localizedDescription) }
+            tellApp()
+            let name = ServerConnection.load()?.name ?? address
+            emit(["connected": true, "server": name], human: "Connected to \(name)", options: options)
+        case "disconnect":
+            try rejectExtra(args)
+            guard ServerConnection.load() != nil else { throw Failure("not_connected", "This Mac is not connected to a server.") }
+            await RemoteServer.shared.disconnect()
+            tellApp()
+            emit(["connected": false], human: "Disconnected. Your accounts stay on this Mac and on the server.", options: options)
         case "logs":
             let follow = takeFlag("--follow", from: &args) || takeFlag("-f", from: &args)
             try rejectExtra(args)
@@ -563,8 +585,12 @@ enum VibeRouterCLI {
             NSWorkspace.shared.open(await ConsoleOpener.signedInURL())
             emit(["opened": ManagementCredentials.managementHTMLURL.absoluteString], human: "Opened the management console", options: options)
         default:
-            throw Failure("unknown_subcommand", "Unknown server command: \(verb)", hint: "Use status, start, stop, restart, logs, or open.", exitCode: 2)
+            throw Failure("unknown_subcommand", "Unknown server command: \(verb)", hint: "Use status, start, stop, restart, connect, disconnect, logs, or open.", exitCode: 2)
         }
+    }
+
+    private static func tellApp() {
+        DistributedNotificationCenter.default().postNotificationName(VibeRouterDistributedCommand.settingsChanged, object: nil, userInfo: nil, deliverImmediately: true)
     }
 
     @MainActor
@@ -1309,6 +1335,8 @@ enum VibeRouterCLI {
           providers list|enable|disable    Control proxy routing providers
           provider status                  Fetch provider health and incidents
           server status|start|stop|restart Control the local proxy
+          server connect ADDRESS           Use the VibeRouter on another computer (asks for its key)
+          server disconnect                Work with this Mac only again
           server logs [--follow]           View backend logs
           server open                      Open the web management console
           login PROVIDER                   Run an interactive OAuth/browser login

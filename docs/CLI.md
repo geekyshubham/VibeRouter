@@ -100,6 +100,8 @@ viberouter server stop
 viberouter server restart
 viberouter server logs
 viberouter server open
+viberouter server connect https://viberouter.example.ts.net
+viberouter server disconnect
 
 viberouter providers list
 viberouter provider status
@@ -108,6 +110,9 @@ viberouter settings list
 viberouter settings set usage-refresh-minutes 5
 viberouter doctor --json
 ```
+
+`server connect` makes this Mac work with the VibeRouter on another computer. It asks for the key of
+that console, or reads it from standard input. `server disconnect` ends that; the accounts stay on both.
 
 Server mutations are delivered to the running menu-bar process. `server start` launches
 the app when necessary. `doctor` always returns an inspectable result; check

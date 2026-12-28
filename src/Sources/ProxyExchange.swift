@@ -300,11 +300,20 @@ final class ProxyExchange {
         }
     }
 
-    /// Sends `request` to a server and passes the answer back as it arrives.
+    /// Sends `request` to a server and passes the answer back as it arrives. `instead` runs when the
+    /// server cannot be reached, and may relay the request to another one.
     func relay(_ request: ProxyRequestHead, body: Data, to endpoint: NWEndpoint, tls: Bool, unreachable: String,
-               rewriteHead: ((String) -> String)? = nil) {
+               connectWithin: TimeInterval? = nil, rewriteHead: ((String) -> String)? = nil, instead: (() -> Void)? = nil) {
         queue.async { [self] in
             guard !finished else { return }
+            let giveUp = { [weak self] in
+                guard let self, let instead else { self?.fail(503, unreachable); return }
+                self.upstream?.stateUpdateHandler = nil
+                self.upstream?.forceCancel()
+                self.upstream = nil
+                self.timer.schedule(deadline: .distantFuture)
+                instead()
+            }
             let tcp = NWProtocolTCP.Options()
             tcp.noDelay = true
             // Finds a server that vanished without closing, however long a model thinks in silence.
@@ -314,7 +323,7 @@ final class ProxyExchange {
             tcp.keepaliveCount = 4
             let connection = NWConnection(to: endpoint, using: NWParameters(tls: tls ? .init() : nil, tcp: tcp))
             upstream = connection
-            arm(timeouts.connect) { [weak self] in self?.fail(503, unreachable) }
+            arm(connectWithin ?? timeouts.connect, giveUp)
             connection.stateUpdateHandler = { [weak self] state in
                 guard let self, !self.finished, !self.answered else { return }
                 switch state {
@@ -325,9 +334,9 @@ final class ProxyExchange {
                     self.receiveAnswer(from: connection, isUpgrade: request.isWebSocketUpgrade, rewriteHead: rewriteHead)
                 case .waiting:
                     // Network waits here for the server to appear. On this Mac it means nothing listens on the port.
-                    if !tls { self.fail(503, unreachable) }
+                    if !tls || instead != nil { giveUp() }
                 case .failed:
-                    self.fail(503, unreachable)
+                    giveUp()
                 default:
                     break
                 }

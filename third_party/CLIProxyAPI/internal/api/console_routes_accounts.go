@@ -17,6 +17,11 @@ func (s *Server) registerConsoleAccountRoutes(mgmt *gin.RouterGroup) {
 	mgmt.POST("/device-sign-in", s.mgmt.PostDeviceSignIn)
 	mgmt.POST("/auth-files/refresh", s.mgmt.PostAuthFileRefresh)
 
+	mgmt.GET("/sync/accounts", s.mgmt.GetSyncAccounts)
+	mgmt.PUT("/sync/accounts", s.mgmt.PutSyncAccount)
+	mgmt.POST("/sync/provider-keys", s.mgmt.PostSyncProviderKey)
+	mgmt.DELETE("/sync/provider-keys", s.mgmt.DeleteSyncProviderKey)
+
 	mgmt.POST("/openai-compatibility", s.mgmt.PostOpenAICompat)
 	mgmt.POST("/openai-compatibility/models", s.mgmt.PostOpenAICompatModels)
 

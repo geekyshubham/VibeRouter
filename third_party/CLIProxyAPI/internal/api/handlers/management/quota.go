@@ -230,6 +230,9 @@ func (h *Handler) limitRenew(ctx context.Context, id string) error {
 	if manager == nil {
 		return quota.ErrCannotRenew
 	}
+	if manager.RenewalsHeld() {
+		return errors.New("the server has just started")
+	}
 	// Stopping must not interrupt a renewal: the old token no longer works once it was sent.
 	err := manager.RefreshNow(context.WithoutCancel(ctx), id)
 	switch {

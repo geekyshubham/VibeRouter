@@ -48,7 +48,8 @@ final class UsageStore: ObservableObject {
     /// Tests pass all three closures; with a custom `scanCosts` nothing is written to the day store.
     init(
         fetchUsage: @escaping FetchUsage = {
-            await NativeUsageFetcher.fetchUsage(for: $0, authFile: $1.filePath, authAccountID: $1.id)
+            if let fromServer = await ServerUsage.shared.snapshot($0, $1) { return fromServer }
+            return await NativeUsageFetcher.fetchUsage(for: $0, authFile: $1.filePath, authAccountID: $1.id)
         },
         scanCosts: ScanCosts? = nil,
         recordHistory: @escaping @MainActor ([ProviderUsageSnapshot]) -> Void = {
@@ -223,7 +224,7 @@ final class UsageStore: ObservableObject {
             return (accounts[type] ?? [])
                 .filter { account in
                     if account.isDisabled { return false }
-                    if !account.isExpired { return true }
+                    if !account.isExpired || RemoteServer.shared.hasOnline(account.id) { return true }
                     // Stale cli-proxy copies still have a live native CLI session.
                     if type == .grok,
                        let local = NativeUsageFetcher.readGrokAppPayload(),

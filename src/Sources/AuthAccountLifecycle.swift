@@ -51,6 +51,7 @@ enum AuthAccountLifecycle {
         if let removedSeat {
             addTombstone(removedSeat, authDirectory: dir)
         }
+        if live { deleted.forEach { AccountSync.Removals.add($0.lastPathComponent) } }
         if failed.isEmpty {
             forgetCopies(of: payloads, files: deleted, authDirectory: dir,
                          home: live ? FileManager.default.homeDirectoryForCurrentUser : nil)
@@ -175,6 +176,34 @@ enum AuthAccountLifecycle {
             }
         }
         return changed.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    // MARK: - Accounts removed or added on the server
+
+    /// Removes one account that was removed on the server. Its login there ended already or is
+    /// used elsewhere, so nothing is revoked.
+    static func removeFromThisMac(_ file: URL) {
+        let directory = file.deletingLastPathComponent()
+        guard let payload = NativeUsageFetcher.readAuthPayload(at: file) else { return }
+        let seat = seatKey(for: account(file, payload))
+        guard (try? FileManager.default.removeItem(at: file)) != nil else { return }
+        // Or the next import from a tool on this Mac would bring it back.
+        if let seat { addTombstone(seat, authDirectory: directory) }
+        let live = directory.standardizedFileURL == TokenRefreshService.liveAuthDirectory.standardizedFileURL
+        forgetCopies(of: [payload], files: [file], authDirectory: directory,
+                     home: live ? FileManager.default.homeDirectoryForCurrentUser : nil)
+    }
+
+    /// The account was added on the server, so it may be here again.
+    static func allowAgain(_ file: URL) {
+        guard let payload = NativeUsageFetcher.readAuthPayload(at: file), let seat = seatKey(for: account(file, payload)) else { return }
+        clearTombstone(seatKey: seat, authDirectory: file.deletingLastPathComponent())
+    }
+
+    private static func account(_ file: URL, _ payload: [String: Any]) -> AuthAccount {
+        AuthAccount(id: file.lastPathComponent, email: AccountCredentialIdentity.email(payload), login: nil,
+                    type: AuthManager.serviceType(forAuthType: payload["type"] as? String ?? "", raw: payload) ?? .codex,
+                    expired: nil, filePath: file, isDisabled: false)
     }
 
     // MARK: - Matching files
