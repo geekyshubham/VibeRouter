@@ -65,7 +65,7 @@ There is no Windows download. The code for a small Windows version is in this re
 2. Click the icon, open **Settings** and add an account. VibeRouter can import the logins of apps you already use.
 3. Click the icon at any time to see your limits.
 
-To send a coding tool through the proxy, connect it in **Settings**. VibeRouter keeps a copy of the tool's settings first. Step-by-step guides: [Factory](FACTORY_SETUP.md), [Amp](AMPCODE_SETUP.md).
+To give your coding apps every model of your accounts, open **Settings**, then **Apps**, and click **Connect All**. It sets up Claude Code, T3 Code, Codex, OpenCode, Gemini CLI and Droid, and new models appear in them by themselves. VibeRouter keeps a copy of the tool's settings first. Step-by-step guides: [Factory](FACTORY_SETUP.md), [Amp](AMPCODE_SETUP.md).
 
 The proxy listens only on this Mac, at `http://localhost:8317`, and asks for a key that is different on every Mac. A tool you set up by hand needs that key. This copies it:
 
@@ -73,17 +73,17 @@ The proxy listens only on this Mac, at `http://localhost:8317`, and asks for a k
 pbcopy < ~/.cli-proxy-api/local-api-key.txt
 ```
 
-### Use the VibeRouter on another computer
+### Use a VibeRouter server
 
-VibeRouter can run all day on a Raspberry Pi or another Linux computer, and the Mac app can work with that one:
+VibeRouter can run all day on a Raspberry Pi or another Linux computer. That one is then your VibeRouter, and the Mac app is its client: it sets up the apps on the Mac and gives them the models of the server.
 
 1. Open **Settings**, then **Server**.
 2. Enter the address of the server's console and the key you sign in there with. The address must start with `https`.
-3. Click **Connect**.
+3. Click **Connect**, then connect your coding apps under **Apps**.
 
-While the server is on, tools on this Mac use its models, and the app shows its limits. When the server is off, this Mac does everything itself with the same accounts. Accounts you add or remove on either one change on both.
+While the server is on, it answers every request, and the app shows its limits. When the server is off, this Mac answers your apps with the same accounts, and they keep the server's list of models. Accounts you add or remove on either one change on both.
 
-Your tools keep their settings: they still use `http://localhost:8317` with this Mac's key. GitHub Copilot and Cursor accounts stay on the Mac.
+Apps that are already connected keep their settings: they still use `http://localhost:8317` with this Mac's key. GitHub Copilot and Cursor accounts stay on the Mac.
 
 A login that Claude Code on this Mac renews is shared without its refresh token. If the Mac is off for some hours, the server needs a sign-in of its own for that account.
 

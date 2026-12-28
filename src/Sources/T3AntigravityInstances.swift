@@ -120,6 +120,89 @@ enum T3Settings {
         return enabled
     }
 
+    // MARK: - The VibeRouter provider
+
+    static func isConnected(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        guard let instances = read(home: home)?.root["providerInstances"] as? [String: Any], isEnabled(home: home) else { return false }
+        let ports: Set<Int> = [CLIHarnessAutoconfigure.clientPort, ToolLedger(home: home).port ?? CLIHarnessAutoconfigure.defaultPort]
+        return routed(instances, ports: ports).contains { (instances[$0] as? [String: Any])?["enabled"] as? Bool != false }
+    }
+
+    private static func routed(_ instances: [String: Any], ports: Set<Int>) -> [String] {
+        instances.keys.filter { (instances[$0] as? [String: Any]).map { CLIHarnessAutoconfigure.isT3ProxyInstance($0, ports: ports) } == true }.sorted()
+    }
+
+    /// Adds a provider that runs Claude Code against VibeRouter, in a folder of its own so the
+    /// user's Claude sign-in stays out of it. One that the user made before is turned on instead.
+    static func connect(home: URL, baseURL: String, key: String, catalog: [[String: Any]], ports: Set<Int>, ledger: inout ToolLedger) throws {
+        guard isInstalled(home: home) else { throw CLIHarnessAutoconfigure.AutoconfigureError.t3NotSetUp }
+        guard read(home: home) != nil else { throw CLIHarnessAutoconfigure.AutoconfigureError.unparseableConfig(url(home: home).path) }
+        let native = CLIHarnessAutoconfigure.nativeCodexModels(home: home)
+        func models(_ driver: String) -> [[String: Any]] { CLIHarnessAutoconfigure.t3ModelEntries(catalog: catalog, driver: driver, nativeModels: native) }
+        let variables = [
+            "ANTHROPIC_BASE_URL": baseURL, "ANTHROPIC_API_KEY": key, "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1", "API_TIMEOUT_MS": "1800000",
+        ].merging(CLIHarnessAutoconfigure.claudeModelAliases(catalog: catalog)) { ours, _ in ours }
+        let provider: [String: Any] = [
+            "driver": "claudeAgent", "displayName": "VibeRouter", "enabled": true,
+            "config": ["binaryPath": "claude", "homePath": home.appendingPathComponent(".claude-viberouter").path, "customModels": models("claudeAgent")],
+            "environment": variables.sorted { $0.key < $1.key }.map { ["name": $0.key, "value": $0.value, "sensitive": false] as [String: Any] },
+        ]
+        var created: String?
+        try write(home: home, ledger: &ledger) { root in
+            var instances = root["providerInstances"] as? [String: Any] ?? [:]
+            let existing = routed(instances, ports: ports)
+            created = nil
+            if existing.isEmpty {
+                let id = instances["viberouter"] == nil ? "viberouter" : "viberouter-" + UUID().uuidString.prefix(8).lowercased()
+                instances[id] = provider
+                created = id
+            }
+            // One that is off runs no sessions, so its models can change now. The others wait until T3 Code is idle.
+            for id in existing {
+                guard var instance = instances[id] as? [String: Any], instance["enabled"] as? Bool == false else { continue }
+                var config = instance["config"] as? [String: Any] ?? [:]
+                config["customModels"] = models(instance["driver"] as? String ?? "claudeAgent")
+                instance["config"] = config
+                instance["enabled"] = true
+                instances[id] = instance
+            }
+            var updated = root
+            updated["providerInstances"] = instances
+            return updated
+        }
+        if let created { ledger.remember(ledgerKey, createdKey, created) }
+        ledger.set("t3Enabled", true)
+    }
+
+    static func disconnect(home: URL) throws {
+        let ports: Set<Int> = [CLIHarnessAutoconfigure.clientPort, ToolLedger(home: home).port ?? CLIHarnessAutoconfigure.defaultPort]
+        try setEnabled(false, home: home)
+        // What is left was made by the user, so it stays, but it would not work any more.
+        var ledger = ToolLedger(home: home)
+        try write(home: home, ledger: &ledger) { root in
+            var instances = root["providerInstances"] as? [String: Any] ?? [:]
+            for id in routed(instances, ports: ports) {
+                guard var instance = instances[id] as? [String: Any] else { continue }
+                instance["enabled"] = false
+                instances[id] = instance
+            }
+            var updated = root
+            updated["providerInstances"] = instances
+            return updated
+        }
+    }
+
+    private static let createdKey = "createdProvider"
+
+    private static func write(home: URL, ledger: inout ToolLedger, _ change: ([String: Any]) -> [String: Any]?) throws {
+        for _ in 0..<3 {
+            if try update(home: home, ledger: &ledger, change: change) { return }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        throw CLIHarnessAutoconfigure.AutoconfigureError.cannotWrite(url(home: home).path)
+    }
+
     /// Turning it off takes our entries out right away. T3 Code ends the sessions of a provider
     /// whose settings change, so the caller says so first.
     static func setEnabled(_ enabled: Bool, home: URL = FileManager.default.homeDirectoryForCurrentUser) throws {
@@ -128,12 +211,7 @@ enum T3Settings {
         var ledger = ToolLedger(home: home)
         if !enabled {
             let undo = ledger
-            var attempts = 0
-            while try !update(home: home, ledger: &ledger, change: { removingOurEntries(from: $0, ledger: undo) }) {
-                attempts += 1
-                guard attempts < 3 else { throw CLIHarnessAutoconfigure.AutoconfigureError.cannotWrite(url(home: home).path) }
-                Thread.sleep(forTimeInterval: 0.2)
-            }
+            try write(home: home, ledger: &ledger) { removingOurEntries(from: $0, ledger: undo) }
             ledger.set(ledgerKey, nil)
         }
         ledger.set("t3Enabled", enabled)
@@ -203,6 +281,7 @@ enum T3Settings {
         guard let instances = root["providerInstances"] as? [String: Any] else { return root }
         var kept = T3AntigravityInstances.removingOurEntries(from: instances, ledger: ledger)
         let ports: Set<Int> = [CLIHarnessAutoconfigure.clientPort, ledger.port ?? CLIHarnessAutoconfigure.defaultPort]
+        if case .value(let id) = ledger.previous(ledgerKey, createdKey), let id = id as? String { kept[id] = nil }
         for (id, value) in kept {
             guard var instance = value as? [String: Any], CLIHarnessAutoconfigure.isT3ProxyInstance(instance, ports: ports),
                   var config = instance["config"] as? [String: Any], let models = config["customModels"] as? [[String: Any]] else { continue }

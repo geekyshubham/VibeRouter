@@ -38,8 +38,6 @@ struct SettingsAdvancedPane: View {
                 }
             } header: { SettingHeader("Proxy") }
 
-            ToolSetupSection()
-
             SettingsGroup {
                 HStack {
                     SettingLabel("Console", "Models, requests and logs, in your browser.")

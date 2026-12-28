@@ -363,10 +363,11 @@ final class ToolSetupTests: XCTestCase {
 
     func testAPortChangeReachesEveryConnectedTool() throws {
         try withHome { home in
+            try home.write(t3Path, "{}")
             for kind in CLIHarness.Kind.allCases { _ = try connect(kind, home, codex: anyCodex) }
             XCTAssertTrue(refresh(home, port: 9444))
             for path in [".claude/settings.viberouter.json", ".codex/viberouter.config.toml", ".config/opencode/opencode.json",
-                         ".gemini-viberouter/.gemini/.env", ".factory/config.json"] {
+                         ".gemini-viberouter/.gemini/.env", ".factory/config.json", t3Path] {
                 let text = try XCTUnwrap(home.text(path))
                 XCTAssertTrue(text.contains("127.0.0.1:9444"), path)
                 XCTAssertFalse(text.contains(":8317"), path)
@@ -542,6 +543,71 @@ final class ToolSetupTests: XCTestCase {
             }
             XCTAssertFalse(written)
             XCTAssertEqual(home.text(t3Path), newer)
+        }
+    }
+
+    func testT3GetsAProviderOfItsOwnAndLosesItOnDisconnect() throws {
+        try withHome { home in
+            XCTAssertThrowsError(try connect(.t3Code, home))
+            let own = #"{"providerInstances": {"codex": {"driver": "codex", "config": {}}}, "theme": "dark"}"#
+            try home.write(t3Path, own)
+            XCTAssertFalse(Setup.isConnected(.t3Code, home: home.url))
+            _ = try connect(.t3Code, home)
+            XCTAssertTrue(Setup.isConnected(.t3Code, home: home.url))
+            let provider = instance("viberouter", home), config = provider["config"] as? [String: Any]
+            XCTAssertEqual(provider["driver"] as? String, "claudeAgent")
+            XCTAssertEqual((config?["customModels"] as? [Any])?.count, catalog.count)
+            XCTAssertEqual(config?["homePath"] as? String, home.file(".claude-viberouter").path)
+            XCTAssertEqual(home.json(t3Path)["theme"] as? String, "dark")
+            XCTAssertEqual(home.mode(t3Path), 0o600)
+            func variable(_ name: String) -> String? {
+                (instance("viberouter", home)["environment"] as? [[String: Any]])?.first { $0["name"] as? String == name }?["value"] as? String
+            }
+            XCTAssertEqual(variable("ANTHROPIC_BASE_URL"), "http://127.0.0.1:8317")
+            XCTAssertEqual(variable("ANTHROPIC_API_KEY"), home.key)
+            XCTAssertEqual(variable("ANTHROPIC_DEFAULT_OPUS_MODEL"), "claude-opus-5-5")
+
+            _ = try connect(.t3Code, home)
+            XCTAssertEqual((home.json(t3Path)["providerInstances"] as? [String: Any])?.count, 2)
+            let newer = catalog + [["id": "claude-opus-6", "providers": ["claude"]]]
+            XCTAssertTrue(Setup.refreshManagedModelPickers(home: home.url, catalog: newer, t3SessionsIdle: { true }))
+            XCTAssertEqual(((instance("viberouter", home)["config"] as? [String: Any])?["customModels"] as? [Any])?.count, newer.count)
+            XCTAssertEqual(variable("ANTHROPIC_DEFAULT_OPUS_MODEL"), "claude-opus-6")
+
+            try Setup.disconnect(.t3Code, home: home.url)
+            XCTAssertFalse(Setup.isConnected(.t3Code, home: home.url))
+            XCTAssertEqual(home.json(t3Path) as NSDictionary, try JSONSerialization.jsonObject(with: Data(own.utf8)) as? NSDictionary)
+        }
+    }
+
+    func testAT3ProviderTheUserMadeIsUsedAndOnlyTurnedOff() throws {
+        try withHome { home in
+            try home.write(t3Path, t3Settings(models: "[]"))
+            _ = try connect(.t3Code, home)
+            XCTAssertTrue(instance("viberouter", home).isEmpty)
+            XCTAssertTrue(Setup.isConnected(.t3Code, home: home.url))
+            XCTAssertTrue(refresh(home))
+
+            try Setup.disconnect(.t3Code, home: home.url)
+            XCTAssertEqual(instance("router", home)["enabled"] as? Bool, false)
+            XCTAssertNil(instance("codex", home)["enabled"])
+            XCTAssertFalse(Setup.isConnected(.t3Code, home: home.url))
+
+            _ = try connect(.t3Code, home)
+            XCTAssertEqual(instance("router", home)["enabled"] as? Bool, true)
+            XCTAssertEqual(((instance("router", home)["config"] as? [String: Any])?["customModels"] as? [Any])?.count, catalog.count)
+        }
+    }
+
+    func testToolsKeepTheServersModelsWhileItIsOff() throws {
+        try withHome { home in
+            // Nothing listens on port 1, so reading the list would fail.
+            _ = try connect(.openCode, home, port: 1)
+            let before = home.text(".config/opencode/opencode.json")
+            XCTAssertNotNil(before)
+            XCTAssertTrue(Setup.refreshManagedModelPickers(proxyPort: 1, home: home.url, serverIsOff: { true }))
+            XCTAssertFalse(Setup.refreshManagedModelPickers(proxyPort: 1, home: home.url, serverIsOff: { false }))
+            XCTAssertEqual(home.text(".config/opencode/opencode.json"), before)
         }
     }
 }

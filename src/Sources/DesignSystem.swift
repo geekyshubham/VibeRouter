@@ -165,6 +165,7 @@ struct SegmentedTabBar<Tab: Hashable & Identifiable>: View {
             }
             .foregroundStyle(isSelected ? Palette.text : Palette.textSecondary)
             .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 28 * DS.Font.scale)
             .background(indicator(isSelected: isSelected))

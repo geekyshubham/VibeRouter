@@ -17,10 +17,10 @@ extension RemoteServer {
         switch link {
         case .notConnected: return ""
         case .checking: return "This Mac answers until the server does."
-        case .online: return "Tools on this Mac use its models and accounts."
-        case .away: return "This Mac cannot find it, so it works by itself. Check that Tailscale is on."
-        case .down: return "This Mac works by itself until the server is back."
-        case .refused(let message): return message + " This Mac works by itself until then."
+        case .online: return "This is your VibeRouter. The apps on this Mac use its models and accounts."
+        case .away: return "This Mac cannot find it, so it answers your apps until then. Check that Tailscale is on."
+        case .down: return "This Mac answers your apps until the server is back."
+        case .refused(let message): return message + " This Mac answers your apps until then."
         }
     }
 
@@ -38,14 +38,14 @@ extension RemoteServer {
         switch link {
         case .notConnected: return nil
         case .checking: return "Connecting to \(name)"
-        case .online: return "Using \(name)"
-        case .away, .down: return "\(name) is offline, using this Mac"
+        case .online: return "Connected to \(name)"
+        case .away, .down: return "\(name) is offline, this Mac answers"
         case .refused: return "\(name) needs a new key"
         }
     }
 }
 
-/// Connects this Mac to the VibeRouter on another computer.
+/// Connects this Mac to the VibeRouter server, which this app is then a client of.
 struct SettingsServerPane: View {
     @ObservedObject private var server = RemoteServer.shared
     @State private var address = ""
@@ -64,9 +64,9 @@ struct SettingsServerPane: View {
                 form(title: "Connect to a server")
             }
             SettingsGroup {
-                SettingLabel("Models and limits", "While the server is on, this Mac shows and uses the models and limits of the server.")
+                SettingLabel("The server is your VibeRouter", "It holds the accounts and answers the requests. This app sets up the apps on this Mac to use its models, and shows its limits.")
                 SettingLabel("Accounts", "An account you add on this Mac or on the server is added to the other one too. Removing it removes it in both places.")
-                SettingLabel("When the server is off", "This Mac does everything itself with the same accounts, and goes back to the server when it returns.")
+                SettingLabel("When the server is off", "This Mac answers your apps with the same accounts, and hands back to the server when it returns.")
             } header: { SettingHeader("How it works") }
         }
         .onAppear { if address.isEmpty { address = server.connection?.address.absoluteString ?? "" } }

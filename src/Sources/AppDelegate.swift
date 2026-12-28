@@ -394,7 +394,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func createSettingsWindow() {
-        settingsWindow = makeWindow(title: "VibeRouter Settings", size: NSSize(width: 700, height: 740), minimum: NSSize(width: 620, height: 560),
+        settingsWindow = makeWindow(title: "VibeRouter Settings", size: NSSize(width: 780, height: 740), minimum: NSSize(width: 760, height: 560),
                                     content: SettingsView(serverManager: serverManager, authManager: authManager, usageStore: usageStore))
     }
 

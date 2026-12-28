@@ -4,6 +4,7 @@ import Foundation
 struct CLIHarness: Identifiable, Equatable {
     enum Kind: String, CaseIterable, Identifiable {
         case claudeCode
+        case t3Code
         case codex
         case openCode
         case geminiCLI
@@ -14,6 +15,7 @@ struct CLIHarness: Identifiable, Equatable {
         var displayName: String {
             switch self {
             case .claudeCode: return "Claude Code"
+            case .t3Code: return "T3 Code"
             case .codex: return "Codex CLI"
             case .openCode: return "OpenCode"
             case .geminiCLI: return "Gemini CLI"
@@ -24,6 +26,7 @@ struct CLIHarness: Identifiable, Equatable {
         var systemImage: String {
             switch self {
             case .claudeCode: return "brain.head.profile"
+            case .t3Code: return "macwindow"
             case .codex: return "terminal"
             case .openCode: return "chevron.left.forwardslash.chevron.right"
             case .geminiCLI: return "sparkles"
@@ -34,6 +37,7 @@ struct CLIHarness: Identifiable, Equatable {
         fileprivate var commands: [String] {
             switch self {
             case .claudeCode: return ["claude"]
+            case .t3Code: return []
             case .codex: return ["codex"]
             case .openCode: return ["opencode"]
             case .geminiCLI: return ["gemini"]
@@ -45,6 +49,7 @@ struct CLIHarness: Identifiable, Equatable {
         var connectNote: String {
             switch self {
             case .claudeCode: return "Adds a claude-viberouter command. The claude command keeps your own sign-in."
+            case .t3Code: return "Adds a VibeRouter provider with every model. T3 Code's other providers stay as they are."
             case .codex: return "Adds a Codex profile named viberouter. Codex keeps your own sign-in by default."
             case .openCode: return "Adds VibeRouter's models to OpenCode."
             case .geminiCLI: return "Adds a gemini-viberouter command. The gemini command keeps your own sign-in."
@@ -56,6 +61,7 @@ struct CLIHarness: Identifiable, Equatable {
         func usage(home: URL) -> String {
             switch self {
             case .claudeCode: return "In Terminal, run: \(ToolLauncher.claude.installedPath(home: home) ?? "~/bin/claude-viberouter")"
+            case .t3Code: return "In T3 Code, pick a model of the VibeRouter provider. New models appear when T3 Code is not busy."
             case .codex: return "In Terminal, run: codex --profile viberouter"
             case .openCode: return "In OpenCode, pick a model that starts with [VibeRouter]."
             case .geminiCLI: return "In Terminal, run: \(ToolLauncher.gemini.installedPath(home: home) ?? "~/bin/gemini-viberouter")"
@@ -132,6 +138,7 @@ enum CLIHarnessAutoconfigure {
     private static func configExists(_ kind: Kind, home: URL) -> Bool {
         switch kind {
         case .claudeCode: return ToolFile.exists(home.appendingPathComponent(".claude/settings.json"))
+        case .t3Code: return T3Settings.isInstalled(home: home)
         case .codex: return ToolFile.exists(Files.codexConfig(home))
         case .openCode: return Files.openCode(home).contains(where: ToolFile.exists)
         case .geminiCLI: return ToolFile.exists(Files.gemini(home))
@@ -143,6 +150,8 @@ enum CLIHarnessAutoconfigure {
         switch kind {
         case .claudeCode:
             return isLoopback(readDocument(Files.claudeSettings(home))?.value(["env", "ANTHROPIC_BASE_URL"]))
+        case .t3Code:
+            return T3Settings.isConnected(home: home)
         case .codex:
             return ToolFile.exists(Files.codexProfile(home)) || codexConfig(home).map(hasOldCodexSetup) == true
         case .openCode:
@@ -200,6 +209,9 @@ enum CLIHarnessAutoconfigure {
         switch kind {
         case .claudeCode:
             try connectClaudeCode(home: home, baseURL: base, key: key, catalog: catalog, ports: ports(ledger, proxyPort))
+        case .t3Code:
+            try T3Settings.connect(home: home, baseURL: base, key: key, catalog: catalog, ports: ports(ledger, proxyPort), ledger: &ledger)
+            if ToolLocator.executable(Kind.claudeCode.commands, home: home) == nil { note = " It runs these models with Claude Code, so install that too." }
         case .codex:
             let restoredDefault = try connectCodex(home: home, baseURL: base + "/v1", key: key, catalog: catalog,
                                                    codex: codex ?? ToolLocator.executable(Kind.codex.commands, home: home))
@@ -603,6 +615,9 @@ enum CLIHarnessAutoconfigure {
             try ToolLauncher.claude.remove(home: home)
             try stripProxySettingsFromMainClaudeSettings(in: home.appendingPathComponent(".claude"), ports: ports(ledger, clientPort))
             try removeClaudeSettings(home: home)
+        case .t3Code:
+            try T3Settings.disconnect(home: home)
+            return "T3 Code is disconnected and uses its other providers."
         case .codex:
             try removeOldCodexSetup(home: home)
             try ToolFile.remove(Files.codexProfile(home))
@@ -674,15 +689,21 @@ enum CLIHarnessAutoconfigure {
                                           home: URL = FileManager.default.homeDirectoryForCurrentUser,
                                           catalog supplied: [[String: Any]]? = nil,
                                           includeT3: Bool = true,
+                                          serverIsOff: () -> Bool = { RemoteServer.shared.isConfigured && RemoteServer.shared.route == nil },
                                           t3SessionsIdle: () -> Bool = { ProxyActivity.isQuiet(for: t3QuietSeconds) }) -> Bool {
         guard syncLock.try() else { return true }
         defer { syncLock.unlock() }
-        let connected = Kind.allCases.filter { isConnected($0, home: home) }
+        let connected = Kind.allCases.filter { $0 != .t3Code && isConnected($0, home: home) }
         let followsT3 = T3Settings.isEnabled(home: home)
         let updatesT3 = includeT3 && followsT3
         if connected.isEmpty && !updatesT3 && supplied == nil { return true }
-        guard let catalog = supplied ?? requestProxyModels(port: proxyPort, key: apiKey(home: home)) else { return false }
         var ledger = ToolLedger(home: home)
+        // The server's models are the ones that count. While it is off, the tools keep its last list.
+        func mayRead() -> Bool { !serverIsOff() || (ledger.port ?? proxyPort) != proxyPort }
+        guard supplied != nil || mayRead() else { return true }
+        guard let catalog = supplied ?? requestProxyModels(port: proxyPort, key: apiKey(home: home)) else { return false }
+        // It may have gone while its list was read, and then this Mac answered.
+        guard supplied != nil || mayRead() else { return true }
         let base = "http://127.0.0.1:\(proxyPort)"
         var succeeded = true
         for kind in connected {
@@ -728,6 +749,8 @@ enum CLIHarnessAutoconfigure {
             try updateClaude(&document, catalog: catalog, home: home)
             try save(document, to: url)
             try ToolLauncher.claude.refresh(home: home)
+        case .t3Code:
+            break // Waits until T3 Code is idle, so the caller does it.
         case .codex:
             if let config = codexConfig(home), isBrokenCodexSetup(config) {
                 try removeOldCodexSetup(home: home)
@@ -870,6 +893,7 @@ enum CLIHarnessAutoconfigure {
                                     ports: Set<Int>? = nil, apiKey: String? = nil) -> [String: Any]? {
         guard var instances = root["providerInstances"] as? [String: Any] else { return nil }
         let ports = ports ?? [proxyPort]
+        let aliases = claudeModelAliases(catalog: catalog)
         var changed = false
         for (id, value) in instances {
             guard var instance = value as? [String: Any], isT3ProxyInstance(instance, ports: ports) else { continue }
@@ -881,7 +905,9 @@ enum CLIHarnessAutoconfigure {
                 instance["environment"] = environment.map { variable in
                     guard let text = variable["value"] as? String else { return variable }
                     var variable = variable
-                    if let apiKey, (variable["name"] as? String)?.hasSuffix("_KEY") == true || (variable["name"] as? String)?.hasSuffix("_TOKEN") == true,
+                    if let name = variable["name"] as? String, name.hasPrefix("ANTHROPIC_DEFAULT_"), let newest = aliases[name] {
+                        variable["value"] = newest
+                    } else if let apiKey, (variable["name"] as? String)?.hasSuffix("_KEY") == true || (variable["name"] as? String)?.hasSuffix("_TOKEN") == true,
                        isOwnKey(text) {
                         variable["value"] = apiKey
                     } else if isLocalProxyURL(text, ports: ports), var url = URLComponents(string: text), url.port != proxyPort {
@@ -1041,6 +1067,11 @@ enum CLIHarnessAutoconfigure {
             .replacingOccurrences(of: " ", with: "-")
     }
 
+    /// How many models the tools are offered now.
+    static func modelCount() -> Int? {
+        requestProxyModels(port: clientPort, key: LocalAPIKey.current)?.filter { ModelProviderLabel.pickerOption(for: $0) != nil }.count
+    }
+
     private static func requestProxyModels(port: Int, key: String) -> [[String: Any]]? {
         guard let url = URL(string: "http://127.0.0.1:\(port)/v1/models") else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 2)
@@ -1064,8 +1095,11 @@ enum CLIHarnessAutoconfigure {
         case cannotWrite(String)
         case noModels
         case codexRejected
+        case t3NotSetUp
         var errorDescription: String? {
             switch self {
+            case .t3NotSetUp:
+                return "T3 Code has no settings on this Mac yet. Open T3 Code once, then connect again."
             case .noModels:
                 return "VibeRouter has no models to offer yet. Start the proxy, add an account, then connect again."
             case .unparseableConfig(let path):

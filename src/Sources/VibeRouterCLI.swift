@@ -107,7 +107,10 @@ enum VibeRouterCLI {
                 try settingsCommand(args: args, options: options)
             case "api":
                 try await rawAPICommand(args: args, options: options)
+            case "apps", "app":
+                try await appsCommand(args: args, options: options)
             case "harness":
+                await RemoteServer.shared.firstCheck()
                 if args == ["refresh"] {
                     guard CLIHarnessAutoconfigure.refreshManagedModelPickers(includeT3: false) else {
                         throw Failure("catalog_unavailable", "Could not refresh the Claude model picker from the proxy.")
@@ -586,6 +589,40 @@ enum VibeRouterCLI {
             emit(["opened": ManagementCredentials.managementHTMLURL.absoluteString], human: "Opened the management console", options: options)
         default:
             throw Failure("unknown_subcommand", "Unknown server command: \(verb)", hint: "Use status, start, stop, restart, connect, disconnect, logs, or open.", exitCode: 2)
+        }
+    }
+
+    /// `apps`, `apps connect NAME`, `apps disconnect NAME`.
+    private static func appsCommand(args: [String], options: GlobalOptions) async throws {
+        await RemoteServer.shared.firstCheck()
+        let tools = CLIHarnessAutoconfigure.discover().filter { $0.isInstalled || $0.isConnected }
+        guard let action = args.first, action != "list" else {
+            let count = CLIHarnessAutoconfigure.modelCount()
+            let source = RemoteServer.shared.route?.name ?? "this Mac"
+            let lines = tools.map { "\($0.isConnected ? "connected    " : "not connected") \(appName($0.kind).padding(toLength: 12, withPad: " ", startingAt: 0)) \($0.detail)" }
+            return emit(["models": count ?? NSNull(), "models_from": source,
+                         "apps": tools.map { ["id": appName($0.kind), "name": $0.kind.displayName, "connected": $0.isConnected] as [String: Any] }] as [String: Any],
+                        human: ([count.map { "\($0) models from \(source)" } ?? "The proxy is not running"] + lines).joined(separator: "\n"), options: options)
+        }
+        guard ["connect", "disconnect"].contains(action) else {
+            throw Failure("invalid_command", "Unknown apps command: \(action)", hint: "Use list, connect NAME, or disconnect NAME.", exitCode: 2)
+        }
+        let names = CLIHarness.Kind.allCases.map(appName).joined(separator: ", ")
+        guard args.count == 2, let kind = CLIHarness.Kind.allCases.first(where: { appName($0) == args[1].lowercased() }) else {
+            throw Failure("unknown_app", "Name one app: \(names).", exitCode: 2)
+        }
+        let done = action == "connect" ? try CLIHarnessAutoconfigure.autoconfigure(kind) : try CLIHarnessAutoconfigure.disconnect(kind)
+        emit(["app": args[1].lowercased(), "connected": action == "connect"], human: done, options: options)
+    }
+
+    private static func appName(_ kind: CLIHarness.Kind) -> String {
+        switch kind {
+        case .claudeCode: return "claude"
+        case .t3Code: return "t3"
+        case .codex: return "codex"
+        case .openCode: return "opencode"
+        case .geminiCLI: return "gemini"
+        case .factory: return "droid"
         }
     }
 
@@ -1337,6 +1374,8 @@ enum VibeRouterCLI {
           providers list|enable|disable    Control proxy routing providers
           provider status                  Fetch provider health and incidents
           server status|start|stop|restart Control the local proxy
+          apps                             The coding apps that use VibeRouter, and their models
+          apps connect|disconnect NAME     Set up claude, t3, codex, opencode, gemini or droid
           server connect ADDRESS           Use the VibeRouter on another computer (asks for its key)
           server disconnect                Work with this Mac only again
           server logs [--follow]           View backend logs
