@@ -6,6 +6,21 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- The management console shows the logos of over 50 providers and model makers, OpenCode Go and Experiential Labs among them. A model has the logo of its maker, whoever serves it.
+- The Overview shows what is left at every provider and what the last 7 days cost. Settings has a list of its sections.
+- When the price list of models.dev cannot be read, prices come from OpenRouter.
+
+### Changed
+- Plans have their current names: Claude Ultra and Max instead of Max 20x and 5x, ChatGPT Business instead of Team, and ChatGPT Pro 100, 200 and 500.
+- When every account for a model is out, the error says so and when to try again.
+
+### Removed
+- The fallback chain. A request is answered by the model it asks for, or fails.
+
+### Fixed
+- A Claude sign-in copied from a Mac to another computer asks for a new sign-in once it ends, instead of waiting for Claude Code to renew it.
+
 ## [1.5.0] - 2026-12-23
 
 This release closes security problems in every earlier version. Please update. Versions before 1.5.0 cannot update themselves, so download this one from the Releases page.

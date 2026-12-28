@@ -12,32 +12,29 @@ import { useAccounts, useProviders, useUsageSummary } from '../../lib/useConsole
 import Icon from '../../lib/icons';
 import CopyButton from '../../components/CopyButton';
 import Notice from '../../components/Notice';
-import ProviderTile from '../../components/ProviderTile';
+import ProviderTile, { ModelTile } from '../../components/ProviderTile';
 import Sheet from '../../components/Sheet';
 import Switch from '../../components/Switch';
-import { CHAIN, type ModelActions } from './useModelActions';
+import type { ModelActions } from './useModelActions';
 
 interface Props {
   /** null while closed. */
   id: string | null;
   model: ModelCatalogEntry | undefined;
-  chain: string[];
   pricing: Pricing | undefined | null;
   actions: ModelActions;
   onToggle: (id: string, on: boolean) => void;
   onClose: () => void;
 }
 
-export default function ModelSheet({ id, model, chain, pricing, actions, onToggle, onClose }: Props) {
-  const step = id ? chain.indexOf(id) : -1;
-  const locked = actions.busy.has(CHAIN);
+export default function ModelSheet({ id, model, pricing, actions, onToggle, onClose }: Props) {
   const name = model?.display_name && model.display_name !== id ? model.display_name : '';
   return (
     <Sheet
       open={id !== null}
       onRequestClose={onClose}
       title={name || <span className="mono model-title">{id}</span>}
-      tile={<ProviderTile provider={providersOf(model)[0] ?? ''} size={32} />}
+      tile={model ? <ModelTile model={model} size={32} /> : <ProviderTile provider="" size={32} />}
       actions={model && !name && <CopyButton value={model.id} label="Copy the model id" toastText="Model id copied" />}
       footer={
         model && (
@@ -46,15 +43,6 @@ export default function ModelSheet({ id, model, chain, pricing, actions, onToggl
               <Icon.Message />
               Try in Playground
             </Link>
-            {step < 0 ? (
-              <button type="button" className="btn btn-glass" disabled={model.disabled} aria-disabled={locked || undefined} onClick={() => !locked && actions.addToChain(model.id)}>
-                Add to chain
-              </button>
-            ) : (
-              <button type="button" className="btn btn-glass" aria-disabled={locked || undefined} onClick={() => !locked && actions.removeFromChain(model.id)}>
-                Remove from chain
-              </button>
-            )}
             <span className="grow" />
             <span className="sheet-switch">
               <span aria-hidden>{model.disabled ? 'Off' : 'On'}</span>
@@ -64,12 +52,12 @@ export default function ModelSheet({ id, model, chain, pricing, actions, onToggl
         )
       }
     >
-      {id && model ? <Body model={model} named={Boolean(name)} step={step} pricing={pricing} /> : <Notice tone="warn">No account offers this model any more, so there is nothing to show for it.</Notice>}
+      {id && model ? <Body model={model} named={Boolean(name)} pricing={pricing} /> : <Notice tone="warn">No account offers this model any more, so there is nothing to show for it.</Notice>}
     </Sheet>
   );
 }
 
-function Body({ model: m, named, step, pricing }: { model: ModelCatalogEntry; named: boolean; step: number; pricing: Pricing | undefined | null }) {
+function Body({ model: m, named, pricing }: { model: ModelCatalogEntry; named: boolean; pricing: Pricing | undefined | null }) {
   return (
     <>
       {named && (
@@ -81,12 +69,11 @@ function Body({ model: m, named, step, pricing }: { model: ModelCatalogEntry; na
       {m.disabled ? (
         <Notice>Off. It is not in the model list of your tools, and requests for it are refused.</Notice>
       ) : (
-        m.available === 0 && <Notice tone="warn">No account is ready for this model right now.{step >= 0 ? '' : ' A request for it goes to the fallback chain, or fails.'}</Notice>
+        m.available === 0 && <Notice tone="warn">Every account for this model is out right now, so a request for it gets an error.</Notice>
       )}
       <ServedBy model={m} />
       {pricing !== null && <PriceTable price={pricing?.models[m.id]} pricing={pricing} kiro={m.id.startsWith('kiro/')} />}
       <LastWeek id={m.id} />
-      {step >= 0 && <p className="ms-step">Step {step + 1} in the fallback chain.</p>}
     </>
   );
 }

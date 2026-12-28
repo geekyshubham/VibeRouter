@@ -10,13 +10,13 @@ import { Link } from 'react-router-dom';
 import CopyButton from '../../components/CopyButton';
 import ProviderTile from '../../components/ProviderTile';
 import Stop from '../../components/Stop';
-import { absolute, num, plural, tokens, until, usd } from '../../lib/format';
+import { absolute, num, plural, shiftDay, todayKey, tokens, until, usd } from '../../lib/format';
 import { retryAt, STATE_LABEL, STATES } from '../../lib/health';
 import Icon from '../../lib/icons';
 import { accountsPath, addAccountPath } from '../../lib/links';
 import { ADD_PROVIDERS, providerColor, providerMeta, type ProviderMeta } from '../../lib/providers';
-import { hasReset, percent } from '../../lib/quota';
-import { closestToLimit, useClientInfo, useUsageToday, type Account } from '../../lib/useConsoleData';
+import { hasReset, percent, toneOf } from '../../lib/quota';
+import { closestToLimit, useClientInfo, useUsageSummary, useUsageToday, type Account } from '../../lib/useConsoleData';
 import { hasFailed } from '../../lib/useManagementQuery';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import { useNow } from '../../lib/useNow';
@@ -25,7 +25,7 @@ import { limitName } from '../accounts/words';
 
 const MOST_ROWS = 8;
 const MOST_STOPS = 10;
-const ROW = 48;
+const ROW = 56;
 /** The right side is about this tall, so few rows share its height. */
 const RIGHT = 240;
 
@@ -84,6 +84,18 @@ function limitText(accounts: Account[], reading: boolean, now: number): string {
   return 'No limit reported';
 }
 
+/** What the fullest account of a line has used. The words next to it say the same. */
+function Left({ accounts, now }: { accounts: Account[]; now: number }) {
+  const w = closestToLimit(accounts.filter((a) => a.state !== 'off'))[0]?.headline;
+  if (w?.used_percent == null || hasReset(w, now)) return null;
+  const used = Math.min(100, w.used_percent);
+  return (
+    <span className="meter-track" aria-hidden>
+      <i data-tone={toneOf(used)} style={{ width: `${used}%` }} />
+    </span>
+  );
+}
+
 /** "3 ready, 1 at a limit" for a screen reader. */
 const states = (accounts: Account[]) =>
   STATES.flatMap((s) => {
@@ -112,18 +124,16 @@ export default function RouteMap({ accounts, reading, limits }: Props) {
   const more = all.length - lines.length;
   const first = accounts.length === 0;
   const rows = first ? 5 : lines.length;
-  // All rows share one width for names. A longer name is cut, and whole in its tooltip.
-  const name = Math.max(84, Math.min(132, ...[Math.max(...(first ? ADD_PROVIDERS.slice(0, rows) : lines.map((l) => l.provider)).map((p) => p.label.length)) * 7.6]));
   const height = Math.max(ROW, Math.min(72, Math.ceil(RIGHT / rows)));
 
   return (
-    <section className="glass map" aria-label="Where requests go" style={{ '--row': `${height}px`, '--name': `${name}px` } as CSSProperties}>
+    <section className="glass map" aria-label="Where requests go" style={{ '--row': `${height}px` } as CSSProperties}>
       <ul className="map-lines">
         {first
           ? ADD_PROVIDERS.slice(0, rows).map((p) => (
               <li key={p.id}>
                 <Link to={addAccountPath(p.id)} className="map-line invite">
-                  <ProviderTile provider={p.id} />
+                  <ProviderTile provider={p.id} size={32} />
                   <b>{p.label}</b>
                   <span className="map-limit">{p.line}</span>
                   <Icon.Plus />
@@ -133,7 +143,7 @@ export default function RouteMap({ accounts, reading, limits }: Props) {
           : lines.map((l) => (
               <li key={l.provider.key}>
                 <Link to={accountsPath({ provider: l.provider.key })} className="map-line">
-                  <ProviderTile provider={l.provider.key} />
+                  <ProviderTile provider={l.provider.key} size={32} />
                   <b title={l.provider.label}>{l.provider.label}</b>
                   <span className="map-stops" aria-hidden>
                     {l.accounts.slice(0, MOST_STOPS).map((a) => (
@@ -142,7 +152,12 @@ export default function RouteMap({ accounts, reading, limits }: Props) {
                     {l.accounts.length > MOST_STOPS && <span>+{l.accounts.length - MOST_STOPS}</span>}
                   </span>
                   <span className="sr-only">{states(l.accounts)}. </span>
-                  {limits && <span className="map-limit">{limitText(l.accounts, reading, now)}</span>}
+                  {limits && (
+                    <span className="map-limit">
+                      <Left accounts={l.accounts} now={now} />
+                      <span>{limitText(l.accounts, reading, now)}</span>
+                    </span>
+                  )}
                 </Link>
               </li>
             ))}
@@ -228,6 +243,7 @@ function Exit({ today }: { today: ReturnType<typeof useUsageToday> }) {
   return (
     <div className="endpoint-card">
       {today.data !== null && <Today query={today} />}
+      {today.data && <Week />}
       <div className={`addresses ${openai.length > 26 ? 'long' : ''}`} role="group" aria-label="Addresses for your tools">
         {hasFailed(client) ? (
           <p className="hint">The address for tools could not be loaded.</p>
@@ -281,6 +297,30 @@ function Today({ query }: { query: ReturnType<typeof useUsageToday> }) {
       <span className="map-caption">
         {priced ? `${tokens(t.total)} tokens in ${plural(requests, 'request')}` : plural(requests, 'request')}
         {failed > 0 && `, ${plural(failed, 'failed attempt')}`}
+      </span>
+    </Link>
+  );
+}
+
+/** The last seven days as small columns, today last. Its numbers are on the Usage page. */
+function Week() {
+  const day = todayKey();
+  const { data } = useUsageSummary({ from: shiftDay(day, -6), to: day });
+  if (!data || data.bucket !== 'day') return null;
+  const priced = data.totals.cost_usd > 0;
+  const byDay = new Map(data.buckets.map((b) => [b.start, b.providers.reduce((n, p) => n + (priced ? p.cost_usd : p.total_tokens), 0)]));
+  const amounts = Array.from({ length: 7 }, (_, i) => byDay.get(shiftDay(day, i - 6)) ?? 0);
+  const most = Math.max(...amounts);
+  if (most === 0) return null;
+  return (
+    <Link to="/usage" className="week">
+      <span className="week-bars" aria-hidden>
+        {amounts.map((n, i) => (
+          <i key={i} style={{ height: n ? `${Math.max(8, (n / most) * 100)}%` : 2 }} />
+        ))}
+      </span>
+      <span className="map-caption">
+        <b>{priced ? usd(data.totals.cost_usd) : `${tokens(data.totals.tokens.total)} tokens`}</b> in the last 7 days
       </span>
     </Link>
   );

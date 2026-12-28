@@ -108,7 +108,7 @@ func (w *Watcher) reloadConfig() bool {
 
 	// Keep the model routing policy (priority / disabled / failover) in step
 	// with the reloaded config and drop cached model listings.
-	modelpolicy.Sync(newConfig.Routing.ModelPriority, newConfig.Routing.DisabledModels, newConfig.Routing.ModelFailover)
+	modelpolicy.Sync(newConfig.Routing.DisabledModels)
 	registry.GetGlobalRegistry().InvalidateAvailableModelsCache()
 
 	var affectedOAuthProviders []string

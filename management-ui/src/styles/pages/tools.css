@@ -10,8 +10,6 @@
 .tool-fields .seg {
   min-height: var(--h-ctl);
   align-items: center;
-  /* The first option's text stands under the label. */
-  margin-left: -10px;
 }
 .snippets {
   display: flex;

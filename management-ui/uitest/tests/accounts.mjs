@@ -31,7 +31,7 @@ test('every state of the limits says what it is', async ({ page }) => {
   await show(page, 'accounts');
   await seen(row(page, 'Billing').getByText('91% used'));
   const says = {
-    Billing: [/Max 20x/, /5-hour\s*91% used/, /Runs out about/, /Weekly\s*47% used/, /Resets/],
+    Billing: [/Ultra/, /5-hour\s*91% used/, /Runs out about/, /Weekly\s*47% used/, /Resets/],
     Research: [/This sign-in has ended\./],
     'ops@example.com': [/Limits are not checked while it is off\./],
     'sam@example.com': [/Weekly Opus\s*72% used/, /and 2 more/],

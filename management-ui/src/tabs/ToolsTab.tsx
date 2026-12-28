@@ -18,6 +18,7 @@ import EmptyState from '../components/EmptyState';
 import Filters from '../components/Filters';
 import ModelPicker from '../components/ModelPicker';
 import Notice from '../components/Notice';
+import ProviderTile from '../components/ProviderTile';
 import QueryError from '../components/QueryError';
 import Segmented from '../components/Segmented';
 import Skeleton from '../components/Skeleton';
@@ -95,7 +96,15 @@ export default function ToolsTab() {
         </Panel>
       ) : (
         <>
-          <Filters label="Choose a tool" value={tool.id} options={TOOLS.map((t) => ({ id: t.id, label: t.name }))} onChange={(id) => setParams({ tool: id }, { replace: true })} />
+          <Filters label="Choose a tool" value={tool.id} options={TOOLS.map((t) => ({
+              id: t.id,
+              label: (
+                <>
+                  {t.id === 'other' ? <Icon.Plug /> : <ProviderTile provider={t.id} size={20} />}
+                  {t.name}
+                </>
+              ),
+            }))} onChange={(id) => setParams({ tool: id }, { replace: true })} />
           <Panel
             id="tool-title"
             title={tool.name}

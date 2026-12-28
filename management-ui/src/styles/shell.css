@@ -11,7 +11,7 @@
 }
 .main {
   width: 100%;
-  max-width: 1240px;
+  max-width: 1280px;
   margin: 0 auto;
   padding: 28px var(--s-8) var(--s-16);
   outline: none;
@@ -20,6 +20,19 @@
   display: flex;
   flex-direction: column;
   gap: var(--gap);
+}
+/* A page arrives in reading order, once. */
+.view > * {
+  animation: rise-in var(--slow) var(--ease) backwards;
+}
+.view > :nth-child(2) {
+  animation-delay: 30ms;
+}
+.view > :nth-child(3) {
+  animation-delay: 60ms;
+}
+.view > :nth-child(n + 4) {
+  animation-delay: 90ms;
 }
 
 .skip-link {
@@ -129,9 +142,18 @@
   color: var(--ink);
   background: var(--hover);
 }
+.nav-link > svg {
+  color: var(--ink-3);
+  transition: color var(--fast) var(--ease);
+}
+.nav-link:hover > svg,
+.nav-link.active > svg {
+  color: var(--ink);
+}
 .nav-link.active {
   color: var(--ink);
-  background: var(--selected);
+  background: var(--key);
+  box-shadow: var(--key-edge);
 }
 .nav-count {
   margin-left: auto;

@@ -1,48 +1,36 @@
 /* ============================================================================
-   ProviderTile — a provider's mark, cut out of a solid tile in its line color.
-   The shapes are the ones the Mac app ships. A provider without a shape gets
-   letters on a quieter gray tile, which reads as "no logo", not as broken.
-   A tile never stands alone: write the provider's or model's name next to it.
+   Tiles — a logo cut out of a solid tile (lib/logos.ts).
+     <ProviderTile provider="kiro" />            who serves it
+     <ModelTile id="kiro/claude-opus-5.5" … />   who made it, or who serves it
+                                                 when the id does not say
+   A provider the owner named has no logo: it gets letters on a quieter tile,
+   which reads as "no logo", not as broken. A tile never stands alone: write the
+   provider's or model's name next to it.
    20 in tables, 24 in rows, 32 in group and sheet headers.
    ========================================================================== */
 import type { CSSProperties } from 'react';
+import { logoOf, makerOf } from '../lib/logos';
+import { providersOf } from '../lib/models';
 import { providerMeta } from '../lib/providers';
+import type { ModelCatalogEntry } from '../lib/types';
 
-import antigravity from '../assets/providers/icon-antigravity.png';
-import claude from '../assets/providers/icon-claude.png';
-import codex from '../assets/providers/icon-codex.png';
-import copilot from '../assets/providers/icon-copilot.png';
-import gemini from '../assets/providers/icon-gemini.png';
-import grok from '../assets/providers/icon-grok.png';
-import kiro from '../assets/providers/icon-kiro.png';
-import qwen from '../assets/providers/icon-qwen.png';
-import zai from '../assets/providers/icon-zai.png';
+type Size = 16 | 20 | 24 | 32;
 
-/** By provider key: the shape, and a factor that makes all of them look the same size. */
-const MARKS: Record<string, [url: string, optical: number]> = {
-  claude: [claude, 0.96],
-  codex: [codex, 1],
-  copilot: [copilot, 1.04],
-  gemini: [gemini, 1.08],
-  vertex: [gemini, 1.08], // Vertex serves Gemini models.
-  antigravity: [antigravity, 0.98],
-  grok: [grok, 1],
-  kiro: [kiro, 0.96],
-  qwen: [qwen, 1],
-  zai: [zai, 1.06],
-};
-
-export default function ProviderTile({ provider, size = 24 }: { provider: string | undefined | null; size?: 20 | 24 | 32 }) {
-  const meta = providerMeta(provider);
-  const mark = MARKS[meta.key];
+export default function ProviderTile({ provider, size = 24 }: { provider: string | undefined | null; size?: Size }) {
+  const { key, short } = providerMeta(provider);
+  const logo = logoOf(key);
   const vars = {
     '--size': `${size}px`,
-    '--tile': mark ? `var(--p-${meta.line})` : 'var(--mono-tile)',
-    '--on-tile': mark ? `var(--on-p-${meta.line})` : 'var(--ink)',
+    '--tile': logo ? logo.tile : 'var(--mono-tile)',
+    '--on-tile': logo ? logo.mark : 'var(--ink)',
   };
   return (
-    <span className="tile" data-provider={meta.key} style={vars as CSSProperties} aria-hidden>
-      {mark ? <i style={{ '--mark': `url("${mark[0]}")`, '--optical': mark[1] } as CSSProperties} /> : meta.short}
+    <span className="tile" data-provider={key} style={vars as CSSProperties} aria-hidden>
+      {logo ? <i style={{ '--mark': `url("${logo.url}")`, '--optical': logo.optical } as CSSProperties} /> : short}
     </span>
   );
+}
+
+export function ModelTile({ model, size = 20 }: { model: Pick<ModelCatalogEntry, 'id' | 'providers'>; size?: Size }) {
+  return <ProviderTile provider={makerOf(model.id) ?? providersOf(model)[0]} size={size} />;
 }

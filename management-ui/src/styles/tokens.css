@@ -15,15 +15,15 @@
   --font: 'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
   --mono: 'Geist Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
   /* Use as `font: var(--t-body)`. Add letter-spacing from the --track-* of the same name. */
-  --t-figure: 600 40px/44px var(--font);
-  --t-title: 600 28px/34px var(--font);
+  --t-figure: 600 48px/52px var(--font);
+  --t-title: 600 30px/38px var(--font);
   --t-stat: 600 20px/28px var(--font);
   --t-section: 600 16px/24px var(--font);
   --t-body: 400 14px/20px var(--font);
   --t-small: 400 13px/20px var(--font);
   --t-caption: 400 12px/16px var(--font);
-  --track-figure: -0.03em;
-  --track-title: -0.02em;
+  --track-figure: -0.035em;
+  --track-title: -0.025em;
   --track-stat: -0.01em;
 
   /* Space */
@@ -42,8 +42,8 @@
 
   /* Shape */
   --r-mark: 3px;
-  --r-ctl: 6px;
-  --r-panel: 10px;
+  --r-ctl: 8px;
+  --r-panel: 14px;
   --r-full: 999px;
   --r-tile: 28%;
   --h-ctl: 34px;
@@ -66,11 +66,11 @@
   --z-toast: 90;
 
   /* Dark */
-  --bg: #101312;
-  --sunken: #0b0e0c;
-  --surface: #181c1a;
-  --raised: #222725;
-  --line: #2a302d;
+  --bg: #0e1110;
+  --sunken: #0a0c0b;
+  --surface: #161a18;
+  --raised: #202523;
+  --line: #272d2a;
   --line-strong: #3d4541;
   --ctl: #6d7571;
   --ink: #eef1ee;
@@ -82,6 +82,11 @@
   --on-action: #101312;
   --hover: rgb(238 241 238 / 0.045);
   --selected: rgb(238 241 238 / 0.085);
+  /* A row that heads others inside a panel. */
+  --band: #1c211f;
+  /* The chosen key of a segmented control. */
+  --key: #2a312e;
+  --key-edge: 0 0 0 1px rgb(238 241 238 / 0.07);
   --focus: #eef1ee;
   --ok: #4fbf8b;
   --warn: #e3aa3f;
@@ -122,11 +127,11 @@
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --bg: #eef2ef;
-  --sunken: #e4e9e4;
-  --surface: #fbfdfc;
+  --bg: #f1f4f1;
+  --sunken: #e8ede9;
+  --surface: #ffffff;
   --raised: #ffffff;
-  --line: #d5dcd7;
+  --line: #dce2dd;
   --line-strong: #b9c2bc;
   --ctl: #7d8681;
   --ink: #131916;
@@ -138,6 +143,9 @@
   --on-action: #fbfdfc;
   --hover: rgb(19 25 22 / 0.04);
   --selected: rgb(19 25 22 / 0.075);
+  --band: #f6f8f6;
+  --key: #ffffff;
+  --key-edge: 0 0 0 1px rgb(19 25 22 / 0.06), 0 1px 2px rgb(19 25 22 / 0.1);
   --focus: #131916;
   --ok: #0f6b43;
   --warn: #7e5200;

@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { duration, num, usd } from '../lib/format';
-import { byFamily, defaultModel, listCost, providersOf } from '../lib/models';
+import { byFamily, defaultModel, listCost } from '../lib/models';
 import { playground, usePlayground, type Turn } from '../lib/playground';
 import { useAccessKeys, useClientInfo, usePricing, useRouting } from '../lib/useConsoleData';
 import { hasFailed } from '../lib/useManagementQuery';
@@ -19,7 +19,7 @@ import PageHeader from '../components/PageHeader';
 import Panel from '../components/Panel';
 import CopyButton from '../components/CopyButton';
 import ModelPicker, { providerNames } from '../components/ModelPicker';
-import ProviderTile from '../components/ProviderTile';
+import { ModelTile } from '../components/ProviderTile';
 import QueryError from '../components/QueryError';
 import Sheet from '../components/Sheet';
 
@@ -168,7 +168,7 @@ export default function PlaygroundTab() {
                     <span className="sr-only">You</span>
                   ) : (
                     <div className="msg-meta">
-                      <ProviderTile provider={providersOf(byId.get(t.model ?? ''))[0]} size={20} />
+                      <ModelTile model={byId.get(t.model ?? '') ?? { id: t.model ?? '', providers: [] }} />
                       <span className="mono">{t.model}</span>
                       {facts(t, pricing?.models[t.model ?? '']).map((f) => (
                         <span key={f} className="msg-fact">
@@ -204,7 +204,7 @@ export default function PlaygroundTab() {
           >
             {narrow && entry && (
               <button type="button" className="composer-model" onClick={() => setSettings(true)} aria-label={`Model ${model}, change model and system prompt`}>
-                <ProviderTile provider={providersOf(entry)[0]} size={20} />
+                <ModelTile model={entry} />
                 <span className="mono">{model}</span>
                 <Icon.ChevronDown />
               </button>

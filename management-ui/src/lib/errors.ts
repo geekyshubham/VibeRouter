@@ -50,7 +50,10 @@ export function explainFailure(status: number, body: unknown): string {
   const raw = (typeof body === 'string' ? body : JSON.stringify(body ?? '')).toLowerCase();
   if (/(invalid|missing) api key/.test(raw)) return 'VibeRouter refused the access key. Check it on the API keys page.';
   if (/auth_unavailable|no auth available/.test(raw)) return 'No signed-in account can answer for this model right now. Check the Accounts page.';
-  if (/model_cooldown|cooling down/.test(raw)) return 'Providers refused the last requests for this model, so VibeRouter waits before it tries its accounts again. Pick another model, or try again in a few minutes.';
+  if (/model_cooldown|cooling down/.test(raw)) {
+    const again = /try again in ((?:\d+h)?(?:\d+m)?)\d*s?/.exec(raw)?.[1].replace(/(\d+[hm])(?=\d)/g, '$1 ').replace(/ 0m$/, '');
+    return `Every account for this model is out right now. Try again in ${again || 'a minute'}, or pick another model.`;
+  }
   if (namesLimit(raw)) return 'Every account for this model has reached its limit. Pick another model, or wait for the limit to reset.';
   if (status === 429 || /rate.?limit|exhausted|too many requests/.test(raw)) return 'The provider refused the request for now (429). Try again in a few minutes, or pick another model.';
   if (status === 401) return 'The provider rejected the account. Sign in to it again on the Accounts page.';

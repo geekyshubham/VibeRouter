@@ -851,27 +851,12 @@ func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.
 		}
 	}
 
-	sortModelMapsByPolicy(models)
+	sort.Slice(models, func(i, j int) bool {
+		a, _ := models[i]["id"].(string)
+		b, _ := models[j]["id"].(string)
+		return a < b
+	})
 	return models, expiresAt
-}
-
-// sortModelMapsByPolicy orders model listings by the user's priority list
-// (management UI order). Listed models come first in list order; unlisted
-// models keep their relative (registry) order after them.
-func sortModelMapsByPolicy(models []map[string]any) {
-	if len(models) < 2 {
-		return
-	}
-	position := func(model map[string]any) int {
-		id, _ := model["id"].(string)
-		if pos, ok := modelpolicy.PriorityPosition(id); ok {
-			return pos
-		}
-		return len(models) + 1
-	}
-	if !sort.SliceIsSorted(models, func(i, j int) bool { return position(models[i]) < position(models[j]) }) {
-		sort.SliceStable(models, func(i, j int) bool { return position(models[i]) < position(models[j]) })
-	}
 }
 
 func cloneModelMaps(models []map[string]any) []map[string]any {
@@ -1375,13 +1360,10 @@ type ModelCatalogEntry struct {
 	Providers   []string `json:"providers"`
 	Available   int      `json:"available"`
 	Disabled    bool     `json:"disabled"`
-	Priority    int      `json:"priority"`
-	Prioritized bool     `json:"prioritized"`
 }
 
 // ModelCatalog returns every registered model with its serving providers,
-// availability, and the user's routing policy applied. Results are ordered by
-// the user's priority list first, then by model ID.
+// availability, and whether the user turned it off, ordered by model ID.
 func (r *ModelRegistry) ModelCatalog() []ModelCatalogEntry {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
@@ -1398,7 +1380,6 @@ func (r *ModelRegistry) ModelCatalog() []ModelCatalogEntry {
 			}
 		}
 		sort.Strings(providers)
-		position, prioritized := modelpolicy.PriorityPosition(modelID)
 		entries = append(entries, ModelCatalogEntry{
 			ID:          modelID,
 			DisplayName: registration.Info.DisplayName,
@@ -1406,18 +1387,10 @@ func (r *ModelRegistry) ModelCatalog() []ModelCatalogEntry {
 			Providers:   providers,
 			Available:   r.modelCountLocked(modelID),
 			Disabled:    modelpolicy.IsDisabled(modelID),
-			Priority:    position,
-			Prioritized: prioritized,
 		})
 	}
 
 	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].Prioritized != entries[j].Prioritized {
-			return entries[i].Prioritized
-		}
-		if entries[i].Prioritized && entries[j].Prioritized && entries[i].Priority != entries[j].Priority {
-			return entries[i].Priority < entries[j].Priority
-		}
 		return entries[i].ID < entries[j].ID
 	})
 	return entries

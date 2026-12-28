@@ -56,7 +56,7 @@ export interface AuthFile {
 
 export interface AccountPlan {
   type: string;
-  /** "Max 20x" */
+  /** "Ultra" */
   label: string;
 }
 
@@ -196,16 +196,12 @@ export interface ModelCatalogEntry {
   providers: string[] | null;
   available: number;
   disabled: boolean;
-  priority: number;
-  prioritized: boolean;
 }
 
-/** GET /routing/models → catalog + routing policy in one payload. */
+/** GET /routing/models */
 export interface ModelRoutingResponse {
   models: ModelCatalogEntry[] | null;
-  'model-priority': string[] | null;
   'disabled-models': string[] | null;
-  'model-failover': boolean;
 }
 
 /* ================================================= CONSOLE API (console spec, section 5)

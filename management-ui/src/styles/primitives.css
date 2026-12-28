@@ -354,10 +354,17 @@ select.inp {
 
 /* ================================================= FILTERS AND SEGMENTED */
 
+/* One track; the choice stands on it like a key. */
 .filters,
 .seg {
   display: flex;
-  gap: var(--s-1);
+  /* As wide as its options, also in a column. */
+  align-self: flex-start;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--sunken);
 }
 .chip,
 .seg button {
@@ -366,9 +373,9 @@ select.inp {
   flex: none;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
+  min-height: 28px;
   padding: 0 10px;
-  border-radius: var(--r-ctl);
+  border-radius: calc(var(--r-ctl) - 3px);
   font: var(--t-small);
   color: var(--ink-2);
   white-space: nowrap;
@@ -381,7 +388,8 @@ select.inp {
 }
 .chip[aria-pressed='true'],
 .seg button[aria-checked='true'] {
-  background: var(--selected);
+  background: var(--key);
+  box-shadow: var(--key-edge);
   color: var(--ink);
   font-weight: 500;
 }
@@ -398,13 +406,10 @@ select.inp {
   flex-wrap: wrap;
   gap: var(--s-1);
 }
-/* The first option's text lines up with the panels when it stands alone. */
 @media (max-width: 640px) {
   .filters {
     min-width: 0;
     max-width: 100%;
-    margin: -4px;
-    padding: 4px;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -456,6 +461,7 @@ select.inp {
   forced-color-adjust: none;
 }
 .meter-track i {
+  animation: fill var(--slow) var(--ease) backwards;
   display: block;
   height: 100%;
   border-radius: var(--r-mark);
@@ -1335,7 +1341,7 @@ select.inp {
   justify-content: flex-end;
   gap: 2px;
   min-width: 0;
-  padding-inline: 1.5px;
+  padding-inline: 3px;
 }
 .activity-col:hover {
   background: var(--hover);
@@ -1347,11 +1353,12 @@ select.inp {
 .activity-col .seg-ok {
   flex: none;
   width: 100%;
-  max-width: 40px;
+  max-width: 28px;
+  border-radius: 2px;
   forced-color-adjust: none;
 }
 .activity-col .seg-ok:first-child {
-  border-radius: var(--r-mark) var(--r-mark) 0 0;
+  border-radius: 5px 5px 2px 2px;
 }
 .fail-lane,
 .columns-ticks {

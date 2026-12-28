@@ -1,8 +1,5 @@
 /* ============================================================================
-   ModelsTab — which models the tools may use, at what list price, and what
-   answers when one runs out:
-     - the fallback chain (model-priority): tried in order when every account of
-       the requested model is out
+   ModelsTab — which models the tools may use, and at what list price:
      - the model table: on or off (disabled-models), accounts, prices
      - the model sheet: /models?model=<id>
    Models come from GET /routing/models, prices from GET /pricing under the same
@@ -26,7 +23,6 @@ import Skeleton from '../components/Skeleton';
 import QueryError, { StaleNotice } from '../components/QueryError';
 import Segmented from '../components/Segmented';
 import { providerNames } from '../components/ModelPicker';
-import FallbackChain from '../features/models/FallbackChain';
 import ModelSheet from '../features/models/ModelSheet';
 import ModelTable, { type SortBy } from '../features/models/ModelTable';
 import { SHOWN, useModelActions } from '../features/models/useModelActions';
@@ -59,25 +55,19 @@ export default function ModelsTab() {
   const opened = params.get('model');
 
   const catalog = useMemo(() => pluckArray<ModelCatalogEntry>(q.data, 'models'), [q.data]);
-  const chain = useMemo(() => pluckArray<string>(q.data, 'model-priority'), [q.data]);
-  const outside = useMemo(() => {
-    const chained = new Set(chain);
-    return catalog.filter((m) => !chained.has(m.id));
-  }, [catalog, chain]);
   const providers = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const m of outside) for (const key of new Set(providersOf(m).map((p) => providerMeta(p).key))) counts.set(key, (counts.get(key) ?? 0) + 1);
+    for (const m of catalog) for (const key of new Set(providersOf(m).map((p) => providerMeta(p).key))) counts.set(key, (counts.get(key) ?? 0) + 1);
     return [...counts].sort((a, b) => b[1] - a[1]);
-  }, [outside]);
+  }, [catalog]);
 
   const matches = useCallback(
     (m: ModelCatalogEntry) => (provider === 'all' || providersOf(m).some((p) => providerMeta(p).key === provider)) && matchesWords(search, m.id, m.display_name, providerNames(m)),
     [provider, search],
   );
-  const rows = useMemo(() => outside.filter((m) => (state === 'all' || (state === 'on') === !m.disabled || touched.has(m.id)) && matches(m)), [outside, state, touched, matches]);
+  const rows = useMemo(() => catalog.filter((m) => (state === 'all' || (state === 'on') === !m.disabled || touched.has(m.id)) && matches(m)), [catalog, state, touched, matches]);
   const on = rows.filter((m) => !m.disabled).length;
   const filtered = Boolean(search.trim()) || provider !== 'all' || state !== 'all';
-  const inChain = search.trim() ? catalog.filter((m) => chain.includes(m.id) && matches(m)) : [];
   const modelsOn = catalog.filter((m) => !m.disabled).length;
 
   const { toggle: toggleModel, toggleMany } = actions;
@@ -88,7 +78,7 @@ export default function ModelsTab() {
     },
     [toggleModel],
   );
-  /** Everything in the current view, in one write. Models in the chain are not in the view. */
+  /** Everything in the current view, in one write. */
   const toggleShown = async (next: boolean) => {
     const ids = rows.filter((m) => m.disabled === next).map((m) => m.id);
     setTouched((t) => new Set([...t, ...ids]));
@@ -117,22 +107,17 @@ export default function ModelsTab() {
     <section className="view" aria-labelledby="page-title">
       <PageHeader
         title="Models"
-        sub={catalog.length ? `${num(modelsOn)} of ${num(catalog.length)} are on. A model you turn off leaves the list in every connected tool.` : 'Which models your tools can use, and what answers when one runs out.'}
+        sub={catalog.length ? `${num(modelsOn)} of ${num(catalog.length)} are on. A model you turn off leaves the list in every connected tool.` : 'Which models your tools can use.'}
       />
       <StaleNotice what="models" query={q} />
 
       {q.isLoading ? (
-        <>
-          <Panel label="Fallback chain">
-            <Skeleton shape="table" rows={3} height={48} />
-          </Panel>
-          <Panel label="Models">
-            <Skeleton shape="table" rows={8} />
-          </Panel>
-        </>
+        <Panel label="Models">
+          <Skeleton shape="table" rows={8} />
+        </Panel>
       ) : hasFailed(q) ? (
         <QueryError what="models" query={q} />
-      ) : catalog.length === 0 && chain.length === 0 ? (
+      ) : catalog.length === 0 ? (
         <Panel label="Models">
           <EmptyState
             Glyph={Icon.Layers}
@@ -149,8 +134,6 @@ export default function ModelsTab() {
         </Panel>
       ) : (
         <>
-          <FallbackChain chain={chain} catalog={catalog} failover={Boolean(q.data?.['model-failover'])} actions={actions} onOpen={open} />
-
           <div className="toolbar models-bar">
             <label className="search">
               <Icon.Search />
@@ -184,7 +167,7 @@ export default function ModelsTab() {
           <section className="glass panel flush models-panel" aria-labelledby="all-title">
             <PanelHead
               id="all-title"
-              title={chain.length ? 'Other models' : 'All models'}
+              title="All models"
               sub={`${plural(rows.length, 'model')}${filtered ? ' shown' : ''}, ${num(on)} on`}
               actions={
                 <>
@@ -214,23 +197,16 @@ export default function ModelsTab() {
                   </button>
                 }
               >
-                {inChain.length ? `${inChain.map((m) => m.id).join(', ')} ${inChain.length === 1 ? 'is' : 'are'} in the fallback chain above.` : 'Try another search or filter.'}
+                Try another search or filter.
               </EmptyState>
             ) : (
               <ModelTable view={`${search}|${provider}|${state}|${sort}`} rows={rows} prices={prices} sort={sort} filtered={filtered} actions={actions} onOpen={open} onToggle={toggle} />
             )}
-            {rows.length > 0 && (inChain.length > 0 || pricing.data) && (
+            {rows.length > 0 && pricing.data && (
               <div className="models-foot">
-                {inChain.length > 0 && (
-                  <p>
-                    Also found in the fallback chain above: <span className="mono">{inChain.map((m) => m.id).join(', ')}</span>
-                  </p>
-                )}
-                {pricing.data && (
-                  <p>
-                    US dollars per 1M tokens. {priceSource(pricing.data)}. <Link to="/settings#limits-title">Change in Settings</Link>
-                  </p>
-                )}
+                <p>
+                  US dollars per 1M tokens. {priceSource(pricing.data)}. <Link to="/settings#limits-title">Change in Settings</Link>
+                </p>
               </div>
             )}
           </section>
@@ -239,7 +215,6 @@ export default function ModelsTab() {
       <ModelSheet
         id={q.data ? opened : null}
         model={catalog.find((m) => m.id === opened)}
-        chain={chain}
         pricing={pricing.data}
         actions={actions}
         onToggle={toggle}

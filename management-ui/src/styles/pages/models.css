@@ -17,97 +17,6 @@ button.model-id:hover {
   font-weight: 500;
 }
 
-/* -------------------------------------------------------- Fallback chain */
-
-.chain-panel > .panel-head {
-  margin-bottom: var(--s-4);
-}
-.chain-step {
-  position: relative;
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto auto 36px;
-  align-items: center;
-  gap: var(--s-3);
-  min-height: 48px;
-  padding: 0 var(--pad);
-  border-top: 1px solid var(--line);
-}
-/* One line joins the numbers: the fallback chain is a line with stops. */
-.chain-step::before {
-  content: '';
-  position: absolute;
-  left: calc(var(--pad) + 9px);
-  top: -1px;
-  bottom: 0;
-  width: 2px;
-  background: var(--line-strong);
-}
-.chain-step:first-child::before {
-  top: 50%;
-}
-.chain-step:last-child::before {
-  bottom: 50%;
-}
-.chain-num {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border: 2px solid var(--line-strong);
-  border-radius: 50%;
-  background: var(--surface);
-  box-shadow: 0 0 0 3px var(--surface);
-  font: var(--t-caption);
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-2);
-}
-.chain-name {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.chain.is-off .chain-name .model-id {
-  color: var(--ink-3);
-}
-.chain-state {
-  font: var(--t-small);
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-.chain-state.warn {
-  color: var(--warn);
-}
-.chain-acts {
-  display: flex;
-  margin-left: var(--s-2);
-}
-.chain-switch {
-  display: grid;
-}
-.chain-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-1) var(--s-3);
-  min-height: 48px;
-  padding: var(--s-2) var(--pad) var(--s-2) calc(var(--pad) - 10px);
-  border-top: 1px solid var(--line);
-}
-.chain-foot:has(.chain-add) {
-  padding: var(--s-3) var(--pad) var(--s-4);
-}
-.chain-add {
-  display: grid;
-  flex: 1 1 auto;
-  grid-template-columns: minmax(200px, 460px) auto auto;
-  align-items: end;
-  justify-content: start;
-  gap: var(--s-2);
-}
-
 /* ----------------------------------------------------------- Model table */
 
 .models-bar {
@@ -120,11 +29,11 @@ button.model-id:hover {
   padding: var(--s-3) calc(var(--pad) - 10px) var(--s-3) var(--pad);
 }
 .mt {
-  --cols: minmax(0, 1fr) 96px 112px 112px 110px 36px;
+  --cols: minmax(0, 1fr) 96px 112px 112px 36px;
   font: var(--t-small);
 }
 .mt.no-prices {
-  --cols: minmax(0, 1fr) 96px 110px 36px;
+  --cols: minmax(0, 1fr) 96px 36px;
 }
 .mt-head,
 .mt .mt-row {
@@ -176,28 +85,18 @@ button.model-id:hover {
   flex: none;
 }
 .mt-also + .mt-also {
-  margin-left: -6px;
+  margin-left: -4px;
 }
 .mt-switch {
   display: grid;
   justify-items: end;
-}
-.mt-add {
-  display: grid;
-  justify-items: end;
-}
-/* Hidden from view until the row is used, but still there for the keyboard and for screen readers. */
-@media (hover: hover) {
-  .mt-row:not(:hover, :focus-within) .mt-add {
-    clip-path: inset(50%);
-  }
 }
 
 .mt-group {
   position: sticky;
   top: calc(var(--h-bar) + 35px);
   z-index: 1;
-  background: var(--surface);
+  background: var(--band);
   border-top: 1px solid var(--line);
 }
 .mt-head + .mt-body > .mt-group {
@@ -211,7 +110,7 @@ button.model-id:hover {
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 40px;
+  height: 48px;
   padding: 0 var(--pad);
   text-align: left;
 }
@@ -325,8 +224,7 @@ button.mt-group-button:focus-visible {
   border-top: 0;
 }
 .ms-source,
-.ms-none,
-.ms-step {
+.ms-none {
   font: var(--t-small);
   color: var(--ink-3);
   text-wrap: pretty;
@@ -381,15 +279,11 @@ button.mt-group-button:focus-visible {
 }
 
 @media (max-width: 1100px) {
-  /* Long ids need the room; the model sheet also adds to the chain. */
   .mt {
     --cols: minmax(0, 1fr) 84px 96px 100px 36px;
   }
   .mt.no-prices {
     --cols: minmax(0, 1fr) 84px 36px;
-  }
-  .mt-add {
-    display: none;
   }
   .mt-head,
   .mt .mt-row {
@@ -397,47 +291,6 @@ button.mt-group-button:focus-visible {
   }
 }
 @media (max-width: 640px) {
-  .chain-step {
-    grid-template-columns: 20px minmax(0, 1fr) auto 36px;
-    gap: 0 var(--s-3);
-    padding-block: 10px 4px;
-  }
-  .chain-step::before {
-    left: calc(var(--pad) + 9px);
-  }
-  .chain-step:first-child::before {
-    top: 20px;
-  }
-  .chain-step:last-child::before {
-    bottom: calc(100% - 20px);
-  }
-  .chain-name {
-    grid-column: 2 / 4;
-  }
-  .chain-switch {
-    grid-row: 1;
-    grid-column: 4;
-  }
-  .chain-state {
-    grid-row: 2;
-    grid-column: 2;
-    padding-left: 30px;
-    white-space: normal;
-  }
-  .chain-acts {
-    grid-row: 2;
-    grid-column: 3 / 5;
-    justify-self: end;
-    margin: 0 -9px 0 0;
-  }
-  .chain-add {
-    grid-template-columns: 1fr 1fr;
-    justify-content: stretch;
-  }
-  .chain-add .field {
-    grid-column: 1 / -1;
-  }
-
   .models-bar .seg {
     flex: none;
   }

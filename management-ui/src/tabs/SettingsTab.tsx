@@ -11,7 +11,8 @@
    Each control saves by itself and says so. The two backends load apart, so
    one that fails leaves the other panels working.
    ========================================================================== */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useManagementQuery } from '../lib/useManagementQuery';
 import apiClient from '../lib/apiClient';
@@ -109,56 +110,104 @@ export default function SettingsTab() {
       <PageHeader title="Settings" sub="Changes are saved at once and apply to every connected tool." />
       <StaleNotice what="settings" query={cfg} />
 
-      {c ? (
-        <Panel id="routing-title" title="Routing" flush className="settings">
-          <Setting
-            title="When several accounts can answer"
-            desc={strategy === 'round-robin' ? 'Requests are spread across every matching account, so they run down together.' : 'One account is used until it runs out, then the next one.'}
-          >
-            <Segmented
-              label="When several accounts can answer"
-              value={strategy}
-              options={ROTATION}
-              onChange={(s) => void save('/routing/strategy', s, setStrategy(s), setStrategy(strategy), 'Account rotation saved')}
-            />
-          </Setting>
-          <Setting title="Retries" desc="How many times a failed request is tried again before your tool sees the error. 0 to 10.">
-            <NumberField value={c['request-retry'] ?? 0} onSave={(n) => void saveField('request-retry', n, 'Retries saved')} />
-          </Setting>
-        </Panel>
-      ) : (
-        <Unsettled id="routing-title" title="Routing" what="settings" query={cfg} rows={2} />
-      )}
+      <div className="settings-page">
+        <SectionNav />
+        <div className="settings-list">
+          {c ? (
+            <Panel id="routing-title" title="Routing" flush className="settings">
+              <Setting
+                title="When several accounts can answer"
+                desc={strategy === 'round-robin' ? 'Requests are spread across every matching account, so they run down together.' : 'One account is used until it runs out, then the next one.'}
+              >
+                <Segmented
+                  label="When several accounts can answer"
+                  value={strategy}
+                  options={ROTATION}
+                  onChange={(s) => void save('/routing/strategy', s, setStrategy(s), setStrategy(strategy), 'Account rotation saved')}
+                />
+              </Setting>
+              <Setting title="Retries" desc="How many times a failed request is tried again before your tool sees the error. 0 to 10.">
+                <NumberField value={c['request-retry'] ?? 0} onSave={(n) => void saveField('request-retry', n, 'Retries saved')} />
+              </Setting>
+            </Panel>
+          ) : (
+            <Unsettled id="routing-title" title="Routing" what="settings" query={cfg} rows={2} />
+          )}
 
-      <AutoStart />
-      <LimitsAndUsage />
+          <AutoStart />
+          <LimitsAndUsage />
 
-      {c && (
-        <Panel id="network-title" title="Network" flush className="settings">
-          <Setting title="Outgoing proxy" desc="Sends provider traffic through an HTTP, HTTPS or SOCKS5 proxy. Leave it empty to connect directly.">
-            <ProxyField value={c['proxy-url'] ?? ''} />
-          </Setting>
-        </Panel>
-      )}
+          {c && (
+            <Panel id="network-title" title="Network" flush className="settings">
+              <Setting title="Outgoing proxy" desc="Sends provider traffic through an HTTP, HTTPS or SOCKS5 proxy. Leave it empty to connect directly.">
+                <ProxyField value={c['proxy-url'] ?? ''} />
+              </Setting>
+            </Panel>
+          )}
 
-      <PrivacyAndLook />
+          <PrivacyAndLook />
 
-      {c && (
-        <Panel id="diag-title" title="Diagnostics" flush className="settings">
-          <Setting title="File logging" desc="Keeps the proxy log on disk, so you can read it on the Logs page.">
-            {toggle('logging-to-file', 'File logging')}
-          </Setting>
-          <Setting title="Request log" desc="Saves every request and reply, including your prompts. Turn it on only while you look into a problem.">
-            {toggle('request-log', 'Request log')}
-          </Setting>
-          <Setting title="Debug output" desc="Adds detail to the proxy log, and prompts and replies to the logs of failed requests. Turn it on only while you look into a problem.">
-            {toggle('debug', 'Debug output')}
-          </Setting>
-        </Panel>
-      )}
+          {c && (
+            <Panel id="diag-title" title="Diagnostics" flush className="settings">
+              <Setting title="File logging" desc="Keeps the proxy log on disk, so you can read it on the Logs page.">
+                {toggle('logging-to-file', 'File logging')}
+              </Setting>
+              <Setting title="Request log" desc="Saves every request and reply, including your prompts. Turn it on only while you look into a problem.">
+                {toggle('request-log', 'Request log')}
+              </Setting>
+              <Setting title="Debug output" desc="Adds detail to the proxy log, and prompts and replies to the logs of failed requests. Turn it on only while you look into a problem.">
+                {toggle('debug', 'Debug output')}
+              </Setting>
+            </Panel>
+          )}
 
-      <About />
+          <About />
+        </div>
+      </div>
     </section>
+  );
+}
+
+/* --------------------------------------------------------------- SECTIONS */
+
+/** Links to the panels that are on the page now, with the one being read marked. */
+function SectionNav() {
+  const nav = useRef<HTMLElement>(null);
+  const [sections, setSections] = useState<{ id: string; title: string }[]>([]);
+  const [current, setCurrent] = useState('');
+  useEffect(() => {
+    const list = nav.current?.nextElementSibling;
+    if (!list) return;
+    const titles = () => [...list.querySelectorAll<HTMLElement>('.panel-title')];
+    const read = () => setSections(titles().map((t) => ({ id: t.id, title: t.textContent ?? '' })));
+    const mark = () => {
+      const all = titles();
+      const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+      const passed = all.filter((t) => t.getBoundingClientRect().top < window.innerHeight * 0.3);
+      setCurrent((atEnd && window.scrollY > 0 ? all[all.length - 1] : (passed[passed.length - 1] ?? all[0]))?.id ?? '');
+    };
+    const update = () => {
+      read();
+      mark();
+    };
+    update();
+    // Panels come and go as their settings load.
+    const watch = new MutationObserver(update);
+    watch.observe(list, { childList: true });
+    window.addEventListener('scroll', mark, { passive: true });
+    return () => {
+      watch.disconnect();
+      window.removeEventListener('scroll', mark);
+    };
+  }, []);
+  return (
+    <nav className="settings-nav" aria-label="Settings sections" ref={nav}>
+      {sections.map((s) => (
+        <Link key={s.id} to={`/settings#${s.id}`} aria-current={s.id === current ? 'true' : undefined}>
+          {s.title}
+        </Link>
+      ))}
+    </nav>
   );
 }
 

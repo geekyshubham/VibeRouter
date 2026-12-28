@@ -1,6 +1,6 @@
 /* ============================================================================
-   ModelTable — every model outside the fallback chain with its accounts, list
-   prices and switch, grouped by provider. Long groups start closed and at most
+   ModelTable — every model with its maker's logo, accounts, list prices and
+   switch, grouped by the provider that serves it. Long groups start closed and at most
    100 rows are drawn, so a catalog of hundreds stays quick.
    ========================================================================== */
 import { memo, useMemo, useState } from 'react';
@@ -10,9 +10,9 @@ import { byLineOrder, providerMeta } from '../../lib/providers';
 import type { ModelCatalogEntry, ModelPrice } from '../../lib/types';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import Icon from '../../lib/icons';
-import ProviderTile from '../../components/ProviderTile';
+import ProviderTile, { ModelTile } from '../../components/ProviderTile';
 import Switch from '../../components/Switch';
-import { CHAIN, type ModelActions } from './useModelActions';
+import type { ModelActions } from './useModelActions';
 
 export type SortBy = 'provider' | 'name' | 'price';
 /** undefined while the price list loads or after it failed, null on a backend without prices. */
@@ -30,28 +30,29 @@ interface RowProps {
   input: string | null;
   output: string | null;
   busy: boolean;
-  chainBusy: boolean;
   phone: boolean;
+  /** The row stands under its provider's name. */
+  grouped: boolean;
   onOpen: (id: string) => void;
   onToggle: (id: string, on: boolean) => void;
-  onChain: (id: string) => void;
 }
 
 const quiet = (text: string | null) => (text === 'No price' || text === '—' ? ' muted' : '');
 
-const ModelRow = memo(function ModelRow({ m, input, output, busy, chainBusy, phone, onOpen, onToggle, onChain }: RowProps) {
-  const [first, ...others] = providersOf(m);
+const ModelRow = memo(function ModelRow({ m, input, output, busy, phone, grouped, onOpen, onToggle }: RowProps) {
+  const serving = providersOf(m);
+  const also = grouped ? serving.slice(1) : serving;
   const ready = m.disabled ? 'Off' : m.available > 0 ? `${num(m.available)} ready` : 'None ready';
   const tone = !m.disabled && m.available === 0 ? 'tone-warn' : m.disabled ? 'muted' : undefined;
   const name = (
     <span className="mt-name" role="cell">
-      <ProviderTile provider={first} size={20} />
+      <ModelTile model={m} />
       <button type="button" className="model-id mono" onClick={() => onOpen(m.id)} title={m.id}>
         {m.id}
       </button>
-      {others.map((p) => (
-        <span key={p} className="mt-also" data-tip={`Also from ${providerMeta(p).label}`}>
-          <ProviderTile provider={p} size={20} />
+      {also.map((p) => (
+        <span key={p} className="mt-also" data-tip={`${grouped ? 'Also from' : 'From'} ${providerMeta(p).label}`}>
+          <ProviderTile provider={p} size={16} />
         </span>
       ))}
     </span>
@@ -91,13 +92,6 @@ const ModelRow = memo(function ModelRow({ m, input, output, busy, chainBusy, pho
           </span>
         </>
       )}
-      <span className="mt-add" role="cell">
-        {!m.disabled && (
-          <button type="button" className="btn btn-ghost btn-sm" aria-disabled={chainBusy || undefined} onClick={() => !chainBusy && onChain(m.id)} aria-label={`Add ${m.id} to the fallback chain`}>
-            Add to chain
-          </button>
-        )}
-      </span>
       {control}
     </div>
   );
@@ -180,9 +174,6 @@ export default function ModelTable({ view, rows, prices, sort, filtered, actions
               </span>
             </>
           )}
-          <span role="columnheader" className="mt-add">
-            <span className="sr-only">Fallback chain</span>
-          </span>
           <span role="columnheader">
             <span className="sr-only">On or off</span>
           </span>
@@ -195,7 +186,7 @@ export default function ModelTable({ view, rows, prices, sort, filtered, actions
         const canFlip = !filtered && groups.length > 1;
         const title = (
           <>
-            <ProviderTile provider={'provider' in g ? (g.provider as string) : ''} size={20} />
+            <ProviderTile provider={'provider' in g ? (g.provider as string) : ''} size={24} />
             <span className="mt-group-name">{g.label}</span>
             <span className="mt-group-count">
               {num(g.models.length)} {g.models.length === 1 ? 'model' : 'models'}, {num(on)} on
@@ -229,11 +220,10 @@ export default function ModelTable({ view, rows, prices, sort, filtered, actions
                   input={prices === null ? null : cell(prices, price, 'input')}
                   output={prices === null ? null : cell(prices, price, 'output')}
                   busy={actions.busy.has(m.id)}
-                  chainBusy={actions.busy.has(CHAIN)}
                   phone={phone}
+                  grouped={sort === 'provider'}
                   onOpen={onOpen}
                   onToggle={onToggle}
-                  onChain={actions.addToChain}
                 />
               );
             })}

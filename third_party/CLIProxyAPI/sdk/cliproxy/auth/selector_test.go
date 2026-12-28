@@ -283,6 +283,35 @@ func TestSelectorPick_AllCooldownReturnsModelCooldownError(t *testing.T) {
 	})
 }
 
+// One account waits for its limit and the other needs a sign-in: the caller still
+// learns when the model can answer again.
+func TestEveryAccountOutSaysWhenToTryAgain(t *testing.T) {
+	t.Parallel()
+
+	next := time.Now().Add(72 * time.Minute)
+	auths := []*Auth{
+		{ID: "at-limit", ModelStates: map[string]*ModelState{"gpt-6-sol": {
+			Status: StatusActive, Unavailable: true, NextRetryAfter: next, Quota: QuotaState{Exceeded: true, NextRecoverAt: next},
+		}}},
+		{ID: "signed-out", Disabled: true, Status: StatusDisabled},
+	}
+	_, err := (&FillFirstSelector{}).Pick(context.Background(), "codex", "gpt-6-sol", cliproxyexecutor.Options{}, auths)
+	var out *modelCooldownError
+	if !errors.As(err, &out) || out.StatusCode() != http.StatusTooManyRequests {
+		t.Fatalf("Pick() error = %v, want a 429", err)
+	}
+	var body struct {
+		Error struct{ Type, Code, Message string }
+	}
+	if err := json.Unmarshal([]byte(out.Error()), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error.Type != "rate_limit_error" || body.Error.Code != "model_cooldown" ||
+		body.Error.Message != "Every account for gpt-6-sol is out right now. Try again in 1h12m0s, or pick another model." {
+		t.Fatalf("error = %+v", body.Error)
+	}
+}
+
 func TestIsAuthBlockedForModel_UnavailableWithoutNextRetryIsNotBlocked(t *testing.T) {
 	t.Parallel()
 

@@ -1,4 +1,4 @@
-/* Models: on and off, the fallback chain, prices, and the model sheet. */
+/* Models: on and off, logos, prices, and the model sheet. */
 import assert from 'node:assert/strict';
 import { PHONE, test, eventually, seen, toast, focused, show } from '../harness.mjs';
 
@@ -48,30 +48,6 @@ test('models are found by words in any order, by name and by state', async ({ pa
   await list.first().getByRole('switch').click();
   await page.waitForTimeout(200);
   assert.equal(await list.count(), before, 'a row just turned on stays until the filter changes');
-});
-
-test('the fallback chain keeps focus on a moved row and offers Undo', async ({ page, api }) => {
-  await show(page, 'models');
-  await page.getByRole('button', { name: 'Move glm-5.3-flash up' }).focus();
-  await page.keyboard.press('Enter');
-  await eventually(() => api.chain[0] === 'glm-5.3-flash', 'the new order');
-  await eventually(async () => (await focused(page)) === 'Move glm-5.3-flash down', 'focus to stay on the row');
-  await page.getByRole('button', { name: 'Remove gpt-6-sol from the fallback chain' }).click();
-  await toast(page, 'removed from the fallback chain');
-  await page.getByRole('button', { name: 'Undo' }).click();
-  await eventually(() => api.chain.join() === 'glm-5.3-flash,gpt-6-sol,gemini-3.8-flash-high', 'the step back in its place');
-  await page.getByRole('switch', { name: 'Serve gpt-6-sol' }).click();
-  await toast(page, 'The fallback chain skips it.');
-  await page.locator('.toast', { hasText: 'skips it' }).getByRole('button', { name: 'Undo' }).click();
-  await eventually(() => api.models.find((m) => m.id === 'gpt-6-sol').disabled === false, 'the model on again');
-});
-
-test('a chain change that fails is taken back', async ({ page, api }) => {
-  api.override.set('PUT /routing/model-priority', { status: 500, body: { error: 'The settings file is read-only.' } });
-  await show(page, 'models');
-  await page.getByRole('button', { name: 'Remove gpt-6-sol from the fallback chain' }).click();
-  await toast(page, 'The settings file is read-only.');
-  await seen(page.locator('.chain [data-model="gpt-6-sol"]'));
 });
 
 /** The text of one row of the table, on one line. */
@@ -131,10 +107,7 @@ test('hundreds of models stay light, and search finds a model in a closed group'
   assert.equal(await rows.count(), 200);
   await page.getByLabel('Provider', { exact: true }).selectOption('codex');
   await seen(page.locator('[data-model="gpt-5.5-codex"]'));
-  assert.equal(await rows.count(), 7);
-  await page.getByLabel('Provider', { exact: true }).selectOption('all');
-  await page.getByLabel('Search models', { exact: true }).fill('gpt-6-sol');
-  await seen(page.getByText('Also found in the fallback chain above: gpt-6-sol'));
+  assert.equal(await rows.count(), 8);
 }, { scale: 'large' });
 
 test('the model sheet has every price, who serves it, and closes with Back', async ({ page, api }) => {
@@ -153,9 +126,6 @@ test('the model sheet has every price, who serves it, and closes with Back', asy
     ['Output', '$0.50', '$2.50'],
     ['Image output', '$30.00', '—'],
   ]);
-  await sheet.getByRole('button', { name: 'Add to chain' }).click();
-  await toast(page, 'claude-haiku-5-5 added to the fallback chain');
-  await seen(sheet.getByText('Step 4 in the fallback chain.'));
   await page.goBack();
   await sheet.waitFor({ state: 'detached' });
   await show(page, 'models?model=aion-2.0');
@@ -166,14 +136,25 @@ test('the model sheet has every price, who serves it, and closes with Back', asy
   await eventually(async () => (await page.inputValue('#pg-model')) === 'claude-opus-5-5', 'the model in the Playground');
 }, { scale: 'large' });
 
-test('a model joins the chain from the picker', async ({ page, api }) => {
+test('a model has the logo of its maker, whoever serves it', async ({ page, api }) => {
+  api.models = [
+    ['kiro/claude-opus-5.5', 'kiro'], ['opencode-go/deepseek-v4-pro', 'opencode-go'], ['glm-5.3-flash', 'opencode-go'], ['kimi-k3', 'experientiallabs'], ['house-blend-1', 'openrouter'], ['house-blend-2', 'my-gateway'],
+  ].map(([id, provider]) => ({ ...api.models[0], id, providers: [provider], disabled: false }));
   await show(page, 'models');
-  await page.getByRole('button', { name: 'Add a model' }).click();
-  await page.locator('#chain-model').fill('sonnet 5-5');
-  await page.keyboard.press('Enter');
-  await page.locator('.chain-add button[type="submit"]').click();
-  await eventually(() => api.chain.at(-1) === 'claude-sonnet-5-5', 'the new step');
-  await eventually(async () => (await page.evaluate(() => document.activeElement.textContent)) === 'Add a model', 'focus back on the button');
+  const logo = (id) => page.locator(`[data-model="${id}"] .mt-name > .tile`);
+  for (const [id, maker] of [['kiro/claude-opus-5.5', 'claude'], ['opencode-go/deepseek-v4-pro', 'deepseek'], ['glm-5.3-flash', 'zai'], ['kimi-k3', 'kimi'], ['house-blend-1', 'openrouter']]) {
+    assert.equal(await logo(id).getAttribute('data-provider'), maker, id);
+    assert.equal(await logo(id).locator('i').count(), 1, `${id} has a drawn logo`);
+  }
+  assert.equal(await logo('house-blend-2').innerText(), 'My', 'letters only for a provider the owner named');
+  for (const name of ['OpenCode Go', 'Experiential Labs', 'OpenRouter']) assert.equal(await page.locator('.mt-group', { hasText: name }).locator('.tile i').count(), 1, name);
+});
+
+test('a model whose accounts are all out says that a request fails', async ({ page, api }) => {
+  api.models = api.models.map((m) => (m.id === 'claude-opus-5-5' ? { ...m, available: 0 } : m));
+  await show(page, 'models?model=claude-opus-5-5');
+  await seen(page.getByRole('dialog').getByText('Every account for this model is out right now, so a request for it gets an error.'));
+  assert.equal(await page.getByText(/fallback|chain/i).count(), 0);
 });
 
 test('a model row on a phone is two lines', async ({ page }) => {

@@ -208,6 +208,11 @@ td {
     transform: translateY(4px);
   }
 }
+@keyframes fill {
+  from {
+    width: 0;
+  }
+}
 @keyframes spin {
   to {
     transform: rotate(360deg);

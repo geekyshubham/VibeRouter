@@ -466,7 +466,7 @@ func main() {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	modelpolicy.Sync(cfg.Routing.ModelPriority, cfg.Routing.DisabledModels, cfg.Routing.ModelFailover)
+	modelpolicy.Sync(cfg.Routing.DisabledModels)
 
 	// In cloud deploy mode, check if we have a valid configuration
 	var configFileExists bool

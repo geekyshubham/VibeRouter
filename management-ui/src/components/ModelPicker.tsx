@@ -7,7 +7,7 @@ import { providersOf } from '../lib/models';
 import { providerMeta } from '../lib/providers';
 import { matchesWords } from '../lib/search';
 import type { ModelCatalogEntry } from '../lib/types';
-import ProviderTile from './ProviderTile';
+import { ModelTile } from './ProviderTile';
 
 const MAX_SHOWN = 80;
 
@@ -53,7 +53,7 @@ export default function ModelPicker({ id, label, models, value, onChange, autoFo
     <div className="field">
       <label htmlFor={id}>{label}</label>
       <div className={`combo ${current && !open ? 'has-tile' : ''}`}>
-        {current && !open && <ProviderTile provider={providersOf(current)[0]} size={20} />}
+        {current && !open && <ModelTile model={current} />}
         <input
           id={id}
           className="inp mono"
@@ -100,7 +100,7 @@ export default function ModelPicker({ id, label, models, value, onChange, autoFo
           <div className="combo-list" id={`${id}-list`} role="listbox" aria-label={label} ref={listRef} onMouseDown={(e) => e.preventDefault()}>
             {shown.map((m, i) => (
               <div key={m.id} id={`${id}-${i}`} className="combo-item" role="option" aria-selected={i === active} onMouseMove={() => setActive(i)} onClick={() => pick(m.id)}>
-                <ProviderTile provider={providersOf(m)[0]} size={20} />
+                <ModelTile model={m} />
                 <span className="mono">{m.id}</span>
                 <span className="hint">{providerNames(m)}</span>
               </div>

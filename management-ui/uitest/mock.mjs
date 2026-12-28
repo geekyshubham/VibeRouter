@@ -80,7 +80,6 @@ export class Backend {
     this.client = set.client;
     this.accounts = set.accounts;
     this.models = set.models;
-    this.chain = set.chain;
     this.quota = set.quota;
     /** A check is running: the console asks again every 2 seconds. */
     this.checking = false;
@@ -99,7 +98,6 @@ export class Backend {
     this.providersOff = new Set();
     /** The account a finished sign-in adds (oauth = 'ok'). */
     this.signedIn = { name: 'claude-new@example.com.json', provider: 'claude', label: 'new@example.com' };
-    this.failover = true;
     this.accessKeys = [APP_KEY];
     this.providerKeys = { 'claude-api-key': [{ 'api-key': 'sk-ant-example-0001-abcd', 'base-url': '' }], 'codex-api-key': [], 'gemini-api-key': [], 'vertex-api-key': [] };
     this.config = { debug: false, 'request-log': false, 'logging-to-file': true, 'request-retry': 3, 'proxy-url': '', routing: { strategy: 'round-robin' } };
@@ -218,7 +216,7 @@ export class Backend {
         return { 'openai-compatibility': this.compat.map((p) => ({ ...p, 'api-key-entries': (p['api-key-entries'] ?? []).map((e, i) => ({ ...e, 'api-key': mask(e['api-key']), 'auth-index': `${p.name}-${i + 1}` })) })) };
       }
       if (path === '/routing/models') {
-        return { models: this.models, 'model-priority': this.chain, 'disabled-models': this.models.filter((m) => m.disabled).map((m) => m.id), 'model-failover': this.failover };
+        return { models: this.models, 'disabled-models': this.models.filter((m) => m.disabled).map((m) => m.id) };
       }
       if (path === '/usage-daily') return usageDay(query.date, this.days);
       if (path === '/usage/summary') {
@@ -351,12 +349,6 @@ export class Backend {
         this.models = this.models.map((m) => (ids.includes(m.id) ? { ...m, disabled: body.disabled } : m));
         return ok;
       }
-      case 'PUT /routing/model-priority':
-        this.chain = body.value;
-        return ok;
-      case 'PATCH /routing/model-failover':
-        this.failover = body.value;
-        return ok;
       case 'PATCH /routing/strategy':
         this.config = { ...this.config, routing: { strategy: body.value } };
         return ok;

@@ -4,7 +4,7 @@
 
    npm run build && npm run test:ui                all tests
    npm run test:ui -- accounts                     tests/accounts.mjs
-   npm run test:ui -- "fallback chain"             tests with these words in the name
+   npm run test:ui -- "command palette"            tests with these words in the name
    PART=1/3 npm run test:ui                        the first third
    To test another build at the same time as someone else:
      npm run build -- --outDir dist-p3 && CONSOLE_DIST=dist-p3 npm run test:ui

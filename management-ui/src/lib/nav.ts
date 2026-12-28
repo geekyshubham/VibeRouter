@@ -18,7 +18,7 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { to: '/overview', label: 'Overview', hint: 'What needs attention, and where traffic goes', Glyph: Icon.Gauge, keywords: 'home dashboard status' },
       { to: '/accounts', label: 'Accounts', hint: 'Limits, sign-ins and forecast', Glyph: Icon.Users, keywords: 'oauth login providers credentials quota limits forecast' },
       { to: '/usage', label: 'Usage', hint: 'Spend, tokens and requests', Glyph: Icon.Chart, keywords: 'cost spend analytics tokens csv history' },
-      { to: '/models', label: 'Models', hint: 'What is served, in what order, at what price', Glyph: Icon.Layers, keywords: 'priority failover fallback disable price' },
+      { to: '/models', label: 'Models', hint: 'What is served, and at what price', Glyph: Icon.Layers, keywords: 'disable turn off price logo' },
     ],
   },
   {

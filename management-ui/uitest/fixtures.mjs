@@ -81,7 +81,7 @@ const NO_NUMBERS = { headline: null, checked_at: null };
 /* ----------------------------------------------------------------- MODELS */
 
 export const model = (id, providers, extra = {}) => ({
-  id, display_name: '', owned_by: providers[0], providers, available: 2, disabled: false, priority: 0, prioritized: false, ...extra,
+  id, display_name: '', owned_by: providers[0], providers, available: 2, disabled: false, ...extra,
 });
 
 const rates = (input, output, extra = {}) => ({
@@ -215,14 +215,13 @@ function normal() {
     ...base(),
     accounts,
     models,
-    chain: ['gpt-6-sol', 'glm-5.3-flash', 'gemini-3.8-flash-high'],
     quota: [
-      quotaOf(one, 'Max 20x', [
+      quotaOf(one, 'Ultra', [
         limit('five_hour', '5-hour', 91.2, 72 * MINUTE, { runs_out_at: at(35 * MINUTE) }),
         limit('weekly', 'Weekly', 47, 4 * DAY),
         limit('extra', 'Extra usage', 12, null, { unit: 'usd', used: 6, total: 50, optional: true }),
       ], { saved_resets: { available: 2, usable_now: true, next_expires_at: at(7 * DAY), use_url: 'https://claude.ai/settings/usage' } }),
-      quotaOf(two, 'Max 5x', [], { ...NO_NUMBERS, state: 'needs_sign_in', message: 'This sign-in has ended.' }),
+      quotaOf(two, 'Max', [], { ...NO_NUMBERS, state: 'needs_sign_in', message: 'This sign-in has ended.' }),
       quotaOf(team, 'ChatGPT Business', [limit('five_hour', '5-hour', 12, 4 * HOUR), limit('weekly', 'Weekly', 100, 3 * DAY)]),
       quotaOf(dev, null, [], { ...NO_NUMBERS, state: 'off' }),
     ],
@@ -261,11 +260,11 @@ function large() {
   const five = (used, resetsIn, extra) => limit('five_hour', '5-hour', used, resetsIn, extra);
   const week = (used, resetsIn, extra) => limit('weekly', 'Weekly', used, resetsIn, extra);
   const quota = [
-    quotaOf(of.billing, 'Max 20x', [five(91.2, 72 * MINUTE, { runs_out_at: at(35 * MINUTE) }), week(47, 4 * DAY)], {
+    quotaOf(of.billing, 'Ultra', [five(91.2, 72 * MINUTE, { runs_out_at: at(35 * MINUTE) }), week(47, 4 * DAY)], {
       saved_resets: { available: 2, usable_now: true, next_expires_at: at(7 * DAY), use_url: 'https://claude.ai/settings/usage' },
     }),
-    quotaOf(of.research, 'Max 20x', [], { ...NO_NUMBERS, state: 'needs_sign_in', message: 'This sign-in has ended.' }),
-    quotaOf(of.sam, 'Max 5x', [five(34, 160 * MINUTE), week(61, 5 * DAY), limit('weekly_opus', 'Weekly Opus', 72, 5 * DAY, { period_minutes: 10_080 }), limit('extra', 'Extra usage', 12, null, { unit: 'usd', used: 6, total: 50, optional: true })]),
+    quotaOf(of.research, 'Ultra', [], { ...NO_NUMBERS, state: 'needs_sign_in', message: 'This sign-in has ended.' }),
+    quotaOf(of.sam, 'Max', [five(34, 160 * MINUTE), week(61, 5 * DAY), limit('weekly_opus', 'Weekly Opus', 72, 5 * DAY, { period_minutes: 10_080 }), limit('extra', 'Extra usage', 12, null, { unit: 'usd', used: 6, total: 50, optional: true })]),
     quotaOf(of.ops, 'Pro', [], { ...NO_NUMBERS, state: 'off' }),
     quotaOf(of['a-rather-long-address-for-one-person'], 'Team', [five(18, 3 * HOUR), week(88, 30 * HOUR, { runs_out_at: at(21 * HOUR) })], {
       state: 'stale', message: 'Claude did not answer.', checked_at: at(-40 * MINUTE),
@@ -278,7 +277,7 @@ function large() {
       ],
       windows: [], headline: { group_id: 'ws_1', window_id: 'weekly' },
     }),
-    quotaOf(of.personal, 'ChatGPT Pro', [five(0, 5 * HOUR), week(82, 3 * DAY)], { start: { can_start: true, auto_at: null, last: null } }),
+    quotaOf(of.personal, 'ChatGPT Pro 200', [five(0, 5 * HOUR), week(82, 3 * DAY)], { start: { can_start: true, auto_at: null, last: null } }),
     quotaOf(of.spare, 'ChatGPT Plus', [], { ...NO_NUMBERS, state: 'off' }),
     quotaOf(of.new, null, [], { ...NO_NUMBERS, state: 'checking' }),
     quotaOf(of.aws, 'Kiro Power', [creditsLimit(3880, 10_000, 4 * DAY)]),
@@ -316,7 +315,6 @@ function large() {
     ...base(),
     accounts,
     models,
-    chain: ['gpt-6-sol', 'glm-5.3-flash', 'gemini-3.8-flash-high'],
     quota,
     compat: [
       ...base().compat,
@@ -386,7 +384,6 @@ function live() {
       model('grok-composer-2.5-fast', ['xai'], { available: 1 }),
       model('glm-5.3-flash', ['opencode-go']),
     ],
-    chain: [],
     compat: [
       { name: 'opencode-go', 'base-url': 'https://opencode.example/zen/go/v1', disabled: false, 'api-key-entries': [{ 'api-key': 'example-provider-key-0001' }, { 'api-key': 'example-provider-key-0002' }], models: [{ name: 'glm-5.3-flash', alias: 'glm-5.3-flash' }] },
       { name: 'experientiallabs', 'base-url': 'https://api.experientiallabs.example/v1', disabled: false, 'api-key-entries': [{ 'api-key': 'example-provider-key-0003' }], models: [{ name: 'x/chat', alias: 'x/chat' }] },
@@ -396,11 +393,11 @@ function live() {
       ...google.slice(0, 2).map((n) => antigravity(n, null, 100)),
       ...google.slice(2, 8).map((n, i) => antigravity(n, i * 2, 65 - i * 7, true)),
       quotaOf(of('antigravity-iris'), null, [], { ...NO_NUMBERS, state: 'error', message: 'Antigravity did not answer the limits check. VibeRouter will try again.' }),
-      quotaOf(of('claude-work'), 'Team · 5x', [limit('five_hour', '5-hour', 0, null), limit('weekly', 'Weekly', 86, 21 * HOUR)]),
-      quotaOf(of('claude-atlas'), 'Max 20x', [limit('weekly', 'Weekly', 33, 16 * HOUR), limit('extra', 'Extra usage', 0, null, { unit: 'usd', used: 0, total: 50, optional: true })]),
-      quotaOf(of('kiro-account-01'), 'KIRO PRO+', [{ ...creditsLimit(898, 2000, 4 * DAY), label: 'KIRO PRO+ credits' }]),
-      quotaOf(of('kiro-account-02'), 'KIRO PRO+', [{ ...creditsLimit(438, 2000, 4 * DAY), label: 'KIRO PRO+ credits' }]),
-      ...['codex-atlas', 'codex-birch'].map((n) => quotaOf(of(n), 'ChatGPT Team', [limit('session', 'Session (5h)', 0, 4 * HOUR, { period_minutes: 300 }), limit('weekly', 'Weekly', 16, 6 * DAY)])),
+      quotaOf(of('claude-work'), 'Team Premium', [limit('five_hour', '5-hour', 0, null), limit('weekly', 'Weekly', 86, 21 * HOUR)]),
+      quotaOf(of('claude-atlas'), 'Ultra', [limit('weekly', 'Weekly', 33, 16 * HOUR), limit('extra', 'Extra usage', 0, null, { unit: 'usd', used: 0, total: 50, optional: true })]),
+      quotaOf(of('kiro-account-01'), 'Kiro Pro+', [{ ...creditsLimit(898, 2000, 4 * DAY), label: 'Kiro Pro+ credits' }]),
+      quotaOf(of('kiro-account-02'), 'Kiro Pro+', [{ ...creditsLimit(438, 2000, 4 * DAY), label: 'Kiro Pro+ credits' }]),
+      ...['codex-atlas', 'codex-birch'].map((n) => quotaOf(of(n), 'ChatGPT Business', [limit('session', 'Session (5h)', 0, 4 * HOUR, { period_minutes: 300 }), limit('weekly', 'Weekly', 16, 6 * DAY)])),
       quotaOf(of('xai'), 'Grok', [limit('weekly', 'Weekly', 14, 2 * DAY)]),
       ...['github-copilot', 'opencode-go-1', 'opencode-go-2', 'experientiallabs-1'].map((n) => quotaOf(of(n), null, [], { ...NO_NUMBERS, state: 'unsupported' })),
       key('opencode-go-1', 'opencode-go', 'OpenCode Go', [limit('five_hour', '5-hour', 12, 2 * HOUR), limit('weekly', 'Weekly', 48, 3 * DAY), month(31)]),
@@ -416,7 +413,7 @@ const SETS = {
   normal,
   large,
   live,
-  empty: () => ({ ...base(), accounts: [], models: [], chain: [], quota: [], forecast: [], services: [], compat: [], days: [], deviceDays: [] }),
+  empty: () => ({ ...base(), accounts: [], models: [], quota: [], forecast: [], services: [], compat: [], days: [], deviceDays: [] }),
   pi: () => ({
     ...normal(),
     client: { ...base().client, platform: 'linux', app: 'none', hostname: 'raspberrypi', public_base_url: REMOTE_ORIGIN },
