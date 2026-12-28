@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// T3 Code's Antigravity provider and the account it runs as. `agy acp` signs in with agy's
@@ -146,7 +147,7 @@ enum T3Settings {
         let provider: [String: Any] = [
             "driver": "claudeAgent", "displayName": "VibeRouter", "enabled": true,
             "config": ["binaryPath": "claude", "homePath": home.appendingPathComponent(".claude-viberouter").path, "customModels": models("claudeAgent")],
-            "environment": variables.sorted { $0.key < $1.key }.map { ["name": $0.key, "value": $0.value, "sensitive": false] as [String: Any] },
+            "environment": variables.sorted { $0.key < $1.key }.map { ["name": $0.key, "value": $0.value, "sensitive": CLIHarnessAutoconfigure.holdsKey($0.key)] as [String: Any] },
         ]
         var created: String?
         try write(home: home, ledger: &ledger) { root in
@@ -172,8 +173,23 @@ enum T3Settings {
             return updated
         }
         if let created { ledger.remember(ledgerKey, createdKey, created) }
+        if created != nil { ledger.set(keyDigest, digest(key)) }
         ledger.set("t3Enabled", true)
     }
+
+    /// T3 Code moves a key to its secret store and leaves the entry empty, so the file does not say
+    /// which key it has. Returns our provider when that is an older one.
+    static func providerWithOldKey(_ ledger: ToolLedger, key: String) -> String? {
+        guard case .value(let id) = ledger.previous(ledgerKey, createdKey), ledger.root[keyDigest] as? String != digest(key) else { return nil }
+        return id as? String
+    }
+
+    static func rememberKey(_ key: String, in ledger: inout ToolLedger) {
+        if ledger.has(ledgerKey), case .value = ledger.previous(ledgerKey, createdKey) { ledger.set(keyDigest, digest(key)) }
+    }
+
+    private static let keyDigest = "t3KeyDigest"
+    private static func digest(_ key: String) -> String { SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() }
 
     static func disconnect(home: URL) throws {
         let ports: Set<Int> = [CLIHarnessAutoconfigure.clientPort, ToolLedger(home: home).port ?? CLIHarnessAutoconfigure.defaultPort]
@@ -213,6 +229,7 @@ enum T3Settings {
             let undo = ledger
             try write(home: home, ledger: &ledger) { removingOurEntries(from: $0, ledger: undo) }
             ledger.set(ledgerKey, nil)
+            ledger.set(keyDigest, nil)
         }
         ledger.set("t3Enabled", enabled)
         try ledger.save()

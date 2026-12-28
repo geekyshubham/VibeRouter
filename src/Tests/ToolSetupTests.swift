@@ -580,6 +580,35 @@ final class ToolSetupTests: XCTestCase {
         }
     }
 
+    func testANewKeyReachesT3AfterItMovedTheOldOneToItsSecretStore() throws {
+        try withHome { home in
+            try home.write(t3Path, "{}")
+            _ = try connect(.t3Code, home)
+            func key() -> [String: Any]? {
+                (instance("viberouter", home)["environment"] as? [[String: Any]])?.first { $0["name"] as? String == "ANTHROPIC_API_KEY" }
+            }
+            XCTAssertEqual(key()?["sensitive"] as? Bool, true)
+            // What T3 Code leaves in the file once it has saved its settings.
+            var root = home.json(t3Path), all = try XCTUnwrap(root["providerInstances"] as? [String: Any])
+            var provider = instance("viberouter", home)
+            provider["environment"] = (provider["environment"] as? [[String: Any]])?.map {
+                $0["sensitive"] as? Bool == true ? $0.merging(["value": "", "valueRedacted": true]) { $1 } : $0
+            }
+            all["viberouter"] = provider
+            root["providerInstances"] = all
+            try JSONSerialization.data(withJSONObject: root).write(to: home.file(t3Path))
+            XCTAssertTrue(refresh(home))
+            XCTAssertEqual(key()?["value"] as? String, "")
+
+            try FileManager.default.removeItem(at: home.file(".cli-proxy-api/local-api-key.txt"))
+            XCTAssertTrue(refresh(home, idle: false))
+            XCTAssertEqual(key()?["value"] as? String, "")
+            XCTAssertTrue(refresh(home))
+            XCTAssertEqual(key()?["value"] as? String, home.key)
+            XCTAssertNil(key()?["valueRedacted"])
+        }
+    }
+
     func testAT3ProviderTheUserMadeIsUsedAndOnlyTurnedOff() throws {
         try withHome { home in
             try home.write(t3Path, t3Settings(models: "[]"))

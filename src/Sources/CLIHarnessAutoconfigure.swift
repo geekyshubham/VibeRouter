@@ -721,10 +721,12 @@ enum CLIHarnessAutoconfigure {
             let writesT3 = updatesT3 && t3SessionsIdle()
             if writesT3 {
                 let models = nativeCodexModels(home: home), ports = ports(ledger, proxyPort)
-                try T3Settings.update(home: home, ledger: &ledger) { root in
+                let key = apiKey(home: home), oldKey = T3Settings.providerWithOldKey(ledger, key: key)
+                let written = try T3Settings.update(home: home, ledger: &ledger) { root in
                     refreshedT3Settings(root: root, catalog: catalog, proxyPort: proxyPort, nativeModels: models,
-                                        ports: ports, apiKey: apiKey(home: home))
+                                        ports: ports, apiKey: key, withOldKey: oldKey)
                 }
+                if written { T3Settings.rememberKey(key, in: &ledger) }
             }
             if !connected.isEmpty || updatesT3 {
                 // Move on to the new port only once everything that named the old one has.
@@ -890,7 +892,7 @@ enum CLIHarnessAutoconfigure {
     /// the live catalog, so new models appear and turned-off ones disappear.
     static func refreshedT3Settings(root: [String: Any], catalog: [[String: Any]], proxyPort: Int,
                                     nativeModels: [String: [String: Any]] = [:],
-                                    ports: Set<Int>? = nil, apiKey: String? = nil) -> [String: Any]? {
+                                    ports: Set<Int>? = nil, apiKey: String? = nil, withOldKey: String? = nil) -> [String: Any]? {
         guard var instances = root["providerInstances"] as? [String: Any] else { return nil }
         let ports = ports ?? [proxyPort]
         let aliases = claudeModelAliases(catalog: catalog)
@@ -907,9 +909,10 @@ enum CLIHarnessAutoconfigure {
                     var variable = variable
                     if let name = variable["name"] as? String, name.hasPrefix("ANTHROPIC_DEFAULT_"), let newest = aliases[name] {
                         variable["value"] = newest
-                    } else if let apiKey, (variable["name"] as? String)?.hasSuffix("_KEY") == true || (variable["name"] as? String)?.hasSuffix("_TOKEN") == true,
-                       isOwnKey(text) {
+                    } else if let apiKey, let name = variable["name"] as? String, holdsKey(name),
+                              isOwnKey(text) || (id == withOldKey && variable["valueRedacted"] as? Bool == true) {
                         variable["value"] = apiKey
+                        variable["valueRedacted"] = nil
                     } else if isLocalProxyURL(text, ports: ports), var url = URLComponents(string: text), url.port != proxyPort {
                         url.port = proxyPort
                         variable["value"] = url.string ?? text
@@ -961,6 +964,8 @@ enum CLIHarnessAutoconfigure {
             "label": "Reasoning", "type": "select", "options": options,
         ]]]
     }
+
+    static func holdsKey(_ variable: String) -> Bool { variable.hasSuffix("_KEY") || variable.hasSuffix("_TOKEN") }
 
     static func isT3ProxyInstance(_ instance: [String: Any], ports: Set<Int>) -> Bool {
         let launchArgs = (instance["config"] as? [String: Any])?["launchArgs"] as? String ?? ""
