@@ -1,19 +1,21 @@
 /* ============================================================================
    FailedRequests — the error logs the proxy saves for requests that failed
-   (GET /request-error-logs). Opening one reads the file and says in plain words
-   what went wrong; the full log can be shown or downloaded.
+   (GET /request-error-logs). Each row says when, what kind, which model and in
+   plain words why; the last two are read from the file itself, so a very large
+   file waits until it is opened. The full log can be shown or downloaded.
    ========================================================================== */
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { hasFailed, useManagementQuery } from '../lib/useManagementQuery';
 import { pluckArray } from '../lib/apiClient';
 import { explainFailure } from '../lib/errors';
-import { bytes, num, timeAgo } from '../lib/format';
+import { absolute, bytes, num, timeAgo } from '../lib/format';
 import { download } from '../lib/usage';
 import type { BackendConfig, ErrorLogFile } from '../lib/types';
 import Icon from '../lib/icons';
 import EmptyState from './EmptyState';
-import LoadingBlock from './LoadingBlock';
+import Panel from './Panel';
+import Skeleton from './Skeleton';
 import QueryError, { StaleNotice } from './QueryError';
 
 const PAGE = 25;
@@ -58,14 +60,54 @@ function parseLog(text: string) {
   };
 }
 
-function Details({ file }: { file: ErrorLogFile }) {
-  const q = useManagementQuery<unknown>(`/request-error-logs/${encodeURIComponent(file.name)}`);
-  const text = typeof q.data === 'string' ? q.data : JSON.stringify(q.data ?? '');
-  const parsed = useMemo(() => parseLog(text), [text]);
-  const [full, setFull] = useState(false);
+/** Bigger files hold whole conversations. They are read only when asked for. */
+const READ_AHEAD = 256 * 1024;
 
-  if (q.isLoading) return <LoadingBlock rows={1} height={64} />;
-  if (hasFailed(q)) return <QueryError what="this request" query={q} />;
+function useLog(file: ErrorLogFile, enabled: boolean) {
+  const q = useManagementQuery<unknown>(`/request-error-logs/${encodeURIComponent(file.name)}`, { enabled });
+  const text = q.data === undefined ? '' : typeof q.data === 'string' ? q.data : JSON.stringify(q.data);
+  const parsed = useMemo(() => (text ? parseLog(text) : null), [text]);
+  return { q, text, parsed };
+}
+
+function FailedRow({ file, open, onToggle }: { file: ErrorLogFile; open: boolean; onToggle: () => void }) {
+  const { q, text, parsed } = useLog(file, open || file.size <= READ_AHEAD);
+  const when = new Date(file.modified * 1000);
+  const why = parsed ? explainFailure(parsed.status, parsed.answer) : q.isLoading ? '' : 'Open to see why';
+  return (
+    <li className="failed">
+      <button type="button" className="failed-head" aria-expanded={open} onClick={onToggle}>
+        <span className="failed-time" title={when.toLocaleString()}>
+          {timeAgo(when.toISOString())}
+        </span>
+        <span className="failed-kind">{kindOf(file.name)}</span>
+        <span className={`failed-model ${parsed?.model ? 'mono' : 'muted'}`} title={parsed?.model || undefined}>
+          {parsed ? parsed.model || 'Not recorded' : ''}
+        </span>
+        <span className="failed-why">{!open && why}</span>
+        <Icon.ChevronRight />
+      </button>
+      {open && <Details file={file} q={q} text={text} parsed={parsed} />}
+    </li>
+  );
+}
+
+function Details({ file, q, text, parsed }: { file: ErrorLogFile } & ReturnType<typeof useLog>) {
+  const [full, setFull] = useState(false);
+  if (hasFailed(q)) {
+    return (
+      <div className="failed-details">
+        <QueryError what="this request" query={q} />
+      </div>
+    );
+  }
+  if (!parsed) {
+    return (
+      <div className="failed-details">
+        <Skeleton shape="text" rows={2} />
+      </div>
+    );
+  }
   return (
     <div className="failed-details">
       <p>{explainFailure(parsed.status, parsed.answer)}</p>
@@ -82,8 +124,14 @@ function Details({ file }: { file: ErrorLogFile }) {
             <dd className="mono">{parsed.path}</dd>
           </>
         )}
+        {parsed.status > 0 && (
+          <>
+            <dt>Status</dt>
+            <dd>{parsed.status}</dd>
+          </>
+        )}
         <dt>Time</dt>
-        <dd>{new Date(file.modified * 1000).toLocaleString()}</dd>
+        <dd>{absolute(file.modified * 1000)}</dd>
       </dl>
       <div className="row">
         <button className="btn btn-glass btn-sm" onClick={() => setFull((v) => !v)} aria-expanded={full}>
@@ -94,14 +142,14 @@ function Details({ file }: { file: ErrorLogFile }) {
           <Icon.Download />
           Download
         </button>
+        <span className="hint">{bytes(file.size)}</span>
       </div>
       <p className="hint">
         {parsed.hasBodies ? (
           'The full log contains your prompt. Check it before you share it.'
         ) : (
           <>
-            Prompts and replies are left out. To record them, with the model and the exact error, turn on Debug output in{' '}
-            <Link to="/settings">Settings</Link> and send the request again.
+            Prompts and replies are left out. To record them, with the model and the exact error, turn on Debug output in <Link to="/settings#diag-title">Settings</Link> and send the request again.
           </>
         )}
       </p>
@@ -121,48 +169,49 @@ export default function FailedRequests() {
   const files = pluckArray<ErrorLogFile>(q.data, 'files');
   const [open, setOpen] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE);
+  const rest = files.length - limit;
 
   return (
-    <div className="glass panel">
+    <>
       <StaleNotice what="failed requests" query={q} />
-      {q.isLoading ? (
-        <LoadingBlock rows={5} height={44} />
-      ) : hasFailed(q) ? (
-        <QueryError what="failed requests" query={q} />
-      ) : files.length === 0 ? (
-        cfg.data?.['request-log'] ? (
-          <EmptyState Glyph={Icon.Doc} title="Not listed while Request log is on">
-            Every request is being saved to the log folder, so failed ones are not listed separately. Turn off Request log in{' '}
-            <Link to="/settings">Settings</Link> to list them here.
-          </EmptyState>
+      <Panel label="Failed requests" flush={files.length > 0}>
+        {q.isLoading ? (
+          <Skeleton shape="table" rows={5} />
+        ) : hasFailed(q) ? (
+          <QueryError what="failed requests" query={q} />
+        ) : files.length === 0 ? (
+          cfg.data?.['request-log'] ? (
+            <EmptyState Glyph={Icon.Doc} title="Not listed while Request log is on">
+              Every request is being saved to the log folder, so failed ones are not listed separately. Turn off Request log in <Link to="/settings#diag-title">Settings</Link> to list them here.
+            </EmptyState>
+          ) : (
+            <EmptyState Glyph={Icon.Check} title="No failed requests">
+              When a request from one of your tools fails, it appears here with the reason.
+            </EmptyState>
+          )
         ) : (
-          <EmptyState Glyph={Icon.Check} title="No failed requests">
-            When a request from one of your tools fails, it appears here with the reason.
-          </EmptyState>
-        )
-      ) : (
-        <>
-          <ul className="list">
-            {files.slice(0, limit).map((f) => (
-              <li key={f.name} className="failed">
-                <button className="failed-head" aria-expanded={open === f.name} onClick={() => setOpen((o) => (o === f.name ? null : f.name))}>
-                  <Icon.ChevronRight />
-                  <span>{kindOf(f.name)}</span>
-                  <span className="hint" title={new Date(f.modified * 1000).toLocaleString()}>
-                    {timeAgo(new Date(f.modified * 1000).toISOString())} · {bytes(f.size)}
-                  </span>
+          <>
+            <div className="failed-cols" aria-hidden>
+              <span>Time</span>
+              <span>Request</span>
+              <span>Model</span>
+              <span>Reason</span>
+            </div>
+            <ul aria-label="Failed requests">
+              {files.slice(0, limit).map((f) => (
+                <FailedRow key={f.name} file={f} open={open === f.name} onToggle={() => setOpen((o) => (o === f.name ? null : f.name))} />
+              ))}
+            </ul>
+            {rest > 0 && (
+              <div className="dt-more">
+                <button className="btn btn-ghost btn-sm" onClick={() => setLimit((n) => n + PAGE)}>
+                  Show {num(Math.min(PAGE, rest))} more
                 </button>
-                {open === f.name && <Details file={f} />}
-              </li>
-            ))}
-          </ul>
-          {files.length > limit && (
-            <button className="btn btn-ghost btn-sm" style={{ marginTop: 'var(--s-3)' }} onClick={() => setLimit((n) => n + PAGE)}>
-              Show more ({num(files.length - limit)} left)
-            </button>
-          )}
-        </>
-      )}
-    </div>
+              </div>
+            )}
+          </>
+        )}
+      </Panel>
+    </>
   );
 }

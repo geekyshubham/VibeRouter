@@ -13,27 +13,19 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
-func TestDisabledModelKeepsItsPlaceAndIsSkipped(t *testing.T) {
-	t.Cleanup(func() { modelpolicy.Set(nil) })
+func TestTurnModelsOnAndOff(t *testing.T) {
+	t.Cleanup(func() { modelpolicy.Sync(nil) })
 	cfg := &config.Config{}
-	cfg.Routing.ModelPriority = []string{"one", "two", "three"}
 	cfg.Routing.DisabledModels = []string{"other"}
 	h := newKeyHandler(t, cfg)
 
 	call(t, h.PatchDisabledModels, http.MethodPatch, "", `{"model":"TWO","disabled":true}`)
-	if !slices.Equal(cfg.Routing.ModelPriority, []string{"one", "two", "three"}) || !slices.Equal(cfg.Routing.DisabledModels, []string{"other", "TWO"}) {
-		t.Fatalf("routing = %+v", cfg.Routing)
-	}
-	if got := modelpolicy.FallbackCandidates("one", 0); !slices.Equal(got, []string{"three"}) {
-		t.Fatalf("fallback = %v", got)
-	}
-	call(t, h.PatchDisabledModels, http.MethodPatch, "", `{"models":["two","other"],"disabled":false}`)
-	if len(cfg.Routing.DisabledModels) != 0 {
+	if !slices.Equal(cfg.Routing.DisabledModels, []string{"other", "TWO"}) || !modelpolicy.IsDisabled("two") {
 		t.Fatalf("disabled = %v", cfg.Routing.DisabledModels)
 	}
-	call(t, h.PutDisabledModels, http.MethodPut, "", `["two"]`)
-	if !slices.Equal(cfg.Routing.ModelPriority, []string{"one", "two", "three"}) {
-		t.Fatalf("PUT moved the model: %v", cfg.Routing.ModelPriority)
+	call(t, h.PatchDisabledModels, http.MethodPatch, "", `{"models":["two","other"],"disabled":false}`)
+	if len(cfg.Routing.DisabledModels) != 0 || modelpolicy.IsDisabled("two") {
+		t.Fatalf("disabled = %v", cfg.Routing.DisabledModels)
 	}
 	for _, body := range []string{`{"model":"two"}`, `{"disabled":true}`, `[]`} {
 		if rec := call(t, h.PatchDisabledModels, http.MethodPatch, "", body); rec.Code != http.StatusBadRequest {

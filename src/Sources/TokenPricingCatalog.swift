@@ -9,8 +9,10 @@ import Foundation
 /// 3. **Price tokens** for that model only — never blend rates across models. A model neither the
 ///    feed nor the table knows is unpriced ($0 and labelled), never priced as a relative.
 ///
-/// Built-in OpenAI and Anthropic prices checked 2026-12-22 against
-/// developers.openai.com/api/docs/pricing and platform.claude.com/docs/en/about-claude/pricing.
+/// Built-in prices checked 2026-12-28 against developers.openai.com/api/docs/pricing,
+/// platform.claude.com/docs/en/about-claude/pricing, aistudio.google.com/docs/pricing,
+/// docs.grok.com/developers/models and platform.kimi.ai/docs/pricing/chat. Models that have left
+/// those pages keep their last known price.
 enum TokenPricingCatalog {
     struct LongContextTier: Equatable {
         let thresholdTokens: Int
@@ -252,13 +254,38 @@ enum TokenPricingCatalog {
     }
 
     /// Zero for a model nobody has a price for; ask `isUnpriced` before showing it as a price.
-    static func rate(forModel rawModel: String?) -> Rate {
-        knownRate(forModel: rawModel) ?? free
+    static func rate(forModel rawModel: String?, at date: Date = Date()) -> Rate {
+        knownRate(forModel: rawModel, at: date) ?? free
     }
 
-    /// The model's list price, or nil when neither the feed nor the built-in table knows it.
-    static func knownRate(forModel rawModel: String?) -> Rate? {
-        guard let rawModel, !unpricedModelIDs.contains(rawModel), !rawModel.hasSuffix(unpricedSuffix) else { return nil }
+    /// The model's list price at that time, or nil when neither the feed nor the built-in table knows it.
+    static func knownRate(forModel rawModel: String?, at date: Date = Date()) -> Rate? {
+        priceList(forModel: rawModel).rate(at: date)
+    }
+
+    /// A model's list price over time.
+    struct PriceList {
+        struct Period {
+            let until: Date
+            let rate: Rate
+        }
+
+        /// Prices that have ended or will end, the oldest first.
+        var earlier: [Period] = []
+        /// The price after the last of them; nil when nobody knows it.
+        var current: Rate?
+
+        /// Position of the price in force: an index into `earlier`, or its count for `current`.
+        func period(at date: Date) -> Int {
+            earlier.isEmpty ? 0 : earlier.firstIndex { date < $0.until } ?? earlier.count
+        }
+
+        func rate(inPeriod index: Int) -> Rate? { index < earlier.count ? earlier[index].rate : current }
+        func rate(at date: Date) -> Rate? { rate(inPeriod: period(at: date)) }
+    }
+
+    static func priceList(forModel rawModel: String?) -> PriceList {
+        guard let rawModel, !unpricedModelIDs.contains(rawModel), !rawModel.hasSuffix(unpricedSuffix) else { return PriceList() }
         // When auto-update is off, ignore any in-memory/disk feed so estimates match the
         // built-in table only (as the Settings copy promises).
         let usesFeed = AppSettings.shared.autoUpdatePricing
@@ -272,30 +299,87 @@ enum TokenPricingCatalog {
         memoLock.unlock()
         if let known { return known }
 
-        let rate = dashedKey(rawModel).flatMap { lookUp(dashedKey: $0, usesFeed: usesFeed) }
+        let prices = dashedKey(rawModel).map { lookUp(dashedKey: $0, usesFeed: usesFeed) } ?? PriceList()
         memoLock.lock()
-        if memoVersion == version { memo[rawModel] = .some(rate) }
+        if memoVersion == version { memo[rawModel] = prices }
         memoLock.unlock()
-        return rate
+        return prices
     }
 
     private static let memoLock = NSLock()
     private static var memoVersion = 0
-    private static var memo: [String: Rate?] = [:]
+    private static var memo: [String: PriceList] = [:]
 
-    private static func lookUp(dashedKey dashed: String, usesFeed: Bool) -> Rate? {
-        if isFreeKey(dashed) { return free }
-        if usesFeed, let (key, rate) = remoteRate(forDashedKey: dashed) {
-            let tiered = rate.longContextTiers.isEmpty ? withStaticLongContext(rate, dashedKey: dashed) : rate
-            return key.contains("fast") ? tiered : surcharged(tiered, forSpeedNamedIn: dashed)
+    private static func lookUp(dashedKey dashed: String, usesFeed: Bool) -> PriceList {
+        if isFreeKey(dashed) { return PriceList(current: free) }
+        // Images cost many times more than text, and no log here says which tokens were an image.
+        if matches(dashed, imageModelPattern) { return PriceList() }
+        for key in remoteLookupKeys(forDashedKey: dashed) + [claudeKey(dashed)].compactMap({ $0 }) {
+            let dated = datedPrices[key]
+            let fed = usesFeed && dated?.ignoresFeed != true ? RemotePricingCatalog.rate(forDashedID: key) : nil
+            guard dated != nil || fed != nil else { continue }
+            let current = fed.map { rate in
+                let tiered = rate.longContextTiers.isEmpty ? withStaticLongContext(rate, dashedKey: dashed) : rate
+                return key.contains("fast") ? tiered : surcharged(tiered, forSpeedNamedIn: dashed)
+            }
+            return PriceList(earlier: dated?.earlier ?? [], current: current ?? staticRate(dashedKey: dashed))
         }
-        return staticRate(dashedKey: dashed)
+        return PriceList(current: staticRate(dashedKey: dashed))
     }
 
     /// Built-in table only (no feed), including static long-context tiers. Zero when unknown.
-    static func staticRate(forModel rawModel: String?) -> Rate {
-        dashedKey(rawModel).flatMap(staticRate(dashedKey:)) ?? free
+    static func staticRate(forModel rawModel: String?, at date: Date = Date()) -> Rate {
+        guard let dashed = dashedKey(rawModel) else { return free }
+        let dated = remoteLookupKeys(forDashedKey: dashed).lazy.compactMap { datedPrices[$0] }.first
+        return PriceList(earlier: dated?.earlier ?? [], current: staticRate(dashedKey: dashed)).rate(at: date) ?? free
     }
+
+    // MARK: - Prices that change on a day
+
+    private struct DatedPrice {
+        var earlier: [PriceList.Period]
+        /// The feed only has old or wrong resellers' prices for this id.
+        var ignoresFeed = false
+    }
+
+    private static func until(
+        _ end: TimeInterval, input: Double, output: Double, cacheRead: Double, doublesAbove200k: Bool = false
+    ) -> PriceList.Period {
+        let rate = Rate(inputPerMTok: input, outputPerMTok: output, cacheReadPerMTok: cacheRead)
+        return PriceList.Period(
+            until: Date(timeIntervalSince1970: end),
+            rate: doublesAbove200k ? rate.withLongContext(thresholdTokens: 200_000, input: 2, cache: 2, output: 1.5) : rate
+        )
+    }
+
+    /// What the vendor charged before the built-in price below, which the feed cannot tell: it holds one
+    /// price per model. Exact ids and their variants.
+    ///
+    /// - aistudio.google.com/docs/pricing: Gemini 3.8 Flash and 3.6 Flash cost half "through December 31,
+    ///   2026"; 3.7 Flash is served by 3.8 Flash. The page names no time zone, so midnight is Pacific time,
+    ///   as for Google's daily limits.
+    /// - aistudio.google.com/docs/deprecations: since December 1, 2026, gemini-2.5-pro is answered by
+    ///   Gemini 3.8 Flash "at Gemini 3.8 Flash rates".
+    /// - docs.grok.com/developers/migration/may-15-retirement: since noon Pacific time that day, these ids
+    ///   are billed "at grok-4.3 pricing".
+    private static let datedPrices: [String: DatedPrice] = [
+        "gemini-3-8-flash": DatedPrice(earlier: [until(1_798_790_400, input: 0.75, output: 3.75, cacheRead: 0.075)]),
+        "gemini-3-7-flash": DatedPrice(earlier: [until(1_798_790_400, input: 0.75, output: 3.75, cacheRead: 0.075)]),
+        "gemini-3-6-flash": DatedPrice(earlier: [until(1_798_790_400, input: 0.75, output: 3.75, cacheRead: 0.075)]),
+        "gemini-2-5-pro": DatedPrice(earlier: [
+            until(1_796_112_000, input: 1.25, output: 10, cacheRead: 0.125, doublesAbove200k: true),
+            until(1_798_790_400, input: 0.75, output: 3.75, cacheRead: 0.075),
+        ]),
+        "grok-4-1-fast": DatedPrice(earlier: [until(1_778_871_600, input: 0.2, output: 0.5, cacheRead: 0.05)], ignoresFeed: true),
+        "grok-4-1-fast-reasoning": DatedPrice(earlier: [until(1_778_871_600, input: 0.2, output: 0.5, cacheRead: 0.05)], ignoresFeed: true),
+        "grok-4-1-fast-non-reasoning": DatedPrice(earlier: [until(1_778_871_600, input: 0.2, output: 0.5, cacheRead: 0.05)], ignoresFeed: true),
+        "grok-4-fast": DatedPrice(earlier: [until(1_778_871_600, input: 0.2, output: 0.5, cacheRead: 0.05)], ignoresFeed: true),
+        "grok-4-fast-reasoning": DatedPrice(earlier: [until(1_778_871_600, input: 0.2, output: 0.5, cacheRead: 0.05)], ignoresFeed: true),
+        "grok-4-fast-non-reasoning": DatedPrice(earlier: [until(1_778_871_600, input: 0.2, output: 0.5, cacheRead: 0.05)], ignoresFeed: true),
+        "gpt-image-2": DatedPrice(earlier: [], ignoresFeed: true),
+    ]
+
+    private static let imageModelPattern = "gemini.*-(image|nano-banana)(-|$)"
 
     /// Exact key first, then variant suffixes peeled off ("gpt-5-6-luna-max" → "gpt-5-6-luna").
     static func remoteLookupKeys(forDashedKey dashed: String) -> [String] {
@@ -320,13 +404,6 @@ enum TokenPricingCatalog {
     // Free-tier ids ("…-free") are $0 by definition (e.g. x-preview-f-free).
     private static func isFreeKey(_ dashed: String) -> Bool {
         dashed.split(separator: "-").contains("free")
-    }
-
-    private static func remoteRate(forDashedKey dashed: String) -> (key: String, rate: Rate)? {
-        for key in remoteLookupKeys(forDashedKey: dashed) + [claudeKey(dashed)].compactMap({ $0 }) {
-            if let rate = RemotePricingCatalog.rate(forDashedID: key) { return (key, rate) }
-        }
-        return nil
     }
 
     private static let variantSuffixPatterns = [
@@ -357,8 +434,8 @@ enum TokenPricingCatalog {
             && !matches(d, #"gpt-5-4-(mini|nano)"#)
             && !matches(d, #"gpt-5-[56]-cyber"#)
         if openAI || d.contains("codex-auto-review") { return (272_000, 2, 2, 1.5) }
-        if matches(d, #"gemini-(2-5|3(-\d+)?)-pro"#) { return (200_000, 2, 2, 1.5) }
-        if d.contains("grok"), !d.contains("composer"), !d.contains("mini"), !matches(d, #"grok-4(-1)?-fast"#),
+        if matches(d, #"gemini-3(-\d+)?-pro"#), !matches(d, imageModelPattern) { return (200_000, 2, 2, 1.5) }
+        if d.contains("grok"), !d.contains("composer"), !d.contains("mini"),
            d.contains("grok-4") || d.contains("grok-code") || d.split(separator: "-").contains("build")
         {
             return (200_000, 2, 2, 2)
@@ -487,6 +564,7 @@ enum TokenPricingCatalog {
         "gpt-4o": openAI(2.5, 10, cached: 1.25),
         "gpt-4o-mini": openAI(0.15, 0.6, cached: 0.075),
         "o3": openAI(2, 8, cached: 0.5),
+        "gpt-image-2": openAI(5, 30, cached: 1.25), // text prompt, image answer; pictures in the prompt cost 8
         "o1": openAI(15, 60, cached: 7.5),
     ]
 
@@ -571,8 +649,8 @@ enum TokenPricingCatalog {
             if d.contains("3-5-flash") {
                 return Rate(inputPerMTok: 1.5, outputPerMTok: 9.0, cacheReadPerMTok: 0.15)
             }
-            if matches(d, #"gemini-3-[678]-flash"#) {
-                return Rate(inputPerMTok: 0.75, outputPerMTok: 3.75, cacheReadPerMTok: 0.075)
+            if matches(d, #"gemini-3-[678]-flash"#) { // half until 2027: see datedPrices
+                return Rate(inputPerMTok: 1.5, outputPerMTok: 7.5, cacheReadPerMTok: 0.15)
             }
             if d.contains("3-1-flash-lite") {
                 return Rate(inputPerMTok: 0.25, outputPerMTok: 1.5, cacheReadPerMTok: 0.025)
@@ -592,8 +670,8 @@ enum TokenPricingCatalog {
             if matches(d, #"gemini-3(-1)?-pro"#) {
                 return Rate(inputPerMTok: 2.0, outputPerMTok: 12.0, cacheReadPerMTok: 0.2)
             }
-            if d.contains("2-5-pro") {
-                return Rate(inputPerMTok: 1.25, outputPerMTok: 10.0, cacheReadPerMTok: 0.125)
+            if d.contains("2-5-pro") { // now Gemini 3.8 Flash: see datedPrices
+                return Rate(inputPerMTok: 1.5, outputPerMTok: 7.5, cacheReadPerMTok: 0.15)
             }
             return nil
         }
@@ -604,8 +682,8 @@ enum TokenPricingCatalog {
             if d.contains("grok-build") || matches(d, "grok-4-[67]-build") || d.contains("grok-code") {
                 return Rate(inputPerMTok: 1.0, outputPerMTok: 2.0, cacheReadPerMTok: 0.2)
             }
-            if matches(d, #"grok-4(-1)?-fast"#) {
-                return Rate(inputPerMTok: 0.2, outputPerMTok: 0.5, cacheReadPerMTok: 0.05)
+            if matches(d, #"grok-4(-1)?-fast"#) { // now Grok 4.3: see datedPrices
+                return Rate(inputPerMTok: 1.25, outputPerMTok: 2.5, cacheReadPerMTok: 0.2)
             }
             if d.contains("grok-4-20") || d.contains("grok-4-3") {
                 return Rate(inputPerMTok: 1.25, outputPerMTok: 2.5, cacheReadPerMTok: 0.2)
@@ -635,8 +713,20 @@ enum TokenPricingCatalog {
             return Rate(inputPerMTok: 1.25, outputPerMTok: 4.25, cacheReadPerMTok: 0.15)
         }
         if d.contains("kimi") || d.contains("moonshot") {
+            if d.contains("kimi-k3-1-pro-highspeed") {
+                return Rate(inputPerMTok: 4.0, outputPerMTok: 20.0, cacheReadPerMTok: 0.2)
+            }
+            if d.contains("kimi-k3-1-pro") {
+                return Rate(inputPerMTok: 2.0, outputPerMTok: 10.0, cacheReadPerMTok: 0.2)
+            }
+            if d.contains("kimi-k3-2-flash") {
+                return Rate(inputPerMTok: 0.3, outputPerMTok: 1.2, cacheReadPerMTok: 0.006)
+            }
             if d.contains("kimi-k3") {
                 return Rate(inputPerMTok: 3.0, outputPerMTok: 15.0, cacheReadPerMTok: 0.3)
+            }
+            if d.contains("kimi-k2-7-code-highspeed") {
+                return Rate(inputPerMTok: 1.9, outputPerMTok: 8.0, cacheReadPerMTok: 0.38)
             }
             if d.contains("kimi-k2-7") {
                 return Rate(inputPerMTok: 0.95, outputPerMTok: 4.0, cacheReadPerMTok: 0.19)
@@ -672,9 +762,10 @@ enum TokenPricingCatalog {
         cacheReadTokens: Int = 0,
         cacheWriteTokens: Int = 0,
         cacheWrite1hTokens: Int = 0,
-        promptTokens: Int? = nil
+        promptTokens: Int? = nil,
+        day: Date? = nil
     ) -> Double {
-        rate(forModel: model).costUSD(
+        rate(forModel: model, at: day ?? Date()).costUSD(
             input: inputTokens,
             output: outputTokens,
             cacheRead: cacheReadTokens,
@@ -705,7 +796,7 @@ enum TokenPricingCatalog {
         billing: Billing = .standard,
         day: Date? = nil
     ) -> Double {
-        guard let rate = knownRate(forModel: model) else { return 0 }
+        guard let rate = knownRate(forModel: model, at: day ?? Date()) else { return 0 }
         let prompt = promptTokens ?? (uncachedInput + cacheRead + cacheWrite5m + cacheWrite1h)
         return rate.costUSD(
             input: uncachedInput,

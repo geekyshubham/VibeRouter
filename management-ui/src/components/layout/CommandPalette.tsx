@@ -1,26 +1,37 @@
 /* ============================================================================
-   CommandPalette — ⌘K. Jump to any page, run a common action (copy the
-   endpoint, switch theme, refresh), or jump straight to a model or account.
+   CommandPalette — ⌘K. Jump to any page, run a common action (add an account,
+   check the limits, copy an address), or open an account or a model.
    Arrow keys move, Enter runs, Esc closes; focus returns to the trigger.
    ========================================================================== */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
 import { usePalette } from '../../context/PaletteContext';
 import { useTheme } from '../../lib/theme';
 import { useCopy } from '../../lib/useCopy';
-import { useAuthFiles, useClientInfo, useRouting } from '../../lib/useConsoleData';
+import { useAccounts, useCheckLimits, useClientInfo, useRouting } from '../../lib/useConsoleData';
+import { useToast } from '../../context/ToastContext';
+import { failed } from '../../lib/errors';
+import { shiftDay, todayKey } from '../../lib/format';
+import { STATE_LABEL } from '../../lib/health';
+import { accountPath, addAccountPath, modelPath } from '../../lib/links';
+import { useHideEmail } from '../../lib/privacy';
+import { exportUsage } from '../../lib/usage';
 import { matchesWords } from '../../lib/search';
 import { providerMeta } from '../../lib/providers';
 import { NAV_ITEMS } from '../../lib/nav';
-import Icon from '../../lib/icons';
+import Icon, { type IconType } from '../../lib/icons';
+import ProviderTile from '../ProviderTile';
+import { restoreFocus, useScrollLock } from '../Overlay';
 
 interface Command {
   id: string;
   group: string;
   label: string;
   hint?: string;
-  Glyph: typeof Icon.Gauge;
+  Glyph?: IconType;
+  /** Shows this provider's tile instead of an icon. */
+  provider?: string;
+  mono?: boolean;
   keywords?: string;
   run: () => void;
 }
@@ -28,10 +39,12 @@ interface Command {
 export default function CommandPalette() {
   const { open, setOpen } = usePalette();
   const navigate = useNavigate();
-  const qc = useQueryClient();
+  const { toast } = useToast();
   const { setChoice, resolved } = useTheme();
   const copy = useCopy();
-  const { files } = useAuthFiles();
+  const { all: accounts } = useAccounts();
+  const { check } = useCheckLimits();
+  const [hideEmail, setHideEmail] = useHideEmail();
   const routing = useRouting();
   const { anthropic, openai } = useClientInfo().endpoints;
   const [query, setQuery] = useState('');
@@ -50,16 +63,39 @@ export default function CommandPalette() {
       keywords: n.keywords,
       run: () => navigate(n.to),
     }));
+    /** Runs something that can fail, and says so in either case. */
+    const attempt = (what: string, done: string, work: () => Promise<unknown>) => () =>
+      void work().then(
+        () => toast(done, 'ok'),
+        (err) => toast(failed(what, err), 'bad'),
+      );
     const actions: Command[] = [
+      { id: 'act:add', group: 'Actions', label: 'Add account', Glyph: Icon.Plus, keywords: 'sign in login provider', run: () => navigate(addAccountPath()) },
+      { id: 'act:limits', group: 'Actions', label: 'Check limits now', Glyph: Icon.Refresh, keywords: 'refresh quota update', run: attempt("Couldn't check the limits", 'Limits are being checked', check) },
       ...(anthropic
         ? [
-            { id: 'copy:anthropic', group: 'Actions', label: 'Copy Anthropic base URL', hint: anthropic, Glyph: Icon.Copy, keywords: 'claude code endpoint address', run: () => void copy(anthropic, 'Base URL copied') },
-            { id: 'copy:openai', group: 'Actions', label: 'Copy OpenAI base URL', hint: openai, Glyph: Icon.Copy, keywords: 'endpoint address v1', run: () => void copy(openai, 'Base URL copied') },
+            { id: 'copy:openai', group: 'Actions', label: 'Copy OpenAI address', hint: openai, Glyph: Icon.Copy, keywords: 'endpoint base url v1', run: () => void copy(openai, 'Address copied') },
+            { id: 'copy:anthropic', group: 'Actions', label: 'Copy Anthropic address', hint: anthropic, Glyph: Icon.Copy, keywords: 'claude code endpoint base url', run: () => void copy(anthropic, 'Address copied') },
           ]
         : []),
-      { id: 'act:try', group: 'Actions', label: 'Send a test request', hint: 'Playground', Glyph: Icon.Send, run: () => navigate('/playground') },
-      { id: 'act:key', group: 'Actions', label: 'Create an access key', hint: 'API keys', Glyph: Icon.Key, run: () => navigate('/keys?new=1') },
-      { id: 'act:refresh', group: 'Actions', label: 'Refresh all data', Glyph: Icon.Refresh, run: () => void qc.invalidateQueries() },
+      { id: 'act:key', group: 'Actions', label: 'Create an access key', Glyph: Icon.Key, run: () => navigate('/keys?new=1') },
+      {
+        id: 'act:export',
+        group: 'Actions',
+        label: "Export this week's usage",
+        hint: 'CSV',
+        Glyph: Icon.Download,
+        keywords: 'spend cost csv download 7 days',
+        run: attempt("Couldn't export the usage", 'Usage exported', () => exportUsage(shiftDay(todayKey(), -6), todayKey())),
+      },
+      {
+        id: 'act:email',
+        group: 'Actions',
+        label: hideEmail ? 'Show email addresses' : 'Hide email addresses',
+        Glyph: hideEmail ? Icon.Eye : Icon.EyeOff,
+        keywords: 'privacy screen share',
+        run: () => setHideEmail(!hideEmail),
+      },
       {
         id: 'act:theme',
         group: 'Actions',
@@ -69,25 +105,26 @@ export default function CommandPalette() {
         run: () => setChoice(resolved === 'dark' ? 'light' : 'dark'),
       },
     ];
+    const people: Command[] = accounts.map((a) => ({
+      id: `acct:${a.file.name}`,
+      group: 'Accounts',
+      label: a.isKey ? `${a.provider.label}, ${a.name}` : a.name,
+      hint: `${a.provider.label}, ${STATE_LABEL[a.state].toLowerCase()}`,
+      provider: a.provider.key,
+      run: () => navigate(accountPath(a.file.name)),
+    }));
     const models: Command[] = (routing.data?.models ?? []).map((m) => ({
       id: `model:${m.id}`,
       group: 'Models',
       label: m.id,
       keywords: m.display_name,
       hint: (m.providers ?? []).map((p) => providerMeta(p).label).join(', '),
-      Glyph: Icon.Boxes,
-      run: () => navigate(`/models?q=${encodeURIComponent(m.id)}`),
+      provider: m.providers?.[0] ?? '',
+      mono: true,
+      run: () => navigate(modelPath(m.id)),
     }));
-    const accounts: Command[] = files.map((f) => ({
-      id: `acct:${f.name}`,
-      group: 'Accounts',
-      label: f.label || f.name,
-      hint: providerMeta(f.provider || f.type).label,
-      Glyph: Icon.Users,
-      run: () => navigate(`/accounts?q=${encodeURIComponent(f.label || f.name)}`),
-    }));
-    return [...pages, ...actions, ...models, ...accounts];
-  }, [navigate, qc, copy, setChoice, resolved, routing.data, files, anthropic, openai]);
+    return [...pages, ...actions, ...people, ...models];
+  }, [navigate, copy, toast, check, setChoice, resolved, hideEmail, setHideEmail, routing.data, accounts, anthropic, openai]);
 
   const results = useMemo(() => {
     if (!query.trim()) return commands.filter((c) => c.group === 'Go to' || c.group === 'Actions');
@@ -105,6 +142,7 @@ export default function CommandPalette() {
   }, [open]);
 
   useEffect(() => setActive(0), [query]);
+  useScrollLock(open);
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(`[data-idx="${active}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -114,7 +152,7 @@ export default function CommandPalette() {
 
   const close = () => {
     setOpen(false);
-    requestAnimationFrame(() => returnFocus.current?.focus());
+    requestAnimationFrame(() => restoreFocus(returnFocus.current));
   };
   const run = (c: Command | undefined) => {
     if (!c) return;
@@ -125,10 +163,10 @@ export default function CommandPalette() {
   let lastGroup = '';
   return (
     <>
-      <div className="scrim" onClick={close} />
+      <div className="scrim over" onClick={close} />
       <div className="cmdk-wrap">
         <div
-          className="cmdk glass"
+          className="cmdk"
           role="dialog"
           aria-modal="true"
           aria-label="Command menu"
@@ -156,7 +194,9 @@ export default function CommandPalette() {
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search pages, actions, models, accounts…"
+              // A page that finishes opening behind the menu takes the focus.
+              onBlur={() => queueMicrotask(() => inputRef.current?.focus())}
+              placeholder="Search pages, accounts, models"
               role="combobox"
               aria-expanded="true"
               aria-controls="cmdk-list"
@@ -165,7 +205,7 @@ export default function CommandPalette() {
             />
           </div>
           <div className="cmdk-list" id="cmdk-list" role="listbox" ref={listRef}>
-            {results.length === 0 && <div className="empty"><p>No matches for “{query}”.</p></div>}
+            {results.length === 0 && <p className="cmdk-none">Nothing matches “{query}”.</p>}
             {results.map((c, i) => {
               const header = c.group !== lastGroup ? c.group : null;
               lastGroup = c.group;
@@ -181,8 +221,8 @@ export default function CommandPalette() {
                     onMouseMove={() => setActive(i)}
                     onClick={() => run(c)}
                   >
-                    <c.Glyph />
-                    <span>{c.label}</span>
+                    {c.Glyph ? <c.Glyph /> : <ProviderTile provider={c.provider} size={20} />}
+                    <span className={c.mono ? 'mono' : undefined}>{c.label}</span>
                     {c.hint && <span className="hint-r">{c.hint}</span>}
                   </button>
                 </div>
@@ -190,9 +230,15 @@ export default function CommandPalette() {
             })}
           </div>
           <div className="cmdk-foot" aria-hidden>
-            <span><span className="kbd">↑↓</span>move</span>
-            <span><span className="kbd">↵</span>open</span>
-            <span><span className="kbd">esc</span>close</span>
+            <span>
+              <kbd>↑↓</kbd> move
+            </span>
+            <span>
+              <kbd>↵</kbd> open
+            </span>
+            <span>
+              <kbd>esc</kbd> close
+            </span>
           </div>
         </div>
       </div>

@@ -1,5 +1,6 @@
 /* ============================================================================
-   ToastContext — stacked, auto-dismissing toasts in the bottom-right corner.
+   ToastContext — stacked, auto-dismissing toasts at the bottom right, above the
+   tab bar on phones.
    toast('Saved', 'ok') for feedback; pass { action } for an inline control such
    as Undo. Toasts live in a polite live region and never take focus.
    ========================================================================== */

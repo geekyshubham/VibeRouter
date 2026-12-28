@@ -4,8 +4,8 @@
    title, a safe default focus (Cancel), Esc to back out, and focus restored to
    the trigger afterwards.
    ========================================================================== */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import Icon from '../lib/icons';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useScrollLock } from '../components/Overlay';
 
 interface ConfirmOptions {
   title: string;
@@ -63,28 +63,23 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [pending, close]);
 
-  const value = useMemo(() => confirm, [confirm]);
+  useScrollLock(pending !== null);
 
   return (
-    <Ctx.Provider value={value}>
+    <Ctx.Provider value={confirm}>
       {children}
       {pending && (
         <>
-          <div className="scrim" onClick={() => close(false)} />
+          <div className="scrim over" onClick={() => close(false)} />
           <div className="dialog-wrap">
             <div
-              className="dialog glass"
+              className="dialog"
               role="alertdialog"
               aria-modal="true"
               aria-labelledby="confirm-title"
               aria-describedby="confirm-body"
               ref={dialogRef}
             >
-              {pending.danger && (
-                <div className="dialog-icon">
-                  <Icon.Trash />
-                </div>
-              )}
               <h2 id="confirm-title">{pending.title}</h2>
               {pending.body && <p id="confirm-body">{pending.body}</p>}
               <div className="dialog-actions">

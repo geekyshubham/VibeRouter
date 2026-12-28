@@ -1,0 +1,415 @@
+/* Overview: what needs attention, the route map, traffic, limits, latest requests. */
+
+.ov-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: var(--gap);
+}
+.ov-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 1100px) {
+  .ov-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.panel-figure {
+  font: var(--t-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 24px;
+  color: var(--ink-3);
+}
+.traffic > .panel-head {
+  margin-bottom: 0;
+}
+.traffic > .panel-sub {
+  margin-bottom: var(--s-4);
+}
+.overview .panel-titles {
+  flex-basis: auto;
+}
+.latest-all {
+  font: var(--t-small);
+  line-height: 24px;
+  color: var(--ink-2);
+}
+.nothing {
+  padding: var(--s-6) 0;
+  color: var(--ink-3);
+}
+.overview .pad {
+  padding: var(--s-2) var(--pad) var(--s-6);
+}
+
+/* ============================================================= ATTENTION */
+
+.attention li {
+  display: grid;
+  grid-template-columns: 16px 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 48px;
+  padding: var(--s-2) var(--pad);
+}
+.attention li + li,
+.attention > .btn {
+  border-top: 1px solid var(--line);
+}
+.attention p {
+  text-wrap: pretty;
+}
+.attention > .btn {
+  width: 100%;
+  min-height: 40px;
+  border-radius: 0 0 calc(var(--r-panel) - 1px) calc(var(--r-panel) - 1px);
+}
+@media (max-width: 640px) {
+  .attention li {
+    grid-template-columns: 24px minmax(0, 1fr) 16px;
+    align-items: start;
+    row-gap: 10px;
+    padding-block: var(--s-3);
+  }
+  .attention li > svg {
+    grid-area: 1 / 3;
+    margin-top: var(--s-1);
+  }
+  .attention li > .tile,
+  .attention li > span:not(.tile) {
+    grid-area: 1 / 1;
+  }
+  .attention p {
+    grid-area: 1 / 2;
+    padding-top: 2px;
+  }
+  .attention li > .btn {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+/* ============================================================= ROUTE MAP */
+
+.map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px 340px;
+  align-items: center;
+}
+.map-lines {
+  align-self: center;
+}
+.map-line {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(96px, 168px) minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+  align-items: center;
+  gap: 2px var(--s-3);
+  height: var(--row);
+  padding: 0 var(--s-4) 0 var(--pad);
+}
+.map-line > .tile {
+  grid-row: 1 / 3;
+}
+.map-line > b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.map-lines li + li > .map-line {
+  border-top: 1px solid var(--line);
+}
+.map-line:hover {
+  background: var(--hover);
+}
+.map-line:focus-visible {
+  outline-offset: -3px;
+}
+.map-lines li:first-child > .map-line {
+  border-top-left-radius: calc(var(--r-panel) - 1px);
+}
+.map-lines li:last-child > .map-line {
+  border-bottom-left-radius: calc(var(--r-panel) - 1px);
+}
+/* The stops stand under the name, and what is left beside both. */
+.map-stops {
+  grid-area: 2 / 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 14px;
+  font: var(--t-caption);
+  color: var(--ink-3);
+}
+.map-limit {
+  grid-row: 1 / 3;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font: var(--t-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.map-limit > span:not(.meter-track) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.map-line.invite {
+  grid-template: auto / 32px minmax(96px, 120px) minmax(0, 1fr) 16px;
+}
+.map-line.invite > .tile {
+  grid-row: 1;
+}
+.map-line.invite .map-limit {
+  grid-row: 1;
+  display: block;
+  overflow: hidden;
+  font: var(--t-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.map-line.invite > svg {
+  color: var(--ink-3);
+}
+.map-line.invite:hover > svg {
+  color: var(--ink);
+}
+.map-line.rest {
+  display: flex;
+  height: 44px;
+  font: var(--t-small);
+  color: var(--ink-2);
+}
+.map-tracks {
+  align-self: center;
+}
+.map-lines:has(.rest) + .map-tracks {
+  align-self: start;
+}
+.track-dot {
+  animation: travel 700ms var(--ease) both;
+}
+@keyframes travel {
+  from {
+    offset-distance: 0%;
+    /* Unseen while it waits for its turn. */
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  to {
+    offset-distance: 100%;
+  }
+}
+
+.endpoint-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  padding: var(--s-5) var(--s-5) var(--s-5) var(--s-5);
+}
+.week {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: end;
+  gap: var(--s-3);
+  border-radius: 2px;
+}
+.week-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 32px;
+  forced-color-adjust: none;
+}
+.week-bars i {
+  flex: 1 1 0;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+.week-bars i:last-child {
+  background: var(--ink);
+}
+.week b {
+  color: var(--ink);
+}
+a.week:hover .map-caption {
+  color: var(--ink);
+}
+.map-today {
+  display: block;
+  border-radius: 2px;
+}
+.map-today > * {
+  display: block;
+}
+.map-caption {
+  font: var(--t-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+a.map-today:hover .map-caption:last-child {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--ctl);
+  text-underline-offset: 3px;
+}
+.figure {
+  font: var(--t-figure);
+  letter-spacing: var(--track-figure);
+}
+.figure-none {
+  font: var(--t-stat);
+  letter-spacing: var(--track-stat);
+}
+.address {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) 24px;
+  align-items: center;
+  min-height: 34px;
+  font: var(--t-small);
+}
+.address > span {
+  color: var(--ink-3);
+}
+.address code {
+  font: 400 13px/20px var(--mono);
+  overflow-wrap: anywhere;
+}
+.address .icon-btn {
+  justify-self: end;
+  margin-right: -9px;
+}
+.addresses.long .address {
+  grid-template-columns: minmax(0, 1fr) 24px;
+}
+.addresses.long .address > span {
+  grid-column: 1 / -1;
+}
+.addresses.long .address + .address {
+  margin-top: var(--s-2);
+}
+
+@media (max-width: 1240px) {
+  .map {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .map-tracks {
+    display: none;
+  }
+  .endpoint-card {
+    order: -1;
+    padding: var(--pad);
+    border-bottom: 1px solid var(--line);
+  }
+  .map-line {
+    height: 60px;
+    padding-right: var(--pad);
+  }
+  .map-lines li:first-child > .map-line {
+    border-radius: 0;
+  }
+}
+@media (min-width: 641px) and (max-width: 1240px) {
+  .endpoint-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--s-6);
+  }
+}
+@media (max-width: 640px) {
+  .map-line:not(.invite) {
+    grid-template-columns: 32px minmax(0, 0.8fr) minmax(0, 1fr);
+  }
+}
+
+/* ===================================================== CLOSEST TO A LIMIT */
+
+.closest {
+  margin: calc(var(--s-2) * -1) 0;
+}
+.closest li + li {
+  border-top: 1px solid var(--line);
+}
+.closest a {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px var(--s-3);
+  padding: 9px var(--s-2);
+  margin: 0 calc(var(--s-2) * -1);
+  font: var(--t-small);
+}
+.closest a:hover {
+  background: var(--hover);
+}
+.closest .tile {
+  grid-area: 1 / 1;
+}
+.closest b {
+  grid-area: 1 / 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.closest-used {
+  grid-area: 1 / 3;
+  font-variant-numeric: tabular-nums;
+}
+.closest .meter-track {
+  grid-area: 2 / 2 / auto / -1;
+}
+.closest-note {
+  grid-area: 3 / 2 / auto / -1;
+  font: var(--t-caption);
+  color: var(--ink-3);
+}
+
+/* ======================================================= LATEST REQUESTS */
+
+/* The account takes what the other columns leave, and is cut there. */
+.latest td {
+  white-space: nowrap;
+}
+.latest td:nth-child(3) {
+  width: 100%;
+  max-width: 0;
+}
+.latest td .cell-name {
+  max-width: 260px;
+}
+.latest td .latest-account > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.latest-account {
+  display: block;
+  min-width: 0;
+}
+.latest-account > * {
+  display: block;
+}
+.latest-account a:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--ctl);
+  text-underline-offset: 3px;
+}
+/* A reason is read whole. */
+.latest td .latest-account > .tone-bad {
+  white-space: normal;
+}
+.latest-account > .tone-bad {
+  font: var(--t-caption);
+}
+@media (max-width: 640px) {
+  .latest .latest-account > :not(.tone-bad) {
+    max-width: 22ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

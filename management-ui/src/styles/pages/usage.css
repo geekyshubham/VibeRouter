@@ -1,0 +1,225 @@
+/* Usage */
+.usage-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s-3) var(--s-6);
+}
+.usage-filters > .toolbar {
+  flex: 1 1 auto;
+  min-height: var(--h-ctl);
+}
+.day-step,
+.day-range {
+  display: flex;
+  align-items: center;
+  font: var(--t-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.day-step {
+  padding-left: var(--s-2);
+  border-left: 1px solid var(--line);
+}
+.day-step > span {
+  padding: 0 var(--s-1);
+}
+.day-range {
+  gap: var(--s-2);
+}
+.day-range .inp {
+  width: 136px;
+}
+.usage-source {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.usage-source p {
+  padding-right: 10px;
+  font: var(--t-caption);
+  color: var(--ink-3);
+}
+
+/* Label, value and note stand on three common lines, in the big figure too. */
+.usage-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s-5) var(--s-12);
+  margin-bottom: var(--s-8);
+  transition: opacity var(--base) var(--ease);
+}
+.usage-totals[data-busy] {
+  opacity: 0.6;
+}
+.usage-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-5) 40px;
+}
+.usage-total .lbl,
+.usage-total .sub {
+  font: var(--t-small);
+  color: var(--ink-3);
+}
+.usage-total .sub {
+  min-height: 20px;
+}
+.usage-total .val {
+  margin: 2px 0 3px;
+  font: var(--t-stat);
+  letter-spacing: var(--track-stat);
+}
+.usage-total.big .val {
+  margin: 0;
+  font: var(--t-figure);
+  letter-spacing: var(--track-figure);
+}
+.usage-total.big small {
+  font: var(--t-stat);
+  letter-spacing: var(--track-stat);
+}
+.usage-panel > .panel-title {
+  margin-bottom: var(--s-2);
+}
+.usage-nochart {
+  padding: var(--s-6) 0;
+  font: var(--t-small);
+  color: var(--ink-3);
+}
+
+.where-panel > .panel-head {
+  align-items: center;
+}
+.cell-strong {
+  font-weight: 500;
+}
+.dt td {
+  font-variant-numeric: tabular-nums;
+}
+.usage-name {
+  max-width: 340px;
+}
+.usage-name > :nth-child(2) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usage-name > a:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--ctl);
+  text-underline-offset: 3px;
+}
+.usage-removed {
+  flex: none;
+}
+.share {
+  display: inline-grid;
+  grid-template-columns: 96px 36px;
+  align-items: center;
+  gap: var(--s-2);
+}
+.share-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--r-mark);
+  background: var(--line);
+  forced-color-adjust: none;
+}
+.share-track i {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-mark);
+}
+
+.usage-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: var(--s-3) var(--pad) var(--s-4);
+  border-top: 1px solid var(--line);
+  font: var(--t-small);
+  color: var(--ink-3);
+}
+.usage-notes li {
+  max-width: 88ch;
+}
+.usage-notes a {
+  text-decoration: underline;
+  text-decoration-color: var(--ctl);
+  text-underline-offset: 3px;
+}
+.usage-notes a:hover {
+  color: var(--ink);
+}
+
+@media (max-width: 1180px) {
+  .usage-name {
+    max-width: 260px;
+  }
+}
+/* From here the figure has a line of its own. */
+@media (max-width: 1100px) {
+  .usage-total.big {
+    flex: 1 1 100%;
+  }
+  .usage-total.big .sub:empty {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .usage-filters .toolbar {
+    flex: 1 1 100%;
+    gap: var(--s-3) var(--s-2);
+  }
+  /* Five periods in one line, edge to edge. */
+  .usage-filters .toolbar > .seg {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    gap: 0;
+    margin: 0 -4px;
+  }
+  .usage-filters .toolbar > .seg button {
+    padding: 0 8px;
+  }
+  .day-step {
+    padding-left: 0;
+    border-left: 0;
+    margin-left: -9px;
+  }
+  .day-range {
+    flex: 1 1 100%;
+  }
+  .day-range .inp {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .usage-source {
+    align-items: flex-start;
+  }
+  .usage-source p {
+    padding-left: 10px;
+  }
+  .usage-totals {
+    gap: var(--s-5);
+    margin-bottom: var(--s-6);
+  }
+  .usage-total .sub:empty {
+    display: none;
+  }
+  .usage-more {
+    display: grid;
+    flex: 1 1 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s-4) var(--s-5);
+  }
+  .usage-name {
+    max-width: 100%;
+  }
+  .usage-panel .chart-actions {
+    flex-wrap: wrap;
+  }
+}

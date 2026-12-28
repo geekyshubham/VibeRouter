@@ -17,6 +17,78 @@ export function timeAgo(iso: string | undefined | null): string {
   return `${days}d ago`;
 }
 
+/* ----------------------------------------------------- TIMES (DateText, Freshness in AccountLimits.swift) */
+
+/** Anything the API sends as a time. */
+type When = string | number | Date | undefined | null;
+const HOUR = 3600_000;
+const DAY = 24 * HOUR;
+
+const ms = (when: When): number => (when == null || when === '' ? NaN : new Date(when).getTime());
+const clockTime = (t: number) => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const startOfDay = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+/** Whole calendar days from now, so 11 PM to 1 AM is one day. */
+const daysAway = (t: number, now: number) => Math.round((startOfDay(t) - startOfDay(now)) / DAY);
+
+/** A point in time: "3:05 PM", "tomorrow 3:05 PM", "Fri 2:14 AM", and past a week "Jan 4". */
+export function moment(when: When, now = Date.now()): string {
+  const t = ms(when);
+  if (Number.isNaN(t)) return '—';
+  const days = daysAway(t, now);
+  if (days === 0) return clockTime(t);
+  if (days === 1) return `tomorrow ${clockTime(t)}`;
+  if (days === -1) return `yesterday ${clockTime(t)}`;
+  if (days > 1 && days < 7) return `${new Date(t).toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(t)}`;
+  return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+/** When something comes back: "in 2h 40m" under 24 hours, else "Fri 2:14 AM", past a week "Jan 4". */
+export function until(when: When, now = Date.now()): string {
+  const t = ms(when);
+  if (Number.isNaN(t)) return '—';
+  const left = t - now;
+  if (left <= 0) return 'now';
+  if (left < 60_000) return 'in <1m';
+  if (left < DAY) {
+    const hours = Math.floor(left / HOUR);
+    const minutes = Math.floor((left % HOUR) / 60_000);
+    return hours ? `in ${hours}h${minutes ? ` ${minutes}m` : ''}` : `in ${minutes}m`;
+  }
+  if (left < 7 * DAY) return `${new Date(t).toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(t)}`;
+  return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+/** How old a reading is: "just now", "2 min ago", "3 hours ago", "yesterday". */
+export function ago(when: When, now = Date.now()): string {
+  const t = ms(when);
+  if (Number.isNaN(t)) return '—';
+  const minutes = Math.floor((now - t) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1440) return minutes < 120 ? '1 hour ago' : `${Math.floor(minutes / 60)} hours ago`;
+  return minutes < 2880 ? 'yesterday' : `${Math.floor(minutes / 1440)} days ago`;
+}
+
+/** The full local date and time, for `title`. */
+export function absolute(when: When): string | undefined {
+  const t = ms(when);
+  return Number.isNaN(t) ? undefined : new Date(t).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** Time left as a clock, for a sign-in code: "14:12". */
+export function clock(left: number): string {
+  const s = Math.max(0, Math.floor(left / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** How long a request took: "620 ms", "4.2 s", "1m 12s". */
+export function duration(millis: number | undefined | null): string {
+  if (millis == null || Number.isNaN(millis)) return '—';
+  if (millis < 1000) return `${Math.round(millis)} ms`;
+  if (millis < 60_000) return `${(millis / 1000).toFixed(1)} s`;
+  return `${Math.floor(millis / 60_000)}m ${Math.round((millis % 60_000) / 1000)}s`;
+}
+
 /** "1 account" / "3 accounts". */
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${num(n)} ${n === 1 ? one : many}`;
@@ -109,6 +181,14 @@ export function usd(value: number | undefined | null): string {
   if (magnitude < 0.01) return `${sign}<$0.01`;
   if (magnitude < 1000) return `${sign}$${magnitude.toFixed(2)}`;
   return `${sign}$${scaled(magnitude)}`;
+}
+
+/** A list price per 1M tokens: "$4.00", "$0.075", "Free", or "No price" when unknown. */
+export function price(value: number | undefined | null): string {
+  if (value == null || Number.isNaN(value)) return 'No price';
+  if (value === 0) return 'Free';
+  const digits = value < 1 && Math.abs(value * 100 - Math.round(value * 100)) > 1e-9 ? 3 : 2;
+  return `$${value.toFixed(digits)}`;
 }
 
 /** Kiro plan credits, stored as millicredits for sub-credit precision.

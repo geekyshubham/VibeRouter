@@ -23,29 +23,29 @@ enum ClaudePlanFormatter {
         return String(tier[range])
     }
 
-    /// "Claude Max 20x", "Claude Team · 5x", "Claude Pro".
+    /// "Claude Ultra", "Claude Team Premium", "Claude Pro". Since October 30, 2026 the plan of the
+    /// 20x tier is called Ultra and the one of the 5x tier is just Max.
     static func displayName(planType: String?, rateLimitTier: String?) -> String? {
         let multiplier = multiplier(rateLimitTier: rateLimitTier)
-        // A Max tier without an org type is still a Max plan.
+        // A Max tier without an org type is still a Max or Ultra plan.
         let plan = planType ?? (rateLimitTier?.lowercased().contains("max") == true ? "max" : nil)
         guard let plan else { return nil }
         switch plan {
         case "max":
-            return multiplier.map { "Claude Max \($0)" } ?? "Claude Max"
+            return multiplier == "20x" ? "Claude Ultra" : "Claude Max"
         case "pro":
             return "Claude Pro"
         case "free":
             return "Claude Free"
         case "team", "enterprise":
-            let base = "Claude \(plan.capitalized)"
-            return multiplier.map { "\(base) · \($0)" } ?? base
+            // Only a Premium seat of a Team has the 5x tier.
+            return plan == "team" && multiplier == "5x" ? "Claude Team Premium" : "Claude \(plan.capitalized)"
         default:
-            let base = "Claude " + plan
+            return "Claude " + plan
                 .replacingOccurrences(of: "_", with: " ")
                 .split(separator: " ")
                 .map { $0.prefix(1).uppercased() + $0.dropFirst() }
                 .joined(separator: " ")
-            return multiplier.map { "\(base) · \($0)" } ?? base
         }
     }
 

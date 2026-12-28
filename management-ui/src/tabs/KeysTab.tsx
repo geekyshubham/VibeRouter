@@ -1,10 +1,11 @@
 /* ============================================================================
-   KeysTab — two kinds of key, kept visually apart:
+   KeysTab — three kinds of key, kept apart:
      1. Access keys (/api-keys): what the user's own tools send to reach the
         proxy. VibeRouter's own key is not listed here; the tools it sets up
         use that one, so nothing on this page can lock them out.
      2. Provider keys (/{claude,codex,gemini,vertex}-api-key): keys the proxy
         itself uses, as an alternative to signing in.
+     3. Other providers (/openai-compatibility), see OtherProviders.
    Every change names one key. A whole list is never written back, so a list
    that failed to load, or another tab's change, cannot be lost.
    ========================================================================== */
@@ -18,13 +19,15 @@ import { failed } from '../lib/errors';
 import { useAccessKeys } from '../lib/useConsoleData';
 import Icon from '../lib/icons';
 import PageHeader from '../components/PageHeader';
-import SectionHeader from '../components/SectionHeader';
-import LoadingBlock from '../components/LoadingBlock';
+import Panel from '../components/Panel';
+import Skeleton from '../components/Skeleton';
+import Notice from '../components/Notice';
 import QueryError, { StaleNotice } from '../components/QueryError';
 import CopyButton from '../components/CopyButton';
-import ProviderLogo from '../components/ProviderLogo';
+import ProviderTile from '../components/ProviderTile';
 import { useToast } from '../context/ToastContext';
 import { useConfirm } from '../context/ConfirmContext';
+import OtherProviders from '../features/keys/OtherProviders';
 
 /** One saved provider key. The backend sends 'api-key' masked and accepts the mask to delete it. */
 interface ProviderKeyEntry {
@@ -48,25 +51,19 @@ function generateKey(): string {
   return `vr-${b64}`;
 }
 
+/** One key: the masked text, what it is for, and its buttons. */
 function KeyRow({ text, shown, note, label, onRemove, children }: { text: string; shown?: boolean; note?: string; label: string; onRemove: () => void; children?: ReactNode }) {
   return (
-    <div className="list-row">
-      <div className="row-main">
-        <div className="sec-icon" aria-hidden>
-          <Icon.Key />
-        </div>
-        <div className="row-info">
-          <span className={`secret ${shown ? 'shown' : ''}`}>{text}</span>
-          {note && <span className="row-meta mono">{note}</span>}
-        </div>
-      </div>
-      <div className="row-actions">
+    <li className="key-row">
+      <span className={`secret ${shown ? 'shown' : ''}`}>{text}</span>
+      {note && <span className="key-note mono">{note}</span>}
+      <span className="kp-acts">
         {children}
-        <button className="icon-btn danger" aria-label={`Remove ${label}`} title="Remove key" onClick={onRemove}>
+        <button className="icon-btn danger" aria-label={`Remove ${label}`} data-tip="Remove key" onClick={onRemove}>
           <Icon.Trash />
         </button>
-      </div>
-    </div>
+      </span>
+    </li>
   );
 }
 
@@ -74,7 +71,7 @@ function AccessKeyRow({ value, label, onRemove }: { value: string; label: string
   const [shown, setShown] = useState(false);
   return (
     <KeyRow text={shown ? value : maskKey(value, 6)} shown={shown} label={label} onRemove={onRemove}>
-      <button className="icon-btn" aria-label={shown ? `Hide ${label}` : `Show ${label}`} onClick={() => setShown((v) => !v)}>
+      <button className="icon-btn" aria-label={shown ? `Hide ${label}` : `Show ${label}`} data-tip={shown ? 'Hide' : 'Show'} onClick={() => setShown((v) => !v)}>
         {shown ? <Icon.EyeOff /> : <Icon.Eye />}
       </button>
       <CopyButton value={value} label={`Copy ${label}`} toastText="Key copied" />
@@ -145,96 +142,86 @@ export default function KeysTab() {
 
   return (
     <section className="view" aria-labelledby="page-title">
-      <PageHeader title="API keys" sub="Keys your tools use to reach VibeRouter, and provider keys VibeRouter uses for you." />
+      <PageHeader title="API keys" sub="Keys your tools use to reach VibeRouter, and keys VibeRouter uses to reach providers." />
 
-      <section className="glass panel" aria-labelledby="access-title">
-        <SectionHeader
-          id="access-title"
-          Glyph={Icon.Shield}
-          title="Access keys"
-          sub="For tools you set up yourself. They send one of these as their API key."
-          actions={loaded && <span className={`pill ${required ? 'ok' : ''}`}>{required ? 'Required' : 'Not required'}</span>}
-        />
-        <StaleNotice what="access keys" query={q} />
-
-        {loaded && keys.length === 0 && (
-          <div className="callout" style={{ marginBottom: 'var(--s-4)' }}>
-            <Icon.Info />
-            <div>
+      <Panel
+        id="access-title"
+        title="Access keys"
+        sub="For tools you set up yourself. They send one of these as their API key."
+        flush
+        className="rows"
+        actions={loaded && <span className="pill">{required ? 'Required' : 'Not required'}</span>}
+      >
+        <div className="rows-note">
+          <StaleNotice what="access keys" query={q} />
+          {hasFailed(q) && <QueryError what="access keys" query={q} />}
+          {loaded && keys.length === 0 && (
+            <Notice>
               {required ? (
                 <>
-                  <b>You have not added a key.</b> Tools that VibeRouter set up already have their own and keep working. Add a
-                  key for each tool you set up yourself.
+                  <b>You have not added a key.</b> Tools that VibeRouter set up already have their own and keep working. Add a key for each tool you set up yourself.
                 </>
               ) : (
                 <>
-                  <b>No key is needed right now.</b> Every tool on this computer can use VibeRouter. If you add a key, tools you
-                  set up yourself must send it. Tools that VibeRouter set up keep working.
+                  <b>No key is needed right now.</b> Every tool that reaches this address can use VibeRouter. If you add a key, tools you set up yourself must send it. Tools that VibeRouter set up keep working.
                 </>
               )}
+            </Notice>
+          )}
+          <form
+            className="field new-key"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void add();
+            }}
+          >
+            <label htmlFor="new-key">New access key</label>
+            <div className="input-row">
+              <input
+                id="new-key"
+                ref={inputRef}
+                className="inp mono"
+                placeholder="Paste a key or generate one"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={!loaded}
+              />
+              <button type="button" className="btn btn-glass" disabled={!loaded} onClick={() => setDraft(generateKey())}>
+                Generate
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={!draft.trim() || saving || !loaded}>
+                Add key
+              </button>
             </div>
-          </div>
-        )}
-
-        <form
-          className="field"
-          style={{ marginBottom: 'var(--s-4)' }}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void add();
-          }}
-        >
-          <label htmlFor="new-key">New access key</label>
-          <div className="input-row">
-            <input
-              id="new-key"
-              ref={inputRef}
-              className="inp mono"
-              placeholder="Paste a key or generate one"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={!loaded}
-            />
-            <button type="button" className="btn btn-glass" disabled={!loaded} onClick={() => setDraft(generateKey())}>
-              <Icon.Wand />
-              Generate
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={!draft.trim() || saving || !loaded}>
-              <Icon.Plus />
-              Add key
-            </button>
-          </div>
-          <span className="hint">You can show and copy a key here at any time.</span>
-        </form>
-
+            <span className="hint">You can show and copy a key here at any time.</span>
+          </form>
+        </div>
         {q.isLoading ? (
-          <LoadingBlock rows={2} />
-        ) : hasFailed(q) ? (
-          <QueryError what="access keys" query={q} />
-        ) : keys.length > 0 ? (
-          <div className="list">
-            {keys.map((k, i) => (
-              <AccessKeyRow key={k} value={k} label={`access key ${i + 1}`} onRemove={() => void remove(k)} />
-            ))}
+          <div className="rows-note">
+            <Skeleton shape="table" rows={2} />
           </div>
-        ) : null}
-      </section>
+        ) : (
+          keys.length > 0 && (
+            <ul>
+              {keys.map((k, i) => (
+                <AccessKeyRow key={k} value={k} label={`access key ${i + 1}`} onRemove={() => void remove(k)} />
+              ))}
+            </ul>
+          )
+        )}
+      </Panel>
 
-      <section className="glass panel" aria-labelledby="upstream-title">
-        <SectionHeader
-          id="upstream-title"
-          Glyph={Icon.Server}
-          title="Provider API keys"
-          sub="Optional. Paid per token and used together with your signed-in accounts."
-        />
-        <div className="stack" style={{ gap: 'var(--s-4)' }}>
+      <Panel id="upstream-title" title="Provider API keys" sub="Optional. Paid per token and used together with your signed-in accounts." flush className="rows">
+        <ul>
           {PROVIDER_KEYS.map((p) => (
             <ProviderKeyBlock key={p.path} {...p} />
           ))}
-        </div>
-      </section>
+        </ul>
+      </Panel>
+
+      <OtherProviders />
     </section>
   );
 }
@@ -282,22 +269,25 @@ function ProviderKeyBlock({ path, field, label, provider }: { path: string; fiel
   }
 
   return (
-    <div>
-      <div className="pgroup-head">
-        <ProviderLogo provider={provider} />
-        <span className="pgroup-name">{label}</span>
-        <span className="pgroup-count">{entries.length ? plural(entries.length, 'key') : loaded ? 'No keys' : ''}</span>
-        <span className="grow" />
-        {!open && loaded && (
-          <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)} aria-label={`Add ${label} key`}>
+    <li className="key-group">
+      <div className="key-provider">
+        <ProviderTile provider={provider} />
+        <div className="kp-text">
+          <div className="kp-name">{label}</div>
+        </div>
+        <span className="kp-count">{entries.length ? plural(entries.length, 'key') : loaded ? 'No keys' : ''}</span>
+        {loaded && (
+          <button className="btn btn-glass btn-sm" onClick={() => setOpen(true)} disabled={open} aria-label={`Add ${label} key`}>
             <Icon.Plus />
             Add
           </button>
         )}
       </div>
-      <StaleNotice what={`${label} keys`} query={q} />
+      {q.isError && (
+        <div className="key-under">{hasFailed(q) ? <QueryError what={`${label} keys`} query={q} /> : <StaleNotice what={`${label} keys`} query={q} />}</div>
+      )}
       {entries.length > 0 && (
-        <div className="list">
+        <ul className="key-under">
           {entries.map((e, i) => (
             <KeyRow
               key={`${e['api-key']} ${e['base-url'] ?? ''} ${i}`}
@@ -307,15 +297,17 @@ function ProviderKeyBlock({ path, field, label, provider }: { path: string; fiel
               onRemove={() => void remove(e)}
             />
           ))}
-        </div>
+        </ul>
       )}
       {open && (
         <form
-          className="input-row"
-          style={{ marginTop: 'var(--s-2)' }}
+          className="input-row key-under key-form"
           onSubmit={(e) => {
             e.preventDefault();
             void add();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setOpen(false);
           }}
         >
           <input
@@ -328,15 +320,21 @@ function ProviderKeyBlock({ path, field, label, provider }: { path: string; fiel
             autoComplete="off"
             spellCheck={false}
           />
-          <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>
-            Cancel
-          </button>
           <button type="submit" className="btn btn-primary" disabled={!draft.trim() || saving}>
             Save
           </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              setOpen(false);
+              setDraft('');
+            }}
+          >
+            Cancel
+          </button>
         </form>
       )}
-      {hasFailed(q) && <QueryError what={`${label} keys`} query={q} />}
-    </div>
+    </li>
   );
 }

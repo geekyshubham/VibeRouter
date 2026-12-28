@@ -70,7 +70,7 @@ struct AuthAccount: Identifiable, Equatable {
     let expired: Date?
     let filePath: URL
     let isDisabled: Bool
-    /// Subscription / plan label when known (e.g. "ChatGPT Go", "ChatGPT Team").
+    /// Subscription / plan label when known (e.g. "ChatGPT Go", "ChatGPT Business").
     let planLabel: String?
 
     /// Why this account needs a new sign-in, as a sentence for the user. Nil while it works.

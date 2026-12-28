@@ -67,6 +67,8 @@ func main() {
 	var oauthCallbackPort int
 	var antigravityLogin bool
 	var kimiLogin bool
+	var kiroLogin bool
+	var kiroProvider, kiroRegion, kiroStartURL string
 	var xaiLogin bool
 	var projectID string
 	var vertexImport string
@@ -88,6 +90,10 @@ func main() {
 	flag.IntVar(&oauthCallbackPort, "oauth-callback-port", 0, "Override OAuth callback port (defaults to provider-specific port)")
 	flag.BoolVar(&antigravityLogin, "antigravity-login", false, "Login to Antigravity using OAuth")
 	flag.BoolVar(&kimiLogin, "kimi-login", false, "Login to Kimi using OAuth")
+	flag.BoolVar(&kiroLogin, "kiro-login", false, "Login to Kiro using a device code")
+	flag.StringVar(&kiroProvider, "kiro-provider", "aws", "Kiro sign-in: aws, google or github")
+	flag.StringVar(&kiroRegion, "kiro-region", "", "AWS region of your Identity Center directory (default us-east-1)")
+	flag.StringVar(&kiroStartURL, "kiro-start-url", "", "Identity Center start URL (default AWS Builder ID)")
 	flag.BoolVar(&xaiLogin, "xai-login", false, "Login to xAI using OAuth")
 	flag.StringVar(&projectID, "project_id", "", "Project ID (Gemini only, not required)")
 	flag.StringVar(&configPath, "config", DefaultConfigPath, "Configure File Path")
@@ -460,7 +466,7 @@ func main() {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	modelpolicy.Sync(cfg.Routing.ModelPriority, cfg.Routing.DisabledModels, cfg.Routing.ModelFailover)
+	modelpolicy.Sync(cfg.Routing.DisabledModels)
 
 	// In cloud deploy mode, check if we have a valid configuration
 	var configFileExists bool
@@ -550,6 +556,8 @@ func main() {
 		cmd.DoClaudeLogin(cfg, options)
 	} else if kimiLogin {
 		cmd.DoKimiLogin(cfg, options)
+	} else if kiroLogin {
+		cmd.DoKiroLogin(cfg, options, kiroProvider, kiroRegion, kiroStartURL)
 	} else if xaiLogin {
 		cmd.DoXAILogin(cfg, options)
 	} else {

@@ -15,23 +15,30 @@ import (
 // hostile site resolve to it and so look same-origin. In both cases the browser names the
 // site in Host or Origin, so a request arriving over loopback must name loopback in both.
 // Requests from other machines are not affected; they are judged by the usual auth rules.
-func loopbackGuard() gin.HandlerFunc {
+// publicHost is one more accepted name, for a local HTTPS proxy such as "tailscale serve".
+func loopbackGuard(publicHost string) gin.HandlerFunc {
+	publicHost, _ = hostnameOnly(publicHost)
+	isPublic := func(host string) bool { return publicHost != "" && host == publicHost }
 	return func(c *gin.Context) {
 		peer, _, err := net.SplitHostPort(c.Request.RemoteAddr)
 		if err != nil || !hostIsLoopback(peer) {
 			c.Next()
 			return
 		}
-		if host, ok := hostnameOnly(c.Request.Host); ok && !hostIsLoopback(host) {
+		if host, ok := hostnameOnly(c.Request.Host); ok && !hostIsLoopback(host) && !isPublic(host) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "VibeRouter only answers requests addressed to localhost."})
 			return
 		}
-		if origin := strings.TrimSpace(c.Request.Header.Get("Origin")); origin != "" && !localOriginAllowed(origin) {
+		if origin := strings.TrimSpace(c.Request.Header.Get("Origin")); origin != "" && !localOriginAllowed(origin) && !isPublicOrigin(origin, publicHost) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "VibeRouter does not accept requests from web pages."})
 			return
 		}
 		c.Next()
 	}
+}
+
+func isPublicOrigin(origin, publicHost string) bool {
+	return publicHost != "" && strings.EqualFold(origin, "https://"+publicHost)
 }
 
 // localOriginAllowed accepts loopback pages and desktop apps whose windows use their own

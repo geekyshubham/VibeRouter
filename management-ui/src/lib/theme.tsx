@@ -37,7 +37,8 @@ function apply(choice: ThemeChoice): 'dark' | 'light' {
     meta.name = 'theme-color';
     document.head.appendChild(meta);
   }
-  meta.content = resolved === 'dark' ? '#161617' : '#f5f5f4';
+  // --bg of each theme.
+  meta.content = resolved === 'dark' ? '#101312' : '#eef2ef';
   return resolved;
 }
 

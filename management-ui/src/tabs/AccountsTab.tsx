@@ -1,291 +1,278 @@
 /* ============================================================================
-   AccountsTab — OAuth credentials under ~/.cli-proxy-api, grouped by provider.
-   Filter by state (all / active / needs attention / disabled) or search. Each
-   account can be switched on or off in place (optimistic, with Undo), have its
-   path copied, or be removed after an explicit confirmation. A broken account
-   says what is wrong in plain words and offers to sign in again.
-   Endpoints: GET /auth-files · PATCH /auth-files/status · DELETE /auth-files
+   AccountsTab — every signed-in account, grouped by provider: how much of its
+   limits is used, what is wrong with it, and whether VibeRouter uses it.
+   The address keeps the view: ?q= search, ?state= filter, ?provider=, ?view=
+   forecast, ?account=<file name> opens its sheet, ?add= the add-account sheet
+   (1 to choose, or a provider), with &for=<file name> to sign in again.
    ========================================================================== */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
-import apiClient from '../lib/apiClient';
-import type { AuthFile } from '../lib/types';
-import { plural, timeAgo } from '../lib/format';
-import { providerMeta, signInFor, type SignInProvider } from '../lib/providers';
-import { failed } from '../lib/errors';
-import { matchesWords } from '../lib/search';
-import { accountProblem, accountState, STATE_LABEL, STATE_TONE, type AccountState } from '../lib/health';
-import { useAuthFiles } from '../lib/useConsoleData';
-import { hasFailed } from '../lib/useManagementQuery';
-import { useBusy } from '../lib/useBusy';
-import { useOptimisticWrite } from '../lib/useOptimisticWrite';
-import Icon from '../lib/icons';
-import PageHeader from '../components/PageHeader';
 import EmptyState from '../components/EmptyState';
-import LoadingBlock from '../components/LoadingBlock';
+import Filters from '../components/Filters';
+import PageHeader from '../components/PageHeader';
+import Panel from '../components/Panel';
 import QueryError, { StaleNotice } from '../components/QueryError';
-import ProviderLogo from '../components/ProviderLogo';
-import Sparkline from '../components/Sparkline';
-import Switch from '../components/Switch';
-import CopyButton from '../components/CopyButton';
+import Segmented from '../components/Segmented';
+import Skeleton from '../components/Skeleton';
+import { useOnline } from '../context/OnlineContext';
 import { useToast } from '../context/ToastContext';
-import { useConfirm } from '../context/ConfirmContext';
-import AddAccountPanel from '../components/AddAccountPanel';
+import AccountSheet from '../features/accounts/AccountSheet';
+import AddAccountSheet from '../features/accounts/AddAccountSheet';
+import ForecastView from '../features/accounts/ForecastView';
+import { useGroups, type Sort } from '../features/accounts/order';
+import ProviderGroup from '../features/accounts/ProviderGroup';
+import { failed } from '../lib/errors';
+import { ago, num, plural } from '../lib/format';
+import { STATE_LABEL, statesOf, type AccountState } from '../lib/health';
+import Icon from '../lib/icons';
+import { providerMeta } from '../lib/providers';
+import { matchesWords } from '../lib/search';
+import { useAccountActions } from '../lib/useAccountActions';
+import { useAccounts, useCheckLimits, useClientInfo, useProviders, useProviderStatus, type Account } from '../lib/useConsoleData';
+import { hasFailed } from '../lib/useManagementQuery';
+import { useMediaQuery } from '../lib/useMediaQuery';
+import { useNow } from '../lib/useNow';
 
-type Filter = 'all' | AccountState;
-const FILTERS: { id: Filter; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'active', label: 'Active' },
-  { id: 'issue', label: 'Needs attention' },
-  { id: 'disabled', label: 'Disabled' },
-];
-type FilesResponse = { files: AuthFile[] | null };
+const SORT_KEY = 'vr_acct_sort';
+const savedSort = (): Sort => {
+  try {
+    return localStorage.getItem(SORT_KEY) === 'name' ? 'name' : 'urgent';
+  } catch {
+    return 'urgent';
+  }
+};
+/** Ready first here: the row reads from good to bad to off. */
+const FILTER_ORDER: AccountState[] = ['ready', 'limited', 'paused', 'sign_in', 'failing', 'off'];
+
+/** "Limits checked 2 min ago." */
+function Checked({ quota }: { quota: ReturnType<typeof useAccounts>['quota'] }) {
+  const now = useNow();
+  const times = (quota.data?.accounts ?? []).flatMap((a) => (a.checked_at ? [new Date(a.checked_at).getTime()] : []));
+  return times.length ? <> Limits checked {ago(Math.max(...times), now)}.</> : null;
+}
 
 export default function AccountsTab() {
-  const qc = useQueryClient();
+  const { online } = useOnline();
   const { toast } = useToast();
-  const confirm = useConfirm();
-  const q = useAuthFiles();
+  const phone = useMediaQuery('(max-width: 640px)');
+  const q = useAccounts();
+  const { accounts, keys, keysLoaded, all, counts, quota } = q;
+  const providers = useProviders();
+  const { statusOf } = useProviderStatus();
+  const client = useClientInfo();
+  const { check, busy: checking } = useCheckLimits();
+  const actions = useAccountActions();
   const [params, setParams] = useSearchParams();
-  const { busy, run } = useBusy();
-  const write = useOptimisticWrite<FilesResponse>('/auth-files');
-  const [adding, setAdding] = useState<{ provider?: SignInProvider } | null>(null);
+  const [sort, setSort] = useState(savedSort);
+  const [renaming, setRenaming] = useState(false);
+  // One tick late: after a link from another page, the shell moves focus to this page first.
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
 
-  // Deep link from the setup checklist: /accounts?add=1
-  useEffect(() => {
-    if (!params.get('add')) return;
-    setAdding({});
+  /** Changes some of the address and keeps the rest. Opening a sheet is a step that Back undoes. */
+  const go = (change: Record<string, string | null>, replace = true) => {
     const next = new URLSearchParams(params);
-    next.delete('add');
-    setParams(next, { replace: true });
-  }, [params, setParams]);
+    for (const [key, value] of Object.entries(change)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    // At once, or a letter typed on a slow computer would start from the address before it.
+    setParams(next, { replace, flushSync: true });
+  };
 
   const search = params.get('q') ?? '';
-  const filter = (params.get('state') as Filter) || 'all';
-  const setParam = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
-    if (value && value !== 'all') next.set(key, value);
-    else next.delete(key);
-    setParams(next, { replace: true });
-  };
+  const states = statesOf(params.get('state'));
+  const provider = params.get('provider');
+  const forecast = params.get('view') === 'forecast' && quota.data !== null;
+  const add = params.get('add');
+  const openName = params.get('account');
+  const opened = all.find((a) => a.file.name === openName);
+  const byFile = (name: string | null) => accounts.find((a) => a.file.name === name);
 
-  const files = q.files;
-  const counts = useMemo(() => {
-    const c: Record<Filter, number> = { all: files.length, active: 0, issue: 0, disabled: 0 };
-    files.forEach((f) => c[accountState(f)]++);
-    return c;
-  }, [files]);
+  // A link to an account that was removed since.
+  const gone = Boolean(openName && !opened && q.data !== undefined && !q.isFetching && keysLoaded);
+  useEffect(() => {
+    if (!gone) return;
+    toast('That account is no longer here');
+    go({ account: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per missing account
+  }, [gone]);
 
-  const groups = useMemo(() => {
-    const matching = files.filter(
-      (f) => (filter === 'all' || accountState(f) === filter) && matchesWords(search, f.label, f.name, providerMeta(f.provider || f.type).label),
-    );
-    const map = new Map<string, AuthFile[]>();
-    for (const f of matching) {
-      const key = providerMeta(f.provider || f.type || f.name).label;
-      map.set(key, [...(map.get(key) ?? []), f]);
-    }
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [files, search, filter]);
+  const inProvider = (a: Account) => !provider || [provider.toLowerCase(), providerMeta(provider).key].includes(a.provider.key);
+  const onlyLabel = all.find(inProvider)?.provider.label ?? providerMeta(provider).label;
+  const matches = (a: Account) =>
+    inProvider(a) && (!states || states.includes(a.state)) && matchesWords(search, a.name, a.file.label, a.file.email, a.file.name, a.provider.label, a.plan?.label);
+  const groups = useGroups(all, matches, { sort, filter: [search, params.get('state'), provider].join('|'), limitsKnown: Boolean(quota.data) });
 
-  const setDisabled = async (file: AuthFile, disabled: boolean, undoable = true) => {
-    const name = file.label || file.name;
-    const patch = (value: boolean) => (d: FilesResponse) => ({
-      ...d,
-      files: (d.files ?? []).map((f) => (f.name === file.name ? { ...f, disabled: value } : f)),
-    });
-    try {
-      await run(file.name, () =>
-        // PatchAuthFileStatus reads both fields from the JSON body; a name in the
-        // query string alone is rejected with 400.
-        write(patch(disabled), patch(!disabled), () => apiClient.patch('/auth-files/status', { name: file.name, disabled })),
-      );
-      if (undoable) {
-        toast(`${name} turned ${disabled ? 'off' : 'on'}`, 'ok', {
-          action: { label: 'Undo', run: () => void setDisabled({ ...file, disabled }, !disabled, false) },
-        });
-      }
-    } catch (err) {
-      toast(failed(`Couldn't turn ${disabled ? 'off' : 'on'} ${name}`, err), 'bad');
-    } finally {
-      void qc.invalidateQueries({ queryKey: ['mgmt', '/routing/models'] });
-    }
-  };
+  const limits = Boolean(quota.data);
+  const on = accounts.length - counts.off;
+  const filters = [
+    { id: 'all', label: 'All', count: all.length },
+    ...FILTER_ORDER.map((id) => ({ id: id as string, label: STATE_LABEL[id], count: all.filter((a) => a.state === id).length })).filter((f) => f.count > 0 || states?.includes(f.id as AccountState)),
+  ];
+  // An old ?state=issue link means three states, so no single button is pressed.
+  const pressed = !states ? 'all' : states.length === 1 ? states[0] : '';
 
-  const remove = async (file: AuthFile) => {
-    const ok = await confirm({
-      title: `Remove ${file.label || file.name}?`,
-      body: 'This deletes the saved sign-in from disk. To use the account again, sign in with Add account.',
-      confirmLabel: 'Remove account',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await run(file.name, async () => {
-        await apiClient.del(`/auth-files?name=${encodeURIComponent(file.name)}`);
-        await qc.invalidateQueries({ queryKey: ['mgmt', '/auth-files'] });
-      });
-      toast('Account removed', 'ok');
-      void qc.invalidateQueries({ queryKey: ['mgmt', '/routing/models'] });
-    } catch (err) {
-      toast(failed("Couldn't remove the account", err), 'bad');
-    }
-  };
+  const viewSwitch = quota.data !== null && all.length > 0 && (
+    <Segmented
+      label="View"
+      value={forecast ? 'forecast' : 'accounts'}
+      onChange={(view) => go({ view: view === 'forecast' ? view : null })}
+      options={[
+        { id: 'accounts', label: 'Accounts' },
+        { id: 'forecast', label: 'Forecast' },
+      ]}
+    />
+  );
+  const addButton = (
+    <button className="btn btn-primary" onClick={() => go({ add: '1', for: null, account: null }, false)}>
+      <Icon.Plus />
+      Add account
+    </button>
+  );
 
   return (
-    <section className="view" aria-labelledby="page-title">
+    <section className="view accounts" aria-labelledby="page-title">
       <PageHeader
         title="Accounts"
-        sub="The accounts VibeRouter picks from. Turn one off to stop using it without signing out."
+        sub={
+          all.length > 0 ? (
+            <>
+              {accounts.length > 0 && (on === 0 ? 'All accounts are off.' : `${num(counts.ready)} of ${num(on)} ready.`)}
+              {keys.length > 0 && ` ${plural(keys.length, 'API key')} of other providers.`}
+              <Checked quota={quota} />
+            </>
+          ) : undefined
+        }
         actions={
           <>
-            <button className="btn btn-primary" onClick={() => setAdding({})}>
-              <Icon.Plus />
-              Add account
-            </button>
-            <button className="btn btn-glass" onClick={() => void q.refetch()} disabled={q.isFetching}>
+            {!phone && viewSwitch}
+            <button
+              className={`btn btn-glass ${checking ? 'is-busy' : ''}`}
+              aria-disabled={checking || undefined}
+              onClick={() => {
+                // The banner already says when nothing answers.
+                if (!checking) check().catch((err) => online && toast(failed("Couldn't check the limits", err), 'bad'));
+              }}
+            >
               <Icon.Refresh />
               Refresh
             </button>
+            {/* An empty page has the button in its middle. */}
+            {!(q.data !== undefined && all.length === 0) && addButton}
           </>
         }
       />
 
-      {adding && <AddAccountPanel request={adding} onClose={() => setAdding(null)} />}
+      <StaleNotice what="accounts" query={q} />
+      {hasFailed(quota) && online && !hasFailed(q) ? <QueryError what="the limits" query={quota} /> : <StaleNotice what="the limits" query={quota} />}
 
-      <div className="glass panel">
-        <StaleNotice what="accounts" query={q} />
-        <div className="toolbar">
-          <label className="search">
-            <Icon.Search />
-            <input
-              className="inp"
-              placeholder="Search accounts"
-              value={search}
-              onChange={(e) => setParam('q', e.target.value)}
-              aria-label="Search accounts"
-            />
-          </label>
-          <div className="chips" role="group" aria-label="Filter by state">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                className="chip"
-                aria-pressed={filter === f.id}
-                onClick={() => setParam('state', f.id)}
-                disabled={f.id !== 'all' && counts[f.id] === 0 && filter !== f.id}
-              >
-                {f.label}
-                <span className="n">{counts[f.id]}</span>
-              </button>
-            ))}
+      {all.length > 0 && (!forecast || phone) && (
+        <div className="acct-tools">
+          {!forecast && (
+            <>
+              <label className="search">
+                <Icon.Search />
+                <input className="inp" placeholder="Search accounts" aria-label="Search accounts" value={search} onChange={(e) => go({ q: e.target.value })} />
+              </label>
+              <Filters label="Filter by state" value={pressed} onChange={(id) => go({ state: id === 'all' ? null : id })} options={filters} />
+              {provider && (
+                <button className="btn btn-glass btn-sm acct-only" onClick={() => go({ provider: null })} aria-label={`Show all providers, not only ${onlyLabel}`}>
+                  Only {onlyLabel}
+                  <Icon.X />
+                </button>
+              )}
+            </>
+          )}
+          <div className="acct-views">
+            {phone && viewSwitch}
+            {!forecast && (
+              <Segmented
+                label="Sort by"
+                value={sort}
+                onChange={(next) => {
+                  setSort(next);
+                  try {
+                    localStorage.setItem(SORT_KEY, next);
+                  } catch {
+                    /* the choice lasts until the page closes */
+                  }
+                }}
+                options={[
+                  { id: 'urgent', label: 'Most urgent' },
+                  { id: 'name', label: 'Name' },
+                ]}
+              />
+            )}
           </div>
         </div>
+      )}
 
-        {q.isLoading ? (
-          <LoadingBlock rows={5} />
-        ) : hasFailed(q) ? (
-          <QueryError what="accounts" query={q} />
-        ) : files.length === 0 ? (
-          <EmptyState
-            Glyph={Icon.Users}
-            title="No accounts yet"
-            action={
-              <button className="btn btn-primary" onClick={() => setAdding({})}>
-                <Icon.Plus />
-                Add account
-              </button>
-            }
-          >
-            Sign in to a provider you pay for. The account appears here as soon as the sign-in finishes.
+      {q.isLoading ? (
+        <Panel label="Accounts">
+          <Skeleton rows={5} />
+        </Panel>
+      ) : hasFailed(q) ? (
+        <QueryError what="accounts" query={q} />
+      ) : all.length === 0 ? (
+        <Panel label="Accounts">
+          <EmptyState Glyph={Icon.Users} title="No accounts yet" action={addButton}>
+            Sign in with a plan you already pay for. Your tools then use it through one address.
           </EmptyState>
-        ) : groups.length === 0 ? (
+        </Panel>
+      ) : forecast ? (
+        <ForecastView />
+      ) : groups.length === 0 ? (
+        <Panel label="Accounts">
           <EmptyState
             Glyph={Icon.Search}
-            title="No matching accounts"
+            title="No account matches"
             action={
-              <button className="btn btn-glass btn-sm" onClick={() => setParams({}, { replace: true })}>
+              <button className="btn btn-glass" onClick={() => go({ q: null, state: null, provider: null })}>
                 Clear filters
               </button>
             }
-          >
-            Nothing matches {search ? `“${search}”` : 'this filter'}.
-          </EmptyState>
-        ) : (
-          groups.map(([label, list]) => (
-            <div className="pgroup" key={label}>
-              <div className="pgroup-head">
-                <ProviderLogo provider={list[0].provider || list[0].type} />
-                <span className="pgroup-name">{label}</span>
-                <span className="pgroup-count">{plural(list.length, 'account')}</span>
-              </div>
-              <div className="list">
-                {list.map((file) => {
-                  const state = accountState(file);
-                  const name = file.label || file.name;
-                  const problem = state === 'issue' ? accountProblem(file) : null;
-                  const signIn = problem?.signIn ? signInFor(file.provider || file.type) : undefined;
-                  return (
-                    <div className={`list-row ${state === 'disabled' ? 'dim' : ''}`} key={file.name}>
-                      <div className="row-main">
-                        <div className="row-info">
-                          <div className="row-title">
-                            <span title={name}>{name}</span>
-                          </div>
-                          {problem ? (
-                            <div className="row-note">
-                              {problem.text}
-                              {problem.signIn && !signIn && ' Do this in the VibeRouter app, under Settings.'}
-                            </div>
-                          ) : (
-                            <div className="row-meta mono" title={file.name}>
-                              {file.name}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <div className="row-aside">
-                        {signIn && (
-                          <button className="btn btn-glass btn-sm" onClick={() => setAdding({ provider: signIn })} aria-label={`Sign in again to ${name}`}>
-                            Sign in again
-                          </button>
-                        )}
-                        <Sparkline values={file.recent_requests} />
-                        <span className={`pill ${STATE_TONE[state]}`}>
-                          <span className={`dot ${STATE_TONE[state] === 'mut' ? '' : STATE_TONE[state]}`} aria-hidden />
-                          {STATE_LABEL[state]}
-                        </span>
-                        <span className="small tnum" style={{ minWidth: 56, textAlign: 'right' }} title="Last updated">
-                          {timeAgo(file.updated_at || file.modtime)}
-                        </span>
-                        <div className="row-actions">
-                          <Switch
-                            checked={!file.disabled}
-                            onChange={(on) => void setDisabled(file, !on)}
-                            label={`Use ${name}`}
-                            busy={busy.has(file.name)}
-                          />
-                          <CopyButton value={file.path || file.name} label="Copy file path" toastText="Path copied" />
-                          <button
-                            className="icon-btn danger"
-                            aria-label={`Remove ${name}`}
-                            title="Remove account"
-                            disabled={busy.has(file.name)}
-                            onClick={() => void remove(file)}
-                          >
-                            <Icon.Trash />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
+          />
+        </Panel>
+      ) : (
+        groups.map((group) => (
+          <ProviderGroup
+            key={group.provider.key}
+            group={group}
+            actions={actions}
+            service={statusOf(group.provider.key)}
+            limits={limits}
+            phone={phone}
+            switchable={providers.data != null}
+            onMac={client.data?.app === 'mac'}
+            onOpen={(a, rename = false) => {
+              setRenaming(rename);
+              go({ account: a.file.name }, false);
+            }}
+          />
+        ))
+      )}
+
+      <AccountSheet
+        account={ready && !add ? opened : undefined}
+        actions={actions}
+        renaming={renaming}
+        setRenaming={setRenaming}
+        onClose={() => {
+          setRenaming(false);
+          go({ account: null });
+        }}
+      />
+      <AddAccountSheet
+        open={ready && add !== null && (!params.get('for') || q.data !== undefined)}
+        step={add ?? '1'}
+        again={byFile(params.get('for'))}
+        accounts={accounts}
+        actions={actions}
+        onStep={(step) => go({ add: step, for: null })}
+        onClose={() => go({ add: null, for: null })}
+      />
     </section>
   );
 }
+

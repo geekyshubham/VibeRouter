@@ -6,14 +6,14 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/modelpolicy"
 )
 
-func withPolicy(t *testing.T, priority, disabled []string, failover bool) {
+func withDisabled(t *testing.T, disabled ...string) {
 	t.Helper()
-	modelpolicy.Sync(priority, disabled, failover)
-	t.Cleanup(func() { modelpolicy.Sync(nil, nil, false) })
+	modelpolicy.Sync(disabled)
+	t.Cleanup(func() { modelpolicy.Sync(nil) })
 }
 
 func TestAvailableModelsExcludeDisabled(t *testing.T) {
-	withPolicy(t, nil, []string{"m-off"}, false)
+	withDisabled(t, "m-off")
 	r := newTestModelRegistry()
 	r.RegisterClient("client-1", "openai", []*ModelInfo{
 		{ID: "m-on", OwnedBy: "openai"},
@@ -38,63 +38,30 @@ func TestAvailableModelsExcludeDisabled(t *testing.T) {
 	}
 }
 
-func TestAvailableModelsOrderByPriority(t *testing.T) {
-	withPolicy(t, []string{"zeta", "alpha"}, nil, false)
+func TestModelsAreListedByName(t *testing.T) {
+	withDisabled(t, "m3")
 	r := newTestModelRegistry()
 	r.RegisterClient("client-1", "openai", []*ModelInfo{
-		{ID: "alpha", OwnedBy: "openai"},
-		{ID: "zeta", OwnedBy: "openai"},
-		{ID: "unlisted", OwnedBy: "openai"},
+		{ID: "m3", OwnedBy: "openai"},
+		{ID: "m2", OwnedBy: "openai"},
+		{ID: "m1", OwnedBy: "openai"},
 	})
-	r.InvalidateAvailableModelsCache()
 
 	models := r.GetAvailableModels("openai")
-	ids := make([]string, 0, len(models))
-	for _, m := range models {
-		if id, ok := m["id"].(string); ok {
-			ids = append(ids, id)
-		}
+	if len(models) != 2 || models[0]["id"] != "m1" || models[1]["id"] != "m2" {
+		t.Fatalf("listing = %v", models)
 	}
-	// Priority-ordered models first (zeta, alpha), unlisted keeps registry order.
-	if len(ids) != 3 || ids[0] != "zeta" || ids[1] != "alpha" {
-		t.Fatalf("expected [zeta alpha unlisted…], got %v", ids)
-	}
-}
-
-func TestModelCatalogReflectsPolicy(t *testing.T) {
-	withPolicy(t, []string{"m2"}, []string{"m3"}, false)
-	r := newTestModelRegistry()
-	r.RegisterClient("client-1", "openai", []*ModelInfo{
-		{ID: "m1", DisplayName: "One", OwnedBy: "openai"},
-		{ID: "m2", DisplayName: "Two", OwnedBy: "openai"},
-		{ID: "m3", DisplayName: "Three", OwnedBy: "openai"},
-	})
-
 	catalog := r.ModelCatalog()
-	if len(catalog) != 3 {
-		t.Fatalf("expected 3 catalog entries, got %d", len(catalog))
+	if len(catalog) != 3 || catalog[0].ID != "m1" || catalog[2].ID != "m3" {
+		t.Fatalf("catalog = %+v", catalog)
 	}
-	byID := make(map[string]ModelCatalogEntry, len(catalog))
-	for _, e := range catalog {
-		byID[e.ID] = e
-	}
-	if !byID["m2"].Prioritized || byID["m2"].Priority != 0 {
-		t.Fatalf("m2 should be prioritized at 0, got %+v", byID["m2"])
-	}
-	if !byID["m3"].Disabled {
-		t.Fatalf("m3 should be disabled, got %+v", byID["m3"])
-	}
-	if byID["m1"].Prioritized || byID["m1"].Disabled {
-		t.Fatalf("m1 should be plain, got %+v", byID["m1"])
-	}
-	// Prioritized models first in catalog order.
-	if catalog[0].ID != "m2" {
-		t.Fatalf("expected prioritized model first, got %s", catalog[0].ID)
+	if catalog[0].Disabled || !catalog[2].Disabled {
+		t.Fatalf("only m3 is off: %+v", catalog)
 	}
 }
 
 func TestInvalidateCacheRefreshesListings(t *testing.T) {
-	withPolicy(t, nil, nil, false)
+	withDisabled(t)
 	r := newTestModelRegistry()
 	r.RegisterClient("client-1", "openai", []*ModelInfo{{ID: "m1", OwnedBy: "openai"}})
 
@@ -102,7 +69,7 @@ func TestInvalidateCacheRefreshesListings(t *testing.T) {
 		t.Fatalf("expected m1 listed, got %d", len(models))
 	}
 
-	withPolicy(t, nil, []string{"m1"}, false)
+	withDisabled(t, "m1")
 	r.InvalidateAvailableModelsCache()
 
 	if models := r.GetAvailableModels("openai"); len(models) != 0 {

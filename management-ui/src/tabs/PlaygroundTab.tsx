@@ -1,20 +1,27 @@
 /* ============================================================================
    PlaygroundTab — chat with any model that is on, as a real conversation
    (history is sent each turn). It uses the address and a key that tools use and
-   reports time and tokens, so it doubles as a check of the whole path. The
-   conversation itself lives in lib/playground.
+   reports time, tokens and list price, so it doubles as a check of the whole
+   path. The conversation itself lives in lib/playground.
+   /playground?model=<id> starts with that model.
    ========================================================================== */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { defaultModel } from '../lib/models';
-import { playground, usePlayground } from '../lib/playground';
-import { useAccessKeys, useClientInfo, useRouting } from '../lib/useConsoleData';
+import { Link, useSearchParams } from 'react-router-dom';
+import { duration, num, usd } from '../lib/format';
+import { byFamily, defaultModel, listCost } from '../lib/models';
+import { playground, usePlayground, type Turn } from '../lib/playground';
+import { useAccessKeys, useClientInfo, usePricing, useRouting } from '../lib/useConsoleData';
 import { hasFailed } from '../lib/useManagementQuery';
+import { useMediaQuery } from '../lib/useMediaQuery';
+import type { ModelPrice } from '../lib/types';
 import Icon from '../lib/icons';
 import PageHeader from '../components/PageHeader';
-import SectionHeader from '../components/SectionHeader';
+import Panel from '../components/Panel';
 import CopyButton from '../components/CopyButton';
 import ModelPicker, { providerNames } from '../components/ModelPicker';
+import { ModelTile } from '../components/ProviderTile';
 import QueryError from '../components/QueryError';
+import Sheet from '../components/Sheet';
 
 const MODEL_KEY = 'vr_pg_model';
 const SUGGESTIONS = ['Say hello in five words.', 'Which model are you?', 'Write a haiku about routers.'];
@@ -27,19 +34,43 @@ function savedModel(): string {
   }
 }
 
+/** "1.2 s", "9 tokens in, 6 out", "about $0.04". Only what is known. */
+function facts(t: Turn, price: ModelPrice | undefined): string[] {
+  const cost = t.tokens ? listCost(price, t.tokens) : null;
+  return [
+    t.ms !== undefined && duration(t.ms),
+    t.tokens && `${num(t.tokens.input)} tokens in, ${num(t.tokens.output)} out`,
+    cost !== null && (cost === 0 ? 'free' : cost < 0.01 ? 'under $0.01' : `about ${usd(cost)}`),
+  ].filter((x): x is string => Boolean(x));
+}
+
 export default function PlaygroundTab() {
   const routing = useRouting();
   const access = useAccessKeys();
   const client = useClientInfo();
+  const pricing = usePricing().data;
+  const narrow = useMediaQuery('(max-width: 900px)');
+  const [params, setParams] = useSearchParams();
   const { turns, system, prompt, busy } = usePlayground();
-  const models = useMemo(() => (routing.data?.models ?? []).filter((m) => !m.disabled).sort((a, b) => a.id.localeCompare(b.id)), [routing.data]);
+  const models = useMemo(() => (routing.data?.models ?? []).filter((m) => !m.disabled).sort((a, b) => byFamily(a.id, b.id)), [routing.data]);
+  const byId = useMemo(() => new Map((routing.data?.models ?? []).map((m) => [m.id, m])), [routing.data]);
   const [picked, setPicked] = useState(savedModel);
+  const [settings, setSettings] = useState(false);
   const entry = models.find((m) => m.id === picked) ?? models.find((m) => m.id === defaultModel(models));
   const model = entry?.id ?? '';
   const baseURL = client.endpoints.openai;
   const ready = Boolean(model && baseURL && access.loaded);
+  const noModels = routing.data !== undefined && models.length === 0;
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // A link that names a model picks it, once.
+  const asked = params.get('model');
+  useEffect(() => {
+    if (!asked) return;
+    pick(asked);
+    setParams({}, { replace: true });
+  }, [asked, setParams]);
 
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: 'smooth' });
@@ -68,6 +99,29 @@ export default function PlaygroundTab() {
     { what: 'access keys', query: access.query },
   ].find((b) => hasFailed(b.query));
 
+  const request = (
+    <div className="pg-request">
+      <div>
+        <ModelPicker id="pg-model" label="Model" models={models} value={model} onChange={pick} />
+        {entry && (
+          <p className="hint">
+            {providerNames(entry)}
+            {entry.available === 0 && <span className="tone-warn">, no account is ready for it right now</span>}
+          </p>
+        )}
+      </div>
+      <div className="field">
+        <label htmlFor="pg-system">System prompt</label>
+        <textarea id="pg-system" className="inp" rows={5} placeholder="Optional" value={system} onChange={(e) => playground.set({ system: e.target.value })} />
+      </div>
+      {baseURL && (
+        <p className="hint">
+          Requests go to <span className="mono">{baseURL}</span>, like those from your tools.
+        </p>
+      )}
+    </div>
+  );
+
   return (
     <section className="view" aria-labelledby="page-title">
       <PageHeader
@@ -76,7 +130,7 @@ export default function PlaygroundTab() {
         actions={
           turns.length > 0 && (
             <button className="btn btn-glass" onClick={playground.newChat} disabled={busy}>
-              <Icon.Refresh />
+              <Icon.Plus />
               New chat
             </button>
           )
@@ -89,32 +143,45 @@ export default function PlaygroundTab() {
           <div className="chat-log" ref={logRef} aria-live="polite">
             {turns.length === 0 ? (
               <div className="chat-empty">
-                <h3>Try a model</h3>
-                <p>You'll see the reply, how long it took, and the tokens used.</p>
-                <div className="suggestions">
-                  {SUGGESTIONS.map((s) => (
-                    <button key={s} className="chip" onClick={() => send(s)} disabled={!ready}>
-                      {s}
-                    </button>
-                  ))}
-                </div>
+                <h3>{noModels ? 'No models are on' : 'Try a model'}</h3>
+                {noModels ? (
+                  <p>
+                    <Link to="/accounts?add=1">Add an account</Link> or turn a model on under <Link to="/models">Models</Link>.
+                  </p>
+                ) : (
+                  <>
+                    <p>You see the reply, how long it took, the tokens used and what they cost at list price.</p>
+                    <div className="suggestions">
+                      {SUGGESTIONS.map((s) => (
+                        <button key={s} className="chip" onClick={() => send(s)} disabled={!ready}>
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
               turns.map((t, i) => (
                 <div className={`msg ${t.role}`} key={i}>
-                  <div className="msg-meta">
-                    {t.role === 'user' ? (
-                      'You'
-                    ) : (
-                      <>
-                        {t.role === 'error' ? <Icon.Alert /> : <Icon.Sparkles />}
-                        <span className="mono">{t.model}</span>
-                      </>
-                    )}
-                    {t.meta && <span>· {t.meta}</span>}
-                    {t.role === 'assistant' && <CopyButton value={t.text} label="Copy reply" toastText="Reply copied" />}
+                  {t.role === 'user' ? (
+                    <span className="sr-only">You</span>
+                  ) : (
+                    <div className="msg-meta">
+                      <ModelTile model={byId.get(t.model ?? '') ?? { id: t.model ?? '', providers: [] }} />
+                      <span className="mono">{t.model}</span>
+                      {facts(t, pricing?.models[t.model ?? '']).map((f) => (
+                        <span key={f} className="msg-fact">
+                          {f}
+                        </span>
+                      ))}
+                      {t.role === 'assistant' && <CopyButton value={t.text} label="Copy reply" toastText="Reply copied" />}
+                    </div>
+                  )}
+                  <div className="msg-body">
+                    {t.role === 'error' && <Icon.Alert />}
+                    <span>{t.text}</span>
                   </div>
-                  <div className="msg-body">{t.text}</div>
                 </div>
               ))
             )}
@@ -135,57 +202,53 @@ export default function PlaygroundTab() {
               if (ready) send(prompt);
             }}
           >
-            <textarea
-              ref={inputRef}
-              className="inp"
-              placeholder={model ? `Message ${model}` : routing.isLoading ? 'Loading models…' : 'No models are on'}
-              value={prompt}
-              rows={1}
-              onChange={(e) => playground.set({ prompt: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  if (ready) send(prompt);
-                }
-              }}
-              aria-label="Message"
-              disabled={!model}
-            />
-            {busy ? (
-              <button type="button" className="btn btn-glass" aria-label="Stop" onClick={playground.stop}>
-                <Icon.Stop />
-              </button>
-            ) : (
-              <button type="submit" className="btn btn-primary" aria-label="Send" disabled={!prompt.trim() || !ready}>
-                <Icon.Send />
+            {narrow && entry && (
+              <button type="button" className="composer-model" onClick={() => setSettings(true)} aria-label={`Model ${model}, change model and system prompt`}>
+                <ModelTile model={entry} />
+                <span className="mono">{model}</span>
+                <Icon.ChevronDown />
               </button>
             )}
+            <div className="composer-line">
+              <textarea
+                ref={inputRef}
+                className="inp"
+                placeholder={model ? 'Write a message' : routing.isLoading ? 'Loading models…' : 'No models are on'}
+                value={prompt}
+                rows={1}
+                onChange={(e) => playground.set({ prompt: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    if (ready) send(prompt);
+                  }
+                }}
+                aria-label="Message"
+                disabled={!model}
+              />
+              {busy ? (
+                <button type="button" className="btn btn-glass" aria-label="Stop" onClick={playground.stop}>
+                  <Icon.Stop />
+                </button>
+              ) : (
+                <button type="submit" className="btn btn-primary" aria-label="Send" disabled={!prompt.trim() || !ready}>
+                  <Icon.Send />
+                </button>
+              )}
+            </div>
+            {!narrow && <p className="composer-hint">Enter sends, Shift+Enter starts a new line.</p>}
           </form>
         </div>
 
-        <aside className="glass panel stack" style={{ gap: 'var(--s-4)' }} aria-label="Request settings">
-          <SectionHeader Glyph={Icon.Settings} title="Request" />
-          <ModelPicker id="pg-model" label="Model" models={models} value={model} onChange={pick} />
-          {entry && (
-            <p className="hint">
-              {providerNames(entry)}
-              {entry.available === 0 && ' · no account is ready for it right now'}
-            </p>
-          )}
-          <div className="field">
-            <label htmlFor="pg-system">System prompt</label>
-            <textarea id="pg-system" className="inp" rows={4} placeholder="Optional" value={system} onChange={(e) => playground.set({ system: e.target.value })} />
-          </div>
-          <p className="hint">
-            Enter sends, Shift+Enter starts a new line.
-            {baseURL && (
-              <>
-                {' '}
-                Requests go to <span className="mono">{baseURL}</span>, like those from your tools.
-              </>
-            )}
-          </p>
-        </aside>
+        {narrow ? (
+          <Sheet open={settings} onRequestClose={() => setSettings(false)} title="Request">
+            {request}
+          </Sheet>
+        ) : (
+          <Panel id="request-title" title="Request">
+            {request}
+          </Panel>
+        )}
       </div>
     </section>
   );

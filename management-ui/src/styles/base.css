@@ -1,0 +1,233 @@
+/* ============================================================== ELEMENTS */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  overflow-x: clip;
+}
+html,
+body,
+#root {
+  min-height: 100%;
+}
+html {
+  scroll-padding-top: calc(var(--h-bar) + var(--s-4));
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font: var(--t-body);
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+button {
+  background: none;
+  border: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+button[aria-disabled='true'] {
+  cursor: default;
+}
+input,
+textarea {
+  caret-color: var(--ink);
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+/* A link inside a sentence is underlined; ink has no hue to tell it by. */
+p a,
+.panel-sub a,
+.notice-text a,
+.link {
+  text-decoration: underline;
+  text-decoration-color: var(--ctl);
+  text-underline-offset: 3px;
+}
+p a:hover,
+.panel-sub a:hover,
+.notice-text a:hover,
+.link:hover {
+  text-decoration-color: currentColor;
+}
+ul,
+ol {
+  list-style: none;
+}
+i,
+em {
+  font-style: normal;
+}
+b,
+strong {
+  font-weight: 500;
+}
+h1,
+h2,
+h3 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+h3 {
+  font: var(--t-body);
+  font-weight: 600;
+}
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+svg {
+  display: block;
+  flex: none;
+}
+kbd {
+  font: var(--t-caption);
+  color: var(--ink-3);
+}
+summary {
+  cursor: pointer;
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+
+::selection {
+  color: var(--on-action);
+  background: var(--action);
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* These take focus so that reading continues there; they are not controls. */
+.main:focus-visible,
+.sheet:focus-visible,
+.sheet-title:focus-visible,
+.popover:focus-visible {
+  outline: none;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+/* =============================================================== HELPERS */
+
+/** Text a machine reads: addresses, ids, keys, file names, code. */
+.mono {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.tnum,
+.num,
+td {
+  font-variant-numeric: tabular-nums;
+}
+.muted,
+.hint {
+  color: var(--ink-3);
+}
+.hint {
+  font: var(--t-small);
+}
+.small {
+  font: var(--t-small);
+  color: var(--ink-2);
+}
+.tone-warn {
+  color: var(--warn);
+}
+.tone-bad {
+  color: var(--bad);
+}
+.grow {
+  flex: 1 1 auto;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ================================================================ MOTION */
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes fill {
+  from {
+    width: 0;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    /* Not a tiny duration: that would give every element a transition, and what
+       just became visible could not take focus yet. */
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

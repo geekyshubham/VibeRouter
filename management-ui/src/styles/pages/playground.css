@@ -1,0 +1,190 @@
+/* Playground */
+.pg {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  align-items: start;
+  gap: var(--gap);
+}
+.chat {
+  display: flex;
+  flex-direction: column;
+  height: max(420px, calc(100dvh - 220px));
+}
+.chat-log {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--s-6);
+  min-height: 0;
+  padding: var(--pad);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.chat-empty {
+  max-width: 440px;
+  margin: auto;
+  font: var(--t-small);
+  color: var(--ink-3);
+  text-align: center;
+  text-wrap: pretty;
+}
+.chat-empty h3 {
+  margin-bottom: var(--s-1);
+  color: var(--ink);
+}
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s-2);
+  margin-top: var(--s-5);
+}
+.suggestions .chip {
+  border: 1px solid var(--line-strong);
+}
+.msg {
+  max-width: 72ch;
+}
+.msg.user {
+  align-self: flex-end;
+  max-width: min(72ch, 84%);
+}
+.msg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s-3);
+  min-height: 28px;
+  margin-bottom: var(--s-1);
+  font: var(--t-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.msg-meta .mono {
+  margin-left: -4px;
+  color: var(--ink-2);
+}
+.msg-meta .icon-btn {
+  width: 28px;
+  height: 28px;
+  margin-left: -4px;
+}
+.msg-body {
+  line-height: 22px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.msg.user .msg-body {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-panel);
+  background: var(--selected);
+}
+.msg.error .msg-body {
+  display: flex;
+  gap: var(--s-2);
+  color: var(--bad);
+}
+.msg.error svg {
+  margin-top: 3px;
+}
+.msg.pending .msg-body {
+  display: flex;
+  gap: 5px;
+  padding: var(--s-2) 0;
+}
+.msg.pending i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  animation: breathe 600ms ease-in-out infinite alternate;
+}
+.msg.pending i:nth-child(2) {
+  animation-delay: 150ms;
+}
+.msg.pending i:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+.composer {
+  flex: none;
+  padding: var(--s-3);
+  border-top: 1px solid var(--line);
+}
+.composer-line {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-2);
+}
+.composer textarea {
+  min-height: 40px;
+  max-height: 200px;
+  padding-block: 9px;
+  resize: none;
+}
+.composer .btn {
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+}
+/* The two icons are alone in their button. */
+.composer .btn > svg {
+  margin: 0;
+}
+.composer-hint {
+  margin: 6px 0 0 var(--s-3);
+  font: var(--t-caption);
+  color: var(--ink-3);
+}
+.composer-model {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  max-width: 100%;
+  min-height: 32px;
+  margin: -4px 0 var(--s-2);
+  padding: 0 6px;
+  border-radius: var(--r-ctl);
+}
+.composer-model:hover {
+  background: var(--hover);
+}
+.composer-model .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-model > svg {
+  color: var(--ink-3);
+}
+
+.pg-request {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+.pg-request .field + .hint {
+  margin-top: 6px;
+}
+.pg-request .mono {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1100px) {
+  .pg {
+    grid-template-columns: minmax(0, 1fr) 264px;
+  }
+}
+@media (max-width: 900px) {
+  .pg {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* One screen: the message field stays above the tab bar. */
+  .chat {
+    height: max(380px, calc(100dvh - 292px));
+  }
+  .msg.user {
+    max-width: 92%;
+  }
+}

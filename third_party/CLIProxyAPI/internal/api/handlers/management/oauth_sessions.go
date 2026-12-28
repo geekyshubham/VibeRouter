@@ -27,10 +27,23 @@ type oauthSession struct {
 	Provider  string
 	Status    string // what went wrong, in words for the user
 	Done      bool   // the account was saved
+	Account   *signedInAccount
 	CreatedAt time.Time
-	ExpiresAt time.Time
+	Deadline  time.Time // when the link or code stops working
+	ExpiresAt time.Time // when the session is forgotten
 	stop      context.CancelFunc
 }
+
+// signedInAccount says which account a sign-in added or renewed.
+type signedInAccount struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	Label    string `json:"label"`
+}
+
+// sessionGrace is how long a session outlives its code, so that the page asking for its status
+// is told that the code expired.
+const sessionGrace = time.Minute
 
 func (s oauthSession) pending() bool { return !s.Done && s.Status == "" }
 
@@ -65,15 +78,23 @@ func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
 	}
 }
 
-func (s *oauthSessionStore) Register(state, provider string) { s.register(state, provider, nil) }
+func (s *oauthSessionStore) Register(state, provider string) {
+	s.register(state, provider, time.Time{}, nil)
+}
 
-func (s *oauthSessionStore) register(state, provider string, stop context.CancelFunc) {
+// register records a waiting sign-in whose link or code works until deadline. It is kept at
+// least for the usual time, because setting up the account follows after the approval.
+func (s *oauthSessionStore) register(state, provider string, deadline time.Time, stop context.CancelFunc) {
 	state = strings.TrimSpace(state)
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if state == "" || provider == "" {
 		return
 	}
 	now := time.Now()
+	expires := now.Add(s.ttl)
+	if late := deadline.Add(sessionGrace); late.After(expires) {
+		expires = late
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -83,7 +104,8 @@ func (s *oauthSessionStore) register(state, provider string, stop context.Cancel
 		Provider:  provider,
 		Status:    "",
 		CreatedAt: now,
-		ExpiresAt: now.Add(s.ttl),
+		Deadline:  deadline,
+		ExpiresAt: expires,
 		stop:      stop,
 	}
 }
@@ -129,7 +151,9 @@ func (s *oauthSessionStore) SetError(state, message string) {
 
 // Complete records that the account was saved. The session is kept for a while so that the
 // page asking for its status gets that answer.
-func (s *oauthSessionStore) Complete(state string) {
+func (s *oauthSessionStore) Complete(state string) { s.complete(state, nil) }
+
+func (s *oauthSessionStore) complete(state string, account *signedInAccount) {
 	state = strings.TrimSpace(state)
 	if state == "" {
 		return
@@ -145,7 +169,7 @@ func (s *oauthSessionStore) Complete(state string) {
 		return
 	}
 	session.end()
-	session.Done = true
+	session.Done, session.Account = true, account
 	session.Status = ""
 	session.ExpiresAt = now.Add(s.ttl)
 	s.sessions[state] = session

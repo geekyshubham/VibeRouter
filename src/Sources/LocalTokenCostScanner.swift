@@ -674,8 +674,9 @@ enum LocalTokenCostScanner {
         struct Line {
             let providerID: String
             let model: String
-            let rate: TokenPricingCatalog.Rate?
-            let thresholds: [Int]
+            let prices: TokenPricingCatalog.PriceList
+            /// Long-prompt thresholds in each period of `prices`.
+            let thresholds: [[Int]]
         }
         var lines: [Line] = []
         var lineIDs: [String: Int] = [:]
@@ -686,9 +687,10 @@ enum LocalTokenCostScanner {
             let model = normalizeModel(rawModel) ?? rawModel
             let id = "\(owner)\n\(model)"
             if let known = lineIDs[id] { return known }
-            let rate = TokenPricingCatalog.knownRate(forModel: model)
+            let prices = TokenPricingCatalog.priceList(forModel: model)
             lines.append(Line(
-                providerID: owner, model: model, rate: rate, thresholds: rate?.longContextTiers.map(\.thresholdTokens) ?? []
+                providerID: owner, model: model, prices: prices,
+                thresholds: (0...prices.earlier.count).map { prices.rate(inPeriod: $0)?.longContextTiers.map(\.thresholdTokens) ?? [] }
             ))
             lineIDs[id] = lines.count - 1
             return lines.count - 1
@@ -734,10 +736,11 @@ enum LocalTokenCostScanner {
         struct PriceKey: Hashable, Comparable {
             let day: Int
             let line: Int
+            let period: Int
             let tier: Int
             let billing: UInt8
             static func < (a: PriceKey, b: PriceKey) -> Bool {
-                (a.day, a.line, a.tier, a.billing) < (b.day, b.line, b.tier, b.billing)
+                (a.day, a.line, a.period, a.tier, a.billing) < (b.day, b.line, b.period, b.tier, b.billing)
             }
         }
         var counts: [PriceKey: PricedCounts] = [:]
@@ -751,8 +754,9 @@ enum LocalTokenCostScanner {
                 dayOfQuarter[quarter] = day
             }
             let prompt = row.promptTokens
-            let tier = lines[line].thresholds.reduce(0) { prompt > $1 ? $0 + 1 : $0 }
-            counts[PriceKey(day: day, line: line, tier: tier, billing: row.billing), default: PricedCounts()].add(row)
+            let period = lines[line].prices.period(at: Date(timeIntervalSince1970: TimeInterval(row.time)))
+            let tier = lines[line].thresholds[period].reduce(0) { prompt > $1 ? $0 + 1 : $0 }
+            counts[PriceKey(day: day, line: line, period: period, tier: tier, billing: row.billing), default: PricedCounts()].add(row)
 
             let owner = lines[line].providerID
             if owner != providerID {
@@ -765,14 +769,14 @@ enum LocalTokenCostScanner {
             guard let sum = counts[key] else { continue }
             let line = lines[key.line]
             var cost = 0.0
-            if let rate = line.rate {
+            if let rate = line.prices.rate(inPeriod: key.period) {
                 cost = rate.costUSD(
                     input: sum.input,
                     output: sum.output,
                     cacheRead: sum.cacheRead,
                     cacheWrite: sum.cacheWrite5m,
                     cacheWrite1h: sum.cacheWrite1h,
-                    promptTokens: key.tier == 0 ? nil : line.thresholds[key.tier - 1] + 1
+                    promptTokens: key.tier == 0 ? nil : line.thresholds[key.period][key.tier - 1] + 1
                 )
                 cost *= TokenPricingCatalog.multiplier(
                     for: TokenPricingCatalog.Billing(code: key.billing),

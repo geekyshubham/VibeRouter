@@ -116,11 +116,13 @@ export function registerAuthErrorHandler(fn: () => void): void {
 
 type Method = 'GET' | 'PUT' | 'POST' | 'DELETE' | 'PATCH';
 
-async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+/** `json` is a body that is JSON text already, sent as it is. */
+async function request<T>(method: Method, path: string, body?: unknown, json?: string): Promise<T> {
   const headers: Record<string, string> = {};
   // An empty Bearer header counts as a failed sign-in, and too many of those ban this computer.
   if (credential) headers.Authorization = `Bearer ${credential}`;
-  if (body !== undefined) {
+  const payload = json ?? (body !== undefined ? JSON.stringify(body) : undefined);
+  if (payload !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
 
@@ -129,7 +131,7 @@ async function request<T>(method: Method, path: string, body?: unknown): Promise
     res = await fetch(`${BASE}${API_PREFIX}${path}`, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: payload,
     });
   } catch {
     throw new NetworkError();
@@ -170,6 +172,7 @@ export const apiClient = {
   get: <T>(path: string) => request<T>('GET', path),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body ?? {}),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
+  postText: <T>(path: string, json: string) => request<T>('POST', path, undefined, json),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body ?? {}),
   del: <T>(path: string) => request<T>('DELETE', path),
 };

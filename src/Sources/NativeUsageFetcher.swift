@@ -655,8 +655,11 @@ enum NativeUsageFetcher {
         switch plan.lowercased() {
         case "enterprise": return 100
         case "business": return 90
+        case "self_serve_business_prolite": return 84
+        case "self_serve_business_usage_based": return 82
         case "team": return 80
         case "edu", "education": return 70
+        case "promax": return 65
         case "pro": return 60
         case "prolite": return 55
         case "plus": return 50
@@ -1263,7 +1266,7 @@ enum NativeUsageFetcher {
             let resetBank = !hasLimits ? nil : await HourlyUsageDetails.shared.value("claude-resets:" + authAccountID) {
                 await RateLimitResetService.fetchClaudeBank(accessToken: accessToken)
             }
-            // Profile names the live plan (Max 20x, Team 5x…); fall back to stored fields.
+            // Profile names the live plan (Ultra, Team Premium…); fall back to stored fields.
             let profilePlan = !hasLimits ? nil : await HourlyUsageDetails.shared.value("claude-plan:" + authAccountID) {
                 await fetchClaudeProfilePlan(accessToken: accessToken)
             }

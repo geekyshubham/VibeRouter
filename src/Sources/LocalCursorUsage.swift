@@ -19,7 +19,8 @@ enum LocalCursorUsage {
                 model: model,
                 uncachedInput: uncachedInput,
                 cacheRead: cacheRead,
-                output: output
+                output: output,
+                day: timestamp
             )
         }
     }

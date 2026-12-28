@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import './styles/app.css';
 
 import App from './App';
+import TooltipLayer from './components/Tooltip';
 import { OnlineProvider } from './context/OnlineContext';
 import { ToastProvider } from './context/ToastContext';
 import { ConfirmProvider } from './context/ConfirmContext';
@@ -45,6 +46,7 @@ createRoot(rootEl).render(
               <PaletteProvider>
                 <AuthProvider>
                   <App />
+                  <TooltipLayer />
                 </AuthProvider>
               </PaletteProvider>
             </ConfirmProvider>

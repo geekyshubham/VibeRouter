@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import Icon from '../../lib/icons';
+import Notice from '../Notice';
 
 export default function OfflineBanner() {
   const qc = useQueryClient();
@@ -11,15 +12,18 @@ export default function OfflineBanner() {
     return () => clearInterval(timer);
   }, [qc]);
   return (
-    <div className="banner" role="alert">
-      <Icon.WifiOff />
-      <span>
-        The proxy is not running, so this page may be out of date and changes will not save. Start VibeRouter; the page reconnects by itself.
-      </span>
-      <button className="btn btn-glass btn-sm" onClick={() => qc.invalidateQueries()}>
-        <Icon.Refresh />
-        Retry
-      </button>
-    </div>
+    <Notice
+      tone="warn"
+      icon={Icon.WifiOff}
+      role="alert"
+      className="banner"
+      action={
+        <button className="btn btn-glass btn-sm" onClick={() => qc.invalidateQueries()}>
+          Retry
+        </button>
+      }
+    >
+      The proxy is not running, so this page may be out of date and changes will not save. Start VibeRouter; the page reconnects by itself.
+    </Notice>
   );
 }

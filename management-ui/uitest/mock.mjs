@@ -2,71 +2,45 @@
    mock — a pretend VibeRouter for the UI tests. It answers inside the browser
    through Playwright routes, so no test ever reaches a real proxy: the built
    page and every API answer come from here, and anything else is aborted and
-   reported. All names, keys and usage are made up.
+   reported. The data is in fixtures.mjs.
+
+   new Backend()                       4 accounts, a Mac
+   new Backend({ scale: 'large' })     20 accounts, 320 models; also 'empty', 'pi', 'live'
+   new Backend({ old: true })          answers 404 to everything in section 5 of
+                                       the console spec, like an earlier backend
+   CONSOLE_DIST=dist-p3 tests the page in management-ui/dist-p3 instead of dist.
    ========================================================================== */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CLIENT, ORIGIN, REMOTE_ORIGIN, account, at, fixture, localDay, usageDay, usageSummary } from './fixtures.mjs';
 
-export const ORIGIN = 'http://localhost:58318';
-export const CLIENT = 'http://localhost:58317';
+export { CLIENT, ORIGIN, REMOTE_ORIGIN, localDay };
 export const APP_KEY = `vr-${'0123456789abcdef'.repeat(4)}`;
 export const MGMT_KEY = 'test-management-key';
 const TOKEN = 'vrs_test-session';
-const PAGE = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8');
+export const DIST = resolve(fileURLToPath(new URL('..', import.meta.url)), process.env.CONSOLE_DIST || 'dist');
+const PAGE = readFileSync(resolve(DIST, 'index.html'), 'utf8');
+
+/** Endpoints that an earlier backend does not have. */
+const NEW = /^\/(usage\/|usage$|pricing|quota|providers|provider-status|device-sign-in|auth-files\/refresh|console-settings|openai-compatibility\/models)/;
 
 /** What the backend sends with the page (console_page.go), so a test fails when the page needs more than that. */
 const scripts = [...PAGE.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`);
 const policy = (client) =>
   ["default-src 'none'", `script-src ${scripts.join(' ')}`, "style-src 'unsafe-inline'", "img-src 'self' data:", 'font-src data:', `connect-src 'self' ${client}`, "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"].join('; ');
 
-const localDay = (offset = 0) => {
-  const d = new Date();
-  d.setDate(d.getDate() + offset);
-  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
-};
-export { localDay };
-
 const mask = (key) => (key.length >= 16 ? `${key.slice(0, 4)}...${key.slice(-4)}` : `...${key.slice(-2)}`);
 
-function buckets(success, failed) {
-  return Array.from({ length: 20 }, (_, i) => {
-    const at = (m) => `${String(8 + Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-    return { time: `${at(i * 10)}-${at(i * 10 + 10)}`, success: i % 3 ? success : 0, failed: i % 7 === 5 ? failed : 0 };
-  });
-}
-
-function account(name, provider, label, extra = {}) {
-  const now = new Date(Date.now() - 12 * 60_000).toISOString();
-  return {
-    auth_index: name, id: name, name, label, provider, type: provider, path: `/Users/example/.cli-proxy-api/${name}`,
-    status: 'active', status_message: '', disabled: false, unavailable: false, failed: 2, success: 40, size: 900, source: 'file',
-    runtime_only: false, created_at: now, updated_at: now, modtime: now, recent_requests: buckets(6, 2), ...extra,
-  };
-}
-
-const model = (id, providers, extra = {}) => ({
-  id, display_name: '', owned_by: providers[0], providers, available: 2, disabled: false, priority: 0, prioritized: false, ...extra,
-});
-
-function usageDay(date) {
-  const row = (providerID, providerName, name, totalVolume, estimatedCostUSD, requestCount, volumeUnit = 'tokens') => ({
-    providerID, providerName, model: name, totalVolume, volumeUnit, estimatedCostUSD, requestCount,
-  });
-  const models = [
-    row('claude', 'Claude', 'claude-opus-5-5', 1_200_000, 12.5, 80),
-    row('claude', 'Claude', 'claude-sonnet-5-5', 800_000, 3.25, 60),
-    row('codex', 'Codex', 'gpt-6-sol', 400_000, 1.75, 20),
-    row('kiro', 'Kiro CLI', '=claude, "quoted"', 1500, 0.04, 2, 'credits'),
-  ];
-  return {
-    date, totalTokens: 2_400_000, totalEstimatedTokens: 5000, totalCostUSD: 17.54, totalRequests: 162, models,
-    providers: [
-      { providerID: 'claude', providerName: 'Claude', totalVolume: 2_000_000, volumeUnit: 'tokens', estimatedCostUSD: 15.75, requestCount: 140, fidelity: 'exact', costShare: 0.9 },
-      { providerID: 'codex', providerName: 'Codex', totalVolume: 400_000, volumeUnit: 'tokens', estimatedCostUSD: 1.75, requestCount: 20, fidelity: 'exact', costShare: 0.1 },
-    ],
-    caveats: [], empty: false,
-    availableDays: [localDay(-9), localDay(-2), localDay(-1), localDay()], earliestDay: localDay(-9), latestDay: localDay(),
-  };
+/** A body that is not JSON, such as an uploaded file, stays as it came. */
+function json(text) {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
 }
 
 const ERROR_LOG = `=== REQUEST INFO ===
@@ -89,7 +63,9 @@ Content-Type: application/json
 `;
 
 export class Backend {
-  constructor() {
+  constructor({ scale = 'normal', old = false } = {}) {
+    const set = fixture(scale);
+    this.old = old;
     this.errorLog = ERROR_LOG;
     this.down = false;
     /** "METHOD /path" → { status, body, delay }: answers that replace the normal one. */
@@ -100,34 +76,34 @@ export class Backend {
     this.unmocked = [];
     this.tickets = new Set(['good-ticket']);
     this.sessions = new Set([TOKEN]);
-    this.client = { client_base_url: CLIENT, client_port_ok: true, version: '1.5.0', platform: 'darwin' };
-    this.accounts = [
-      account('claude-one@example.com.json', 'claude', 'one@example.com'),
-      account('claude-two@example.com.json', 'claude', 'two@example.com', {
-        status: 'error', unavailable: true, status_message: '{"error":{"message":"invalid_grant","type":"authentication_error"}}',
-      }),
-      account('codex-team@example.com.json', 'codex', 'team@example.com', { status: 'error', unavailable: true, status_message: '{"code":429,"status":"RESOURCE_EXHAUSTED quota"}' }),
-      account('antigravity-dev@example.com.json', 'antigravity', 'dev@example.com', { disabled: true, status: 'disabled' }),
-    ];
-    this.models = [
-      model('aion-2.0', ['openrouter']),
-      model('claude-opus-5-5', ['claude', 'antigravity'], { display_name: 'Claude Opus 5.5' }),
-      model('claude-opus-4-1-20250805', ['claude'], { disabled: true }),
-      model('claude-sonnet-5-5', ['claude'], { display_name: 'Claude Sonnet 5.5' }),
-      model('claude-sonnet-5', ['claude'], { display_name: 'Claude Sonnet 5' }),
-      model('gemini-3.8-flash-high', ['antigravity'], { available: 0 }),
-      model('glm-5.3-flash', ['opencode-go']),
-      model('gpt-6-sol', ['codex'], { display_name: 'GPT 6.0 Sol' }),
-      model('gpt-5.5', ['codex']),
-      model('kiro/claude-opus-5.5', ['claude']),
-      ...Array.from({ length: 30 }, (_, i) => model(`example-model-${i + 1}`, ['openrouter'], { disabled: i % 4 === 0 })),
-    ];
-    this.chain = ['gpt-6-sol', 'glm-5.3-flash', 'gemini-3.8-flash-high'];
-    this.failover = true;
+    // The fixture's parts, each free for a test to change. See fixtures.mjs.
+    this.client = set.client;
+    this.accounts = set.accounts;
+    this.models = set.models;
+    this.quota = set.quota;
+    /** A check is running: the console asks again every 2 seconds. */
+    this.checking = false;
+    this.forecast = set.forecast;
+    this.services = set.services;
+    this.compat = set.compat;
+    /** Requests of the providers' API keys: "opencode-go-1" → { success, failed, recent_requests }. */
+    this.keyUsage = set.keyUsage ?? {};
+    this.pricing = set.pricing;
+    this.settings = set.settings;
+    this.requests = set.requests;
+    /** Days with recorded usage: through VibeRouter, and in the Mac app's history. */
+    this.days = set.days;
+    this.deviceDays = set.deviceDays;
+    /** Provider ids that are switched off as a whole. */
+    this.providersOff = new Set();
+    /** The account a finished sign-in adds (oauth = 'ok'). */
+    this.signedIn = { name: 'claude-new@example.com.json', provider: 'claude', label: 'new@example.com' };
     this.accessKeys = [APP_KEY];
     this.providerKeys = { 'claude-api-key': [{ 'api-key': 'sk-ant-example-0001-abcd', 'base-url': '' }], 'codex-api-key': [], 'gemini-api-key': [], 'vertex-api-key': [] };
     this.config = { debug: false, 'request-log': false, 'logging-to-file': true, 'request-retry': 3, 'proxy-url': '', routing: { strategy: 'round-robin' } };
+    /** What GET /get-auth-status says: wait, ok, error or unknown. */
     this.oauth = 'wait';
+    this.signInExpires = at(14 * 60_000 + 12_000);
     this.logLines = [
       '[2026-12-21 23:59:58] [a1b2] [info ] [server.go:10] proxy started',
       ...Array.from({ length: 30 }, (_, i) => `[2026-12-22 10:${String(i).padStart(2, '0')}:00] [a1b2] [${['info ', 'warn ', 'error', 'debug'][i % 4]}] [server.go:${i}] example event ${i}`),
@@ -154,8 +130,12 @@ export class Backend {
     const send = (body, status = 200, headers = {}) =>
       route.fulfill({ status, headers, contentType: typeof body === 'string' ? 'text/plain' : 'application/json', body: typeof body === 'string' ? body : JSON.stringify(body) });
 
-    if (url.origin === ORIGIN && method === 'GET' && url.pathname === '/management.html') return route.fulfill({ contentType: 'text/html', body: PAGE, headers: { 'Content-Security-Policy': policy(this.client.client_base_url) } });
-    if (url.origin === CLIENT && url.pathname === '/v1/chat/completions') {
+    const consoleOrigin = url.origin === ORIGIN || url.origin === REMOTE_ORIGIN;
+    if (consoleOrigin && method === 'GET' && url.pathname === '/management.html') return route.fulfill({ contentType: 'text/html', body: PAGE, headers: { 'Content-Security-Policy': policy(this.client.client_base_url) } });
+    // The component gallery, built by uitest/gallery/build.mjs.
+    const gallery = resolve(DIST, 'gallery/index.html');
+    if (consoleOrigin && url.pathname === '/gallery.html' && existsSync(gallery)) return route.fulfill({ contentType: 'text/html', body: readFileSync(gallery, 'utf8') });
+    if ((consoleOrigin || url.origin === CLIENT) && url.pathname === '/v1/chat/completions') {
       const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
       this.writes.push({ method, path: 'CLIENT/v1/chat/completions', query: {}, body: request.postDataJSON(), headers: request.headers() });
@@ -163,7 +143,7 @@ export class Backend {
       return send(this.reply.body, this.reply.status, cors);
     }
     const prefix = '/v0/management';
-    if (url.origin !== ORIGIN || !url.pathname.startsWith(prefix)) {
+    if (!consoleOrigin || !url.pathname.startsWith(prefix)) {
       this.unmocked.push(`${method} ${url.href}`);
       return route.abort();
     }
@@ -171,7 +151,7 @@ export class Backend {
     const path = url.pathname.slice(prefix.length);
     const query = Object.fromEntries(url.searchParams);
     const text = request.postData();
-    const body = text ? JSON.parse(text) : undefined;
+    const body = json(text);
     if (method === 'GET') this.reads.push(path);
     else this.writes.push({ method, path, query, body, headers: request.headers() });
 
@@ -180,13 +160,15 @@ export class Backend {
     if (replaced?.abort) return route.abort('connectionrefused');
     if (replaced?.status) return send(replaced.body ?? {}, replaced.status);
 
-    if (path === '/auth-mode') return send({ local: true });
+    if (path === '/auth-mode') return send({ local: true, ...(this.old ? {} : { app: this.client.app }) });
     if (path === '/session' && method === 'POST') {
       if (!this.tickets.delete(body.ticket)) return send({ error: 'This sign-in link has expired. Open the console from VibeRouter again.' }, 401);
       return send({ token: TOKEN, expires_at: new Date(Date.now() + 12 * 3600_000).toISOString() });
     }
     const bearer = (request.headers().authorization ?? '').replace('Bearer ', '');
     if (bearer !== MGMT_KEY && !this.sessions.has(bearer)) return send({ error: 'Your console session has ended. Open the console from VibeRouter again.' }, 401);
+
+    if (this.old && NEW.test(path)) return send('404 page not found', 404);
 
     const answer = this.#api(method, path, query, body);
     if (answer === undefined) {
@@ -196,25 +178,76 @@ export class Backend {
     return typeof answer.status === 'number' ? send(answer.body, answer.status) : send(answer);
   }
 
+  /** An account that was just switched on or off, or removed, changes its limits too. */
+  #quota() {
+    return this.quota.flatMap((q) => {
+      // Limits of an API key: it belongs to a provider and not to a file.
+      if (this.compat.some((p) => p.name === q.name)) return this.compat.some((p) => p.name === q.name && !p.disabled) ? [q] : [];
+      const file = this.accounts.find((a) => a.name === q.name);
+      return file ? [file.disabled ? { ...q, state: 'off', headline: null, windows: [], groups: [] } : q] : [];
+    });
+  }
+
+  #providers() {
+    const groups = new Map();
+    for (const a of this.accounts.filter((x) => x.provider !== 'openai-compat')) groups.set(a.provider, [...(groups.get(a.provider) ?? []), a]);
+    return [
+      ...[...groups].map(([id, list]) => ({ id, label: id, kind: 'account', accounts: list.length, ready: list.filter((a) => !a.disabled && !a.unavailable).length, disabled: this.providersOff.has(id) })),
+      ...this.compat.map((p) => ({ id: p.name, label: p.name, kind: 'compatible', accounts: p['api-key-entries']?.length ?? 0, ready: p.disabled ? 0 : (p['api-key-entries']?.length ?? 0), disabled: p.disabled })),
+    ];
+  }
+
   #api(method, path, query, body) {
     const ok = { status: 'ok' };
     if (method === 'GET') {
       if (path === '/config') return this.config;
-      if (path === '/client-info') return this.client;
+      if (path === '/client-info') {
+        const { public_base_url: _p, hostname: _h, started_at: _s, app: _a, ...before } = this.client;
+        return this.old ? before : this.client;
+      }
       if (path === '/auth-files') return { files: this.accounts };
+      if (path === '/api-key-usage') {
+        const none = { success: 0, failed: 0, recent_requests: [] };
+        return Object.fromEntries(this.compat.filter((p) => !p.disabled).map((p) => [p.name, Object.fromEntries((p['api-key-entries'] ?? []).map((e, i) => [`${p['base-url']}|${mask(e['api-key'])}`, this.keyUsage[`${p.name}-${i + 1}`] ?? none]))]));
+      }
       if (path === '/api-keys') return { 'api-keys': this.accessKeys };
+      if (path === '/auth-files/models') return { models: this.models.filter((m) => m.providers.includes(this.accounts.find((a) => a.name === query.name)?.provider)).map(({ id, display_name }) => ({ id, display_name })) };
       if (path === '/openai-compatibility') {
-        return { 'openai-compatibility': [{ name: 'opencode-go', 'base-url': 'https://api.example.com/v1', disabled: false, 'api-key-entries': [], models: [{ name: 'glm-5.3-flash', alias: 'glm-5.3-flash' }] }] };
+        return { 'openai-compatibility': this.compat.map((p) => ({ ...p, 'api-key-entries': (p['api-key-entries'] ?? []).map((e, i) => ({ ...e, 'api-key': mask(e['api-key']), 'auth-index': `${p.name}-${i + 1}` })) })) };
       }
       if (path === '/routing/models') {
-        return { models: this.models, 'model-priority': this.chain, 'disabled-models': this.models.filter((m) => m.disabled).map((m) => m.id), 'model-failover': this.failover };
+        return { models: this.models, 'disabled-models': this.models.filter((m) => m.disabled).map((m) => m.id) };
       }
-      if (path === '/usage-daily') return usageDay(query.date);
+      if (path === '/usage-daily') return usageDay(query.date, this.days);
+      if (path === '/usage/summary') {
+        if (query.from > query.to) return { status: 400, body: { error: 'Choose a start day before the end day.' } };
+        return usageSummary(query, this, this.settings.usage_recording);
+      }
+      if (path === '/usage/rows') {
+        const days = query.source === 'device' ? this.deviceDays : this.days;
+        return { days: days.filter((d) => d >= query.from && d <= query.to).map((date) => ({ date, models: usageDay(date, days).models })) };
+      }
+      if (path === '/usage/requests') return { requests: this.requests.slice(0, Number(query.limit ?? 50)) };
+      if (path === '/pricing') return this.pricing;
+      if (path === '/quota') return { generated_at: at(), checking: this.checking, interval_minutes: this.settings.limits_refresh_minutes, accounts: this.#quota() };
+      if (path === '/quota/forecast') return { generated_at: at(), horizon_days: 7, providers: this.forecast };
+      if (path === '/providers') return { providers: this.#providers() };
+      if (path === '/provider-status') return { checked_at: at(-3 * 60_000), providers: this.services };
+      if (path === '/console-settings') return this.settings;
+      if (path === '/latest-version') return { 'latest-version': 'v1.5.1' };
       if (path === '/logs') return { lines: this.logLines, 'line-count': this.logLines.length, 'latest-timestamp': 0 };
       if (path === '/request-error-logs') return { files: this.errorLogs };
       if (path.startsWith('/request-error-logs/')) return this.errorLog;
+      if (path === '/kimi-auth-url') return { status: 'ok', url: 'https://login.example.com/device?code=KMXR-2210', state: 'test-state', ...(this.old ? {} : { user_code: 'KMXR-2210', expires_at: this.signInExpires }) };
       if (path.endsWith('-auth-url')) return { status: 'ok', url: 'https://login.example.com/authorize?state=test-state', state: 'test-state' };
-      if (path === '/get-auth-status') return { status: this.oauth };
+      if (path === '/get-auth-status') {
+        if (this.old || this.oauth === 'unknown') return { status: this.oauth };
+        if (this.oauth === 'wait') return { status: 'wait', expires_at: this.signInExpires };
+        if (this.oauth !== 'ok') return { status: this.oauth, error: 'The provider did not finish the sign-in.' };
+        const { name, provider, label } = this.signedIn;
+        if (!this.accounts.some((a) => a.name === name)) this.accounts = [...this.accounts, account(name, provider, label)];
+        return { status: 'ok', account: this.signedIn };
+      }
       const field = path.slice(1);
       if (this.providerKeys[field]) return { [field]: this.providerKeys[field].map((e) => ({ ...e, 'api-key': mask(e['api-key']) })) };
       return undefined;
@@ -248,6 +281,66 @@ export class Backend {
       case 'PATCH /auth-files/status':
         this.accounts = this.accounts.map((a) => (a.name === body.name ? { ...a, disabled: body.disabled, status: body.disabled ? 'disabled' : 'active' } : a));
         return ok;
+      case 'PATCH /auth-files/fields': {
+        const nickname = body.nickname?.trim().slice(0, 60);
+        this.accounts = this.accounts.map((a) => (a.name === body.name ? { ...a, nickname: nickname || undefined } : a));
+        return ok;
+      }
+      case 'POST /auth-files/refresh':
+        if (!this.accounts.find((a) => a.name === body.name)?.can_refresh) return { status: 409, body: { error: 'This sign-in cannot be renewed. Sign in again.' } };
+        this.accounts = this.accounts.map((a) => (a.name === body.name ? { ...a, status: 'active', unavailable: false, status_message: '', modtime: at(), updated_at: at() } : a));
+        return { status: 'ok', renewed_at: at() };
+      case 'POST /auth-files':
+        if (!body?.type) return { status: 400, body: { error: 'This is not a sign-in file.' } };
+        this.accounts = [...this.accounts.filter((a) => a.name !== query.name), account(query.name, body.type, body.email ?? query.name)];
+        return ok;
+      case 'POST /device-sign-in': {
+        const kiro = body.provider === 'kiro';
+        if (kiro && body.method === 'organization' && !/^https:\/\//.test(body.start_url ?? '')) return { status: 400, body: { error: 'The start URL must begin with https.' } };
+        return { status: 'ok', state: 'test-state', url: kiro ? 'https://device.example.com/?user_code=WDJB-MJHT' : 'https://auth.example.com/codex/device', user_code: 'WDJB-MJHT', url_has_code: kiro, expires_at: this.signInExpires };
+      }
+      case 'POST /quota/refresh':
+        this.quota = this.quota.map((q) => (q.checked_at && q.state !== 'off' && (!body?.auth_index || body.auth_index === q.auth_index) ? { ...q, state: q.state === 'stale' ? 'ok' : q.state, checked_at: at() } : q));
+        return { status: 202, body: ok };
+      case 'POST /quota/start':
+      case 'POST /quota/use-reset': {
+        const q = this.quota.find((one) => one.auth_index === body?.auth_index);
+        if (!q) return { status: 404, body: { error: 'That account is gone.' } };
+        const starting = path === '/quota/start';
+        if (starting ? !q.start?.can_start : !q.saved_resets?.available) return { status: 409, body: { error: 'There is nothing to use.' } };
+        const change = starting
+          ? { start: { ...q.start, can_start: false, last: { at: at(), ok: true, auto: false, message: '' } } }
+          : { saved_resets: { ...q.saved_resets, available: q.saved_resets.available - 1 } };
+        this.quota = this.quota.map((one) => (one === q ? { ...one, ...change } : one));
+        return { status: 'ok', message: starting ? 'Codex answered, so the 5-hour limit is counting now.' : 'Reset used. The limit is empty again.' };
+      }
+      case 'PATCH /providers/status':
+        if (!this.#providers().some((p) => p.id === body.provider)) return { status: 404, body: { error: 'That provider is not known.' } };
+        this.providersOff[body.disabled ? 'add' : 'delete'](body.provider);
+        this.compat = this.compat.map((p) => (p.name === body.provider ? { ...p, disabled: body.disabled } : p));
+        return ok;
+      case 'POST /pricing/refresh':
+        this.pricing = { ...this.pricing, updated_at: at() };
+        return this.pricing;
+      case 'DELETE /usage':
+        this.days = [];
+        this.settings = { ...this.settings, usage_bytes: 0 };
+        return ok;
+      case 'PATCH /console-settings':
+        this.settings = { ...this.settings, ...body };
+        return this.settings;
+      case 'POST /openai-compatibility/models':
+        return { models: ['example/coder-large', 'example/coder-small', 'example/chat'] };
+      case 'POST /openai-compatibility':
+        if (this.compat.some((p) => p.name === body.name)) return { status: 409, body: { error: 'A provider with this name is already saved.' } };
+        this.compat = [...this.compat, { name: body.name, 'base-url': body['base-url'], disabled: false, 'api-key-entries': [{ 'api-key': body['api-key'] }], models: body.models }];
+        return ok;
+      case 'PATCH /openai-compatibility':
+        this.compat = this.compat.map((p) => (p.name === body.name ? { ...p, ...body.value } : p));
+        return ok;
+      case 'DELETE /openai-compatibility':
+        this.compat = this.compat.filter((p) => p.name !== query.name);
+        return ok;
       case 'DELETE /auth-files':
         this.accounts = this.accounts.filter((a) => a.name !== query.name);
         return ok;
@@ -256,12 +349,6 @@ export class Backend {
         this.models = this.models.map((m) => (ids.includes(m.id) ? { ...m, disabled: body.disabled } : m));
         return ok;
       }
-      case 'PUT /routing/model-priority':
-        this.chain = body.value;
-        return ok;
-      case 'PATCH /routing/model-failover':
-        this.failover = body.value;
-        return ok;
       case 'PATCH /routing/strategy':
         this.config = { ...this.config, routing: { strategy: body.value } };
         return ok;

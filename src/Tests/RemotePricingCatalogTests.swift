@@ -187,7 +187,8 @@ final class RemotePricingCatalogTests: XCTestCase {
             "gpt-5-6-luna": TokenPricingCatalog.Rate(inputPerMTok: 0.21, outputPerMTok: 1.3, cacheReadPerMTok: 0.021),
             "auto": TokenPricingCatalog.Rate(inputPerMTok: 0.85, outputPerMTok: 1.55, cacheReadPerMTok: 0.085),
         ])
-        XCTAssertEqual(TokenPricingCatalog.rate(forModel: "gemini-3.8-flash-exp-a").inputPerMTok, 0.8)
+        let in2027 = Date(timeIntervalSince1970: 1_800_000_000) // the built-in price wins until then
+        XCTAssertEqual(TokenPricingCatalog.rate(forModel: "gemini-3.8-flash-exp-a", at: in2027).inputPerMTok, 0.8)
         XCTAssertEqual(TokenPricingCatalog.rate(forModel: "gpt-5.6-luna-max").inputPerMTok, 0.21)
         XCTAssertEqual(TokenPricingCatalog.rate(forModel: "cursor-auto").inputPerMTok, 1.25,
                        "cursor-auto must not use the feed's generic 'auto' key")

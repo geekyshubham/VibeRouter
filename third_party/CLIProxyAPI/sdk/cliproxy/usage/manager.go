@@ -54,6 +54,13 @@ type Detail struct {
 	CacheReadTokens     int64
 	CacheCreationTokens int64
 	TotalTokens         int64
+	// CacheCreation1hTokens is the part of CacheCreationTokens written for one hour, which costs more.
+	CacheCreation1hTokens int64
+	// ImageOutputTokens is the part of OutputTokens that is images, which costs more. Nil when the
+	// provider did not split its output.
+	ImageOutputTokens *int64
+	// Speed is the processing speed Claude billed, such as "fast".
+	Speed string
 }
 
 type requestedModelAliasContextKey struct{}
@@ -167,6 +174,7 @@ type Manager struct {
 	once     sync.Once
 	stopOnce sync.Once
 	cancel   context.CancelFunc
+	drained  chan struct{} // closed when the dispatcher has delivered the last record
 
 	mu     sync.Mutex
 	cond   *sync.Cond
@@ -179,7 +187,7 @@ type Manager struct {
 
 // NewManager constructs a manager with a buffered queue.
 func NewManager(buffer int) *Manager {
-	m := &Manager{}
+	m := &Manager{drained: make(chan struct{})}
 	m.cond = sync.NewCond(&m.mu)
 	return m
 }
@@ -195,11 +203,17 @@ func (m *Manager) Start(ctx context.Context) {
 		}
 		var workerCtx context.Context
 		workerCtx, m.cancel = context.WithCancel(ctx)
-		go m.run(workerCtx)
+		go func() {
+			defer close(m.drained)
+			m.run(workerCtx)
+		}()
 	})
 }
 
-// Stop stops the dispatcher and drains the queue.
+// drainLimit is how long Stop waits for plugins that are slow or stuck.
+const drainLimit = 5 * time.Second
+
+// Stop stops the dispatcher and waits until the queue is drained, for a few seconds at most.
 func (m *Manager) Stop() {
 	if m == nil {
 		return
@@ -212,6 +226,12 @@ func (m *Manager) Stop() {
 		m.closed = true
 		m.mu.Unlock()
 		m.cond.Broadcast()
+		m.once.Do(func() { close(m.drained) }) // never started
+		select {
+		case <-m.drained:
+		case <-time.After(drainLimit):
+			log.Warn("usage: the last records were not all delivered")
+		}
 	})
 }
 

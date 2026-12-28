@@ -19,7 +19,7 @@ func (m *Manager) renewedElsewhere(auth *Auth) bool {
 		return false
 	}
 	switch strings.ToLower(auth.Provider) {
-	case "claude", "codex", "xai", "kimi":
+	case "claude", "codex", "xai", "kimi", "kiro":
 		kind, _ := auth.AccountInfo()
 		return kind != "api_key"
 	}

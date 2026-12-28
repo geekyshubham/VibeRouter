@@ -11,7 +11,7 @@
 # Usage:  scripts/build-cliproxy-plus.sh [--clean] <arch> [output_path]
 #   --clean: refuse to build with uncommitted changes and reinstall the console's
 #            packages from the lockfile, so the build matches its commit.
-#   arch: arm64 | amd64 | x86_64 | windows-amd64 | windows-arm64
+#   arch: arm64 | amd64 | x86_64 | windows-amd64 | windows-arm64 | linux-arm64
 # Darwin output defaults to src/Sources/Resources/cli-proxy-api-plus.
 # Windows output defaults to dist/viberouter-<arch>.exe so it cannot replace
 # the Mac binary the app bundle ships.
@@ -24,7 +24,7 @@ if [ "${1:-}" = "--clean" ]; then
   shift
 fi
 
-ARCH_IN="${1:?usage: build-cliproxy-plus.sh [--clean] <arm64|amd64|x86_64|windows-amd64|windows-arm64> [output_path]}"
+ARCH_IN="${1:?usage: build-cliproxy-plus.sh [--clean] <arm64|amd64|x86_64|windows-amd64|windows-arm64|linux-arm64> [output_path]}"
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${2:-}"
 # Callers may pass a relative path. The go build runs inside the module
@@ -44,12 +44,16 @@ case "$ARCH_IN" in
   amd64|x86_64)  GOARCH="amd64" ;;
   windows-amd64|windows-x86_64) GOOS="windows"; GOARCH="amd64" ;;
   windows-arm64) GOOS="windows"; GOARCH="arm64" ;;
-  *) echo "Unknown arch: $ARCH_IN (want arm64|amd64|x86_64|windows-amd64|windows-arm64)" >&2; exit 1 ;;
+  linux-arm64) GOOS="linux"; GOARCH="arm64" ;;
+  *) echo "Unknown arch: $ARCH_IN (want arm64|amd64|x86_64|windows-amd64|windows-arm64|linux-arm64)" >&2; exit 1 ;;
 esac
 
 if [ -z "$OUT" ]; then
   if [ "$GOOS" = "windows" ]; then
     OUT="$PROJECT_DIR/dist/viberouter-${GOARCH}.exe"
+    mkdir -p "$(dirname "$OUT")"
+  elif [ "$GOOS" = "linux" ]; then
+    OUT="$PROJECT_DIR/dist/viberouter-linux-${GOARCH}"
     mkdir -p "$(dirname "$OUT")"
   else
     OUT="$PROJECT_DIR/src/Sources/Resources/cli-proxy-api-plus"

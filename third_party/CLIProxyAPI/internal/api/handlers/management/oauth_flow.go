@@ -34,8 +34,13 @@ const (
 // beginOAuthSession records a sign-in that is about to wait for the browser. The returned
 // context ends when the user cancels it.
 func beginOAuthSession(ctx context.Context, state, provider string) context.Context {
+	return beginSignIn(ctx, state, provider, time.Now().Add(signInWait))
+}
+
+// beginSignIn is beginOAuthSession for a link or code that works until deadline.
+func beginSignIn(ctx context.Context, state, provider string, deadline time.Time) context.Context {
 	ctx, cancel := context.WithCancel(ctx)
-	oauthSessions.register(state, provider, cancel)
+	oauthSessions.register(state, provider, deadline, cancel)
 	return ctx
 }
 
@@ -125,7 +130,11 @@ func (h *Handler) finishSignIn(ctx context.Context, state, provider string, reco
 		return
 	}
 	log.Infof("%s sign-in saved to %s", provider, filepath.Base(path))
-	CompleteOAuthSession(state)
+	account := &signedInAccount{Name: filepath.Base(path), Provider: record.Provider, Label: authEmail(record)}
+	if account.Label == "" {
+		account.Label = record.Label
+	}
+	oauthSessions.complete(state, account)
 	CompleteOAuthSessionsByProvider(provider)
 }
 
@@ -148,11 +157,17 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 	switch {
 	case !ok:
 		c.JSON(http.StatusOK, gin.H{"status": "unknown"})
+	case session.Done && session.Account != nil:
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "account": session.Account})
 	case session.Done:
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	case session.Status != "":
 		c.JSON(http.StatusOK, gin.H{"status": "error", "error": session.Status})
-	default:
+	case session.Deadline.IsZero():
 		c.JSON(http.StatusOK, gin.H{"status": "wait"})
+	default:
+		c.JSON(http.StatusOK, gin.H{"status": "wait", "expires_at": wholeSeconds(session.Deadline)})
 	}
 }
+
+func wholeSeconds(at time.Time) time.Time { return at.UTC().Truncate(time.Second) }

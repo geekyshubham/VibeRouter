@@ -1,0 +1,225 @@
+/* Logs */
+.logs-bar {
+  min-height: var(--h-ctl);
+}
+.follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: var(--s-2);
+  font: var(--t-small);
+  color: var(--ink-2);
+}
+.log-list {
+  min-height: 240px;
+  max-height: max(360px, calc(100dvh - 320px));
+  padding: 0 0 var(--s-2);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--r-ctl);
+  background: var(--sunken);
+  font: 400 12px/18px var(--mono);
+}
+.log-day {
+  position: sticky;
+  top: 0;
+  padding: var(--s-2) var(--s-4) var(--s-1);
+  background: var(--sunken);
+  font: var(--t-caption);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.log-line {
+  display: grid;
+  grid-template-columns: 60px 56px minmax(0, 1fr);
+  gap: var(--s-3);
+  min-height: 24px;
+  padding: 3px var(--s-4);
+}
+.log-line:hover {
+  background: var(--hover);
+}
+.log-time,
+.log-lvl {
+  color: var(--ink-3);
+}
+.log-lvl.warn {
+  color: var(--warn);
+}
+.log-lvl.error {
+  color: var(--bad);
+}
+.log-msg {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.log-msg mark {
+  border-radius: 2px;
+  background: var(--warn-soft);
+  color: inherit;
+}
+.log-list + .hint {
+  margin-top: var(--s-3);
+}
+
+/* ------------------------------------------------------- Failed requests */
+
+.failed-cols,
+.failed-head {
+  display: grid;
+  grid-template-columns: 72px 88px minmax(0, 1fr) minmax(0, 2.4fr) 16px;
+  align-items: center;
+  gap: 0 var(--s-5);
+  width: 100%;
+  padding: 0 var(--pad);
+  font: var(--t-small);
+  text-align: left;
+}
+.failed-cols {
+  height: 36px;
+  border-bottom: 1px solid var(--line-strong);
+  font-weight: 500;
+  color: var(--ink-3);
+}
+.failed-head {
+  min-height: 44px;
+  padding-block: 6px;
+}
+.failed-head:hover {
+  background: var(--hover);
+}
+.failed-head:focus-visible {
+  outline-offset: -3px;
+}
+.failed + .failed {
+  border-top: 1px solid var(--line);
+}
+.failed-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.failed-kind {
+  font-weight: 500;
+}
+.failed-model,
+.failed-why {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.failed-why {
+  color: var(--ink-2);
+}
+.failed-head svg {
+  color: var(--ink-3);
+  transition: transform var(--fast) var(--ease);
+}
+.failed-head[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.failed-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  max-width: 100%;
+  padding: var(--s-1) var(--pad) var(--s-5) calc(var(--pad) + 92px);
+}
+.failed-details > p:first-child {
+  max-width: 72ch;
+}
+.failed-details dl {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--s-1) var(--s-4);
+  font: var(--t-small);
+}
+.failed-details dt {
+  color: var(--ink-3);
+}
+.failed-details dd {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .logs-bar {
+    min-height: 0;
+  }
+  .logs-bar .grow {
+    display: none;
+  }
+  .logs-bar .seg {
+    flex: 1 1 100%;
+  }
+  .follow {
+    margin-right: auto;
+  }
+  /* The level is a mark before the time. */
+  .log-line {
+    grid-template-columns: 6px 58px minmax(0, 1fr);
+    gap: 0 var(--s-2);
+    padding-inline: var(--s-3);
+  }
+  .log-day {
+    padding-inline: var(--s-3);
+  }
+  .log-lvl {
+    grid-row: 1;
+    grid-column: 1;
+    align-self: start;
+    width: 6px;
+    height: 6px;
+    margin-top: 6px;
+  }
+  .log-lvl:is(.warn, .error)::before {
+    content: '';
+    display: block;
+    height: 6px;
+    border-radius: 1px;
+    background: var(--warn-mark);
+    forced-color-adjust: none;
+  }
+  .log-lvl.error::before {
+    background: var(--bad);
+  }
+  .log-lvl > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .failed-cols {
+    display: none;
+  }
+  .failed-head {
+    grid-template-columns: auto minmax(0, 1fr) auto 16px;
+    gap: 2px var(--s-2);
+    padding-block: 10px;
+  }
+  .failed-kind {
+    grid-row: 1;
+    grid-column: 1;
+  }
+  .failed-model {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .failed-time {
+    grid-row: 1;
+    grid-column: 3;
+  }
+  .failed-why {
+    grid-row: 2;
+    grid-column: 1 / 4;
+    white-space: normal;
+  }
+  .failed-head[aria-expanded='true'] .failed-why {
+    display: none;
+  }
+  .failed-details {
+    padding-left: var(--pad);
+  }
+}

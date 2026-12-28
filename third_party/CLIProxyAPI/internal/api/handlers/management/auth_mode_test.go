@@ -14,8 +14,9 @@ func TestAuthModeAlwaysRequiresAKey(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v0/management/auth-mode", nil)
 	c.Request.RemoteAddr = "127.0.0.1:54321"
-	(&Handler{}).GetAuthMode(c)
-	if rec.Code != http.StatusOK || rec.Body.String() != `{"authRequired":true}` {
+	h := &Handler{}
+	h.GetAuthMode(c)
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"authRequired":true,"app":"`+h.desktopApp()+`"}` {
 		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
 	}
 }

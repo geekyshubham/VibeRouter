@@ -1,10 +1,13 @@
 /* Segmented — pick one of a few options (role="radiogroup"). The arrow keys
-   move the choice and Tab leaves the group, as in native radio buttons. */
+   move the choice and Tab leaves the group, as in native radio buttons. It is
+   drawn like Filters. */
 import type { KeyboardEvent, ReactNode } from 'react';
 
 interface Option<T extends string> {
   id: T;
   label: ReactNode;
+  /** The name when the label is only an icon. Also its tooltip. */
+  name?: string;
 }
 
 export default function Segmented<T extends string>({
@@ -34,6 +37,8 @@ export default function Segmented<T extends string>({
           type="button"
           role="radio"
           aria-checked={o.id === value}
+          aria-label={o.name}
+          data-tip={o.name}
           tabIndex={o.id === value ? 0 : -1}
           onClick={() => o.id !== value && onChange(o.id)}
         >

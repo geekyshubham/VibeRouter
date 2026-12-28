@@ -32,6 +32,9 @@ type Config struct {
 	// Host is the network host/interface on which the API server will bind.
 	// Default is empty ("") to bind all interfaces (IPv4 + IPv6). Use "127.0.0.1" or "localhost" for local-only access.
 	Host string `yaml:"host" json:"-"`
+	// PublicHost is the one name, besides localhost, that a proxy on this machine such as
+	// "tailscale serve" may forward requests for.
+	PublicHost string `yaml:"public-host,omitempty" json:"-"`
 	// Port is the network port on which the API server will listen.
 	Port int `yaml:"port" json:"-"`
 
@@ -257,21 +260,9 @@ type RoutingConfig struct {
 	// Default: 1h. Accepts duration strings like "30m", "1h", "2h30m".
 	SessionAffinityTTL string `yaml:"session-affinity-ttl,omitempty" json:"session-affinity-ttl,omitempty"`
 
-	// ModelPriority is the user-ordered list of model IDs managed from the
-	// control panel. It governs /v1/models listing order, "auto" model
-	// resolution, and — when ModelFailover is enabled — the order models are
-	// fallen back to when the requested one is exhausted.
-	ModelPriority []string `yaml:"model-priority,omitempty" json:"model-priority,omitempty"`
-
 	// DisabledModels are excluded from serving entirely: hidden from /v1/models
 	// and rejected with a clear error when a client requests them.
 	DisabledModels []string `yaml:"disabled-models,omitempty" json:"disabled-models,omitempty"`
-
-	// ModelFailover enables falling back to the next model in ModelPriority when
-	// the requested model has no available credential (quota exhausted on every
-	// provider serving it). Default is false — requests fail with the upstream
-	// exhaustion error instead of silently switching models.
-	ModelFailover bool `yaml:"model-failover,omitempty" json:"model-failover,omitempty"`
 }
 
 // OAuthModelAlias defines a model ID alias for a specific channel.
@@ -1145,11 +1136,11 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	mergeMappingPreserve(original.Content[0], generated.Content[0])
 	normalizeCollectionNodeStyles(original.Content[0])
 
-	// The routing policy lists/flag use omitempty, so an emptied model-priority,
-	// cleared disabled-models, or model-failover:false disappears from the
+	// disabled-models uses omitempty, so a cleared list disappears from the
 	// generated tree and the comment-preserving merge would keep the previous
-	// values on disk (which then hot-reload back over the live config). Sync
-	// those keys to exactly what the sanitized config carries.
+	// values on disk (which then hot-reload back over the live config). Sync it to
+	// exactly what the sanitized config carries. The other two belonged to the
+	// fallback chain, which no longer exists: this takes them out of old files.
 	for _, key := range []string{"model-priority", "disabled-models", "model-failover"} {
 		syncNodeToGenerated(original.Content[0], generated.Content[0], key, "routing")
 	}

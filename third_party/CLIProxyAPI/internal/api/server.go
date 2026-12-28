@@ -248,7 +248,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		}
 	}
 
-	engine.Use(loopbackGuard())
+	engine.Use(loopbackGuard(cfg.PublicHost))
 	engine.Use(corsMiddleware())
 	wd, err := os.Getwd()
 	if err != nil {
@@ -660,15 +660,9 @@ func (s *Server) registerManagementRoutes() {
 
 		// Model routing policy (control panel: choose + order served models).
 		mgmt.GET("/routing/models", s.mgmt.GetModelRouting)
-		mgmt.GET("/routing/model-priority", s.mgmt.GetModelPriority)
-		mgmt.PUT("/routing/model-priority", s.mgmt.PutModelPriority)
-		mgmt.PATCH("/routing/model-priority", s.mgmt.PutModelPriority)
 		mgmt.GET("/routing/disabled-models", s.mgmt.GetDisabledModels)
 		mgmt.PUT("/routing/disabled-models", s.mgmt.PutDisabledModels)
 		mgmt.PATCH("/routing/disabled-models", s.mgmt.PatchDisabledModels)
-		mgmt.GET("/routing/model-failover", s.mgmt.GetModelFailover)
-		mgmt.PUT("/routing/model-failover", s.mgmt.PutModelFailover)
-		mgmt.PATCH("/routing/model-failover", s.mgmt.PutModelFailover)
 
 		mgmt.POST("/auth-files", s.mgmt.UploadAuthFile)
 		mgmt.DELETE("/auth-files", s.mgmt.DeleteAuthFile)
@@ -686,6 +680,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/get-auth-status", s.mgmt.GetAuthStatus)
 		mgmt.DELETE("/oauth-session", s.mgmt.DeleteOAuthSession)
 	}
+	s.registerConsoleUsageRoutes(mgmt)
+	s.registerConsoleAccountRoutes(mgmt)
 }
 
 func (s *Server) managementAvailabilityMiddleware() gin.HandlerFunc {
