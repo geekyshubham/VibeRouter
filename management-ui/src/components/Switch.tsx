@@ -6,11 +6,14 @@ export default function Switch({
   onChange,
   label,
   busy,
+  disabled,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
   busy?: boolean;
+  /** Cannot be used at all, for example while its provider is off. */
+  disabled?: boolean;
 }) {
   return (
     <button
@@ -20,6 +23,7 @@ export default function Switch({
       aria-checked={checked}
       aria-label={label}
       aria-disabled={busy || undefined}
+      disabled={disabled}
       onClick={() => !busy && onChange(!checked)}
     />
   );

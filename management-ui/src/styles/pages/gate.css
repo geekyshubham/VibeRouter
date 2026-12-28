@@ -1,0 +1,79 @@
+/* Before signing in */
+.gate {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: var(--s-6) var(--s-4);
+}
+.gate-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  width: min(400px, 100%);
+  padding: var(--s-8);
+}
+.gate-card h1 {
+  font: var(--t-stat);
+  letter-spacing: var(--track-stat);
+}
+.gate-card .lede {
+  margin-top: var(--s-1);
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.gate-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+.gate-card .disclosure {
+  margin: calc(var(--s-2) * -1) 0;
+}
+.gate-card .disclosure .gate-form {
+  padding-top: var(--s-2);
+}
+.gate-err {
+  min-height: 20px;
+  font: var(--t-small);
+  color: var(--bad);
+}
+.gate-where p,
+.gate-foot {
+  font: var(--t-small);
+  color: var(--ink-3);
+}
+.gate-command {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 7px 7px 7px var(--s-3);
+  border-radius: var(--r-ctl);
+  background: var(--sunken);
+}
+.gate-where .gate-command {
+  margin-top: var(--s-2);
+}
+.gate-command code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: 400 12px/18px var(--mono);
+  overflow-wrap: anywhere;
+}
+.pw-wrap {
+  position: relative;
+}
+.pw-wrap .inp {
+  padding-right: 40px;
+}
+.pw-wrap .icon-btn {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: var(--h-ctl-sm);
+  height: var(--h-ctl-sm);
+}
+@media (max-width: 480px) {
+  .gate-card {
+    padding: var(--s-6) var(--s-5);
+  }
+}

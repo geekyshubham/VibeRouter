@@ -1,63 +1,75 @@
 /* ============================================================================
-   providers — provider display metadata, and where each one is added. Colors map to the --p-* CSS tint
-   tokens (see styles/app.css). Used to tint swatches/logos across tabs.
+   providers — one name, one line color and one mark per provider, and how each
+   one is signed in to. Colors are tokens: --p-<line> and --on-p-<line>.
+   Eight providers have a line of their own. Every other one uses `other`: do
+   not add hues.
    ========================================================================== */
 
+export type ProviderLine = 'claude' | 'codex' | 'kiro' | 'antigravity' | 'gemini' | 'cursor' | 'copilot' | 'grok' | 'other';
+
+/** The fixed order of chart segments and legends. */
+export const LINE_ORDER: readonly ProviderLine[] = ['claude', 'codex', 'kiro', 'antigravity', 'gemini', 'cursor', 'copilot', 'grok', 'other'];
+
 export interface ProviderMeta {
+  /** One id per provider, whatever spelling the backend used. */
   key: string;
   label: string;
-  /** CSS var holding the brand tint. */
-  tintVar: string;
-  /** Single-letter/short logo text when no SVG is available. */
+  line: ProviderLine;
+  /** One or two letters, for the tile of a provider without a logo. */
   short: string;
 }
 
+const own = (key: ProviderLine, label: string, short: string): ProviderMeta => ({ key, label, line: key, short });
+const other = (key: string, label: string, short: string): ProviderMeta => ({ key, label, line: 'other', short });
+
+const CLAUDE = own('claude', 'Claude', 'C');
+const CODEX = own('codex', 'Codex', 'Cx');
+const GEMINI = own('gemini', 'Gemini', 'G');
+const GROK = own('grok', 'Grok', 'Gr');
+const COPILOT = own('copilot', 'Copilot', 'Co');
+
 const META: Record<string, ProviderMeta> = {
-  claude: { key: 'claude', label: 'Claude', tintVar: '--p-claude', short: 'C' },
-  codex: { key: 'codex', label: 'Codex', tintVar: '--p-codex', short: 'Cx' },
-  gemini: { key: 'gemini', label: 'Gemini', tintVar: '--p-gemini', short: 'G' },
-  copilot: { key: 'copilot', label: 'Copilot', tintVar: '--p-copilot', short: 'Co' },
-  antigravity: { key: 'antigravity', label: 'Antigravity', tintVar: '--p-antigravity', short: 'A' },
-  kimi: { key: 'kimi', label: 'Kimi', tintVar: '--p-kimi', short: 'Ki' },
-  kiro: { key: 'kiro', label: 'Kiro', tintVar: '--p-kiro', short: 'Kr' },
-  grok: { key: 'grok', label: 'Grok', tintVar: '--p-grok', short: 'Gr' },
-  qwen: { key: 'qwen', label: 'Qwen', tintVar: '--p-qwen', short: 'Q' },
-  zai: { key: 'zai', label: 'Z.ai', tintVar: '--p-zai', short: 'Z' },
-  cursor: { key: 'cursor', label: 'Cursor', tintVar: '--p-cursor', short: 'Cu' },
-  codebuddy: { key: 'codebuddy', label: 'CodeBuddy', tintVar: '--p-codebuddy', short: 'Cb' },
-  gitlab: { key: 'gitlab', label: 'GitLab', tintVar: '--p-gitlab', short: 'Gl' },
-  kilo: { key: 'kilo', label: 'Kilo', tintVar: '--p-kilo', short: 'Kl' },
-  vertex: { key: 'vertex', label: 'Vertex AI', tintVar: '--p-gemini', short: 'V' },
-  'opencode-go': { key: 'opencode-go', label: 'OpenCode Go', tintVar: '--p-opencode', short: 'Go' },
-  openrouter: { key: 'openrouter', label: 'OpenRouter', tintVar: '--p-compat', short: 'OR' },
-  experientiallabs: { key: 'experientiallabs', label: 'Experiential Labs', tintVar: '--p-experiential', short: 'EL' },
+  claude: CLAUDE,
+  codex: CODEX,
+  gemini: GEMINI,
+  copilot: COPILOT,
+  grok: GROK,
+  kiro: own('kiro', 'Kiro', 'Kr'),
+  antigravity: own('antigravity', 'Antigravity', 'A'),
+  cursor: own('cursor', 'Cursor', 'Cu'),
+  vertex: { key: 'vertex', label: 'Vertex AI', line: 'gemini', short: 'V' },
+  kimi: other('kimi', 'Kimi', 'Ki'),
+  qwen: other('qwen', 'Qwen', 'Q'),
+  zai: other('zai', 'Z.ai', 'Z'),
+  codebuddy: other('codebuddy', 'CodeBuddy', 'Cb'),
+  gitlab: other('gitlab', 'GitLab', 'Gl'),
+  kilo: other('kilo', 'Kilo', 'Kl'),
+  'opencode-go': other('opencode-go', 'OpenCode Go', 'Go'),
+  openrouter: other('openrouter', 'OpenRouter', 'OR'),
+  experientiallabs: other('experientiallabs', 'Experiential Labs', 'EL'),
+  'openai-compat': other('openai-compat', 'OpenAI-compatible', 'OC'),
   // Ids the backend reports that name a provider above under another spelling.
-  'github-copilot': { key: 'copilot', label: 'GitHub Copilot', tintVar: '--p-copilot', short: 'Co' },
-  xai: { key: 'grok', label: 'xAI Grok', tintVar: '--p-grok', short: 'x' },
-  openai: { key: 'codex', label: 'OpenAI', tintVar: '--p-codex', short: 'O' },
-  'openai-compat': { key: 'openai-compat', label: 'OpenAI-compatible', tintVar: '--p-compat', short: 'OC' },
-  unknown: { key: 'unknown', label: 'Other', tintVar: '--accent', short: '•' },
+  anthropic: CLAUDE,
+  'gemini-cli': GEMINI,
+  'github-copilot': COPILOT,
+  xai: GROK,
+  openai: { ...CODEX, label: 'OpenAI', short: 'O' },
+  /** Every series that is not shown by name in a chart. */
+  other: other('other', 'Other', '•'),
+  unknown: other('unknown', 'Other', '•'),
 };
 
-const FALLBACK: ProviderMeta = {
-  key: 'unknown',
-  label: 'Provider',
-  tintVar: '--accent',
-  short: '•',
-};
+const FALLBACK = other('unknown', 'Provider', '•');
 
-/** Look up provider metadata by a loose key (case-insensitive, token aware). */
+/** Look up a provider by any id or name the backend uses. */
 export function providerMeta(raw: string | undefined | null): ProviderMeta {
   if (!raw) return FALLBACK;
   const k = raw.toLowerCase().trim();
   if (META[k]) return META[k];
 
   // 1) Honor an explicit bracketed source prefix, e.g. "[Kiro] claude-sonnet" → kiro.
-  const bracket = k.match(/^\[([^\]]+)\]/);
-  if (bracket) {
-    const tag = bracket[1].trim();
-    if (META[tag]) return META[tag];
-  }
+  const tag = k.match(/^\[([^\]]+)\]/)?.[1].trim();
+  if (tag && META[tag]) return META[tag];
 
   // 2) Token-boundary match, longest keys first. Hyphens stay inside tokens so
   //    "claude-sonnet" does NOT match the bare 'claude' key and shadow the real
@@ -68,37 +80,73 @@ export function providerMeta(raw: string | undefined | null): ProviderMeta {
   }
   // A provider the user named: "my-gateway" reads as "My Gateway".
   const label = raw.trim().replace(/[-_]+/g, ' ').replace(/\b\p{Ll}/gu, (c) => c.toUpperCase());
-  return { ...FALLBACK, label, short: label.slice(0, 2) };
+  return { key: k, label, line: 'other', short: label.slice(0, 2) };
 }
 
-/** CSS color value for a provider's tint (resolves the var at call sites). */
-export function providerTint(raw: string | undefined | null): string {
-  return `var(${providerMeta(raw).tintVar})`;
+/** The provider's line color, for lines, stops and chart segments. */
+export const providerColor = (raw: string | undefined | null) => `var(--p-${providerMeta(raw).line})`;
+
+/** Sorts provider ids in the fixed chart order, then by name. */
+export function byLineOrder(a: string, b: string): number {
+  const [x, y] = [providerMeta(a), providerMeta(b)];
+  return LINE_ORDER.indexOf(x.line) - LINE_ORDER.indexOf(y.line) || x.label.localeCompare(y.label);
 }
 
 /* --------------------------------------------------------- ADDING ACCOUNTS */
 
-export interface SignInProvider {
-  /** The provider name the backend uses in /oauth-callback. */
+export interface KiroMethod {
+  id: 'google' | 'github' | 'aws' | 'organization';
+  label: string;
+}
+
+export interface AddProvider {
+  /** The key of providerMeta. */
   id: string;
   label: string;
-  endpoint: string;
-  note: string;
+  /** What signs in, for the first step. */
+  line: string;
+  /** 'code': enter a code on the provider's page. 'link': open a link that comes back to this computer. */
+  methods: readonly ('code' | 'link')[];
+  /** GET, for a sign-in link: add ?is_webui=true. Answers { url, state }. */
+  linkEndpoint?: string;
+  /** What POST /oauth-callback calls the provider. */
+  callbackName?: string;
+  /** How to start a code: POST /device-sign-in, or a GET that answers { url, state, user_code, expires_at }. */
+  codeEndpoint?: string;
+  /** Kiro asks how the plan was bought. */
+  kiroMethods?: readonly KiroMethod[];
+  /** Gemini takes an optional ?project_id=. */
+  takesProject?: boolean;
 }
 
-/** Providers the console can sign in to by itself. */
-export const SIGN_IN_PROVIDERS: SignInProvider[] = [
-  { id: 'antigravity', label: 'Antigravity', endpoint: '/antigravity-auth-url', note: 'Personal Google or Workspace team account' },
-  { id: 'claude', label: 'Claude', endpoint: '/anthropic-auth-url', note: 'Claude Pro or Max' },
-  { id: 'codex', label: 'Codex', endpoint: '/codex-auth-url', note: 'ChatGPT account' },
-  { id: 'grok', label: 'xAI Grok', endpoint: '/xai-auth-url', note: 'xAI account' },
+/** Every provider the console signs in to, in the order it offers them (console spec 4.4). */
+export const ADD_PROVIDERS: readonly AddProvider[] = [
+  { id: 'claude', label: 'Claude', line: 'Claude Pro, Max, Team or Enterprise', methods: ['link'], linkEndpoint: '/anthropic-auth-url', callbackName: 'claude' },
+  { id: 'codex', label: 'Codex', line: 'ChatGPT account', methods: ['code', 'link'], linkEndpoint: '/codex-auth-url', callbackName: 'codex', codeEndpoint: '/device-sign-in' },
+  {
+    id: 'kiro',
+    label: 'Kiro',
+    line: 'Google, GitHub, AWS Builder ID or your organization',
+    methods: ['code'],
+    codeEndpoint: '/device-sign-in',
+    kiroMethods: [
+      { id: 'google', label: 'Google' },
+      { id: 'github', label: 'GitHub' },
+      { id: 'aws', label: 'AWS Builder ID' },
+      { id: 'organization', label: 'Organization' },
+    ],
+  },
+  { id: 'antigravity', label: 'Antigravity', line: 'Google account', methods: ['link'], linkEndpoint: '/antigravity-auth-url', callbackName: 'antigravity' },
+  { id: 'gemini', label: 'Gemini', line: 'Google account', methods: ['link'], linkEndpoint: '/gemini-cli-auth-url', callbackName: 'gemini', takesProject: true },
+  { id: 'grok', label: 'Grok', line: 'xAI account', methods: ['link'], linkEndpoint: '/xai-auth-url', callbackName: 'grok' },
+  { id: 'kimi', label: 'Kimi', line: 'Kimi account', methods: ['code'], codeEndpoint: '/kimi-auth-url' },
 ];
 
-/** Providers added in the Mac app: they read another app's login or need a pasted key. */
-export const APP_PROVIDERS = ['gemini', 'github-copilot', 'kiro', 'cursor', 'kimi', 'zai', 'qwen', 'opencode-go', 'codebuddy', 'gitlab', 'kilo'];
-
-/** The console sign-in for an account's provider, if there is one. */
-export function signInFor(provider: string | undefined | null): SignInProvider | undefined {
+/** The way to sign in to an account's provider again, if the console can. */
+export function addProviderFor(provider: string | undefined | null): AddProvider | undefined {
   const { key } = providerMeta(provider);
-  return SIGN_IN_PROVIDERS.find((p) => p.id === key);
+  return ADD_PROVIDERS.find((p) => p.id === key);
 }
+
+/** Providers the console cannot sign in to. The Mac app can. */
+export const OTHER_PROVIDERS = ['copilot', 'cursor', 'qwen', 'codebuddy', 'gitlab', 'kilo'];

@@ -21,7 +21,9 @@ await page.goto(`${BASE}/management.html`, { waitUntil: 'load', timeout: 15000 }
 rec('page loads', true, await page.title());
 await page.waitForSelector('.gate-card, .app', { timeout: 8000 });
 if (await page.$('#mgmt-key')) {
-  await page.click('summary:has-text("Use the management key")');
+  // Beside a desktop app the key is the second way in, so it is folded away.
+  const fold = page.locator('summary:has-text("Use the management key")');
+  if (await fold.count()) await fold.click();
   await page.fill('#mgmt-key', KEY);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
@@ -32,7 +34,7 @@ for (const theme of ['dark', 'light']) {
   await page.evaluate((t) => localStorage.setItem('vr_theme', t), theme);
   await page.reload({ waitUntil: 'load' });
   await page.waitForSelector('.app');
-  for (const label of ['Overview', 'Playground', 'Tool setup', 'Accounts', 'Models', 'API keys', 'Logs', 'Settings']) {
+  for (const label of ['Overview', 'Accounts', 'Usage', 'Models', 'Tool setup', 'API keys', 'Playground', 'Logs', 'Settings']) {
     const before = pageErrors.length;
     await page.click(`.rail .nav-link:has-text("${label}")`);
     await page.waitForTimeout(600);

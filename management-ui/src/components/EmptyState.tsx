@@ -1,9 +1,9 @@
-/* EmptyState — icon + title + guidance + optional action, shown in place of an
-   empty list so the next step is always visible. */
-import type { ComponentType, ReactNode, SVGProps } from 'react';
+/* EmptyState — what an empty list says: what belongs here, and the next step. */
+import type { ReactNode } from 'react';
+import type { IconType } from '../lib/icons';
 
 interface Props {
-  Glyph: ComponentType<SVGProps<SVGSVGElement>>;
+  Glyph: IconType;
   title: string;
   children?: ReactNode;
   action?: ReactNode;
@@ -12,9 +12,7 @@ interface Props {
 export default function EmptyState({ Glyph, title, children, action }: Props) {
   return (
     <div className="empty">
-      <div className="empty-icon" aria-hidden>
-        <Glyph />
-      </div>
+      <Glyph size={20} />
       <h3>{title}</h3>
       {children && <p>{children}</p>}
       {action}

@@ -16,9 +16,11 @@ import type { BackendConfig } from '../lib/types';
 import { dayLabel, num } from '../lib/format';
 import Icon from '../lib/icons';
 import PageHeader from '../components/PageHeader';
+import Panel from '../components/Panel';
+import Filters from '../components/Filters';
 import EmptyState from '../components/EmptyState';
 import FailedRequests from '../components/FailedRequests';
-import LoadingBlock from '../components/LoadingBlock';
+import Skeleton from '../components/Skeleton';
 import QueryError, { StaleNotice } from '../components/QueryError';
 import Segmented from '../components/Segmented';
 import Switch from '../components/Switch';
@@ -106,11 +108,15 @@ function byDay(lines: ParsedLine[]): [string, ParsedLine[]][] {
   return [...days];
 }
 
+const LEVEL_NAME: Record<ParsedLine['level'], string> = { info: 'info', warn: 'warning', error: 'error', debug: 'debug', other: '' };
+
 const LogRow = memo(function LogRow({ line, needle }: { line: ParsedLine; needle: string }) {
   return (
     <div className="log-line">
-      <span className="log-time">{line.time || '—'}</span>
-      <span className={`log-lvl ${line.level}`}>{line.level === 'other' ? '' : line.level}</span>
+      <span className="log-time">{line.time}</span>
+      <span className={`log-lvl ${line.level}`}>
+        <span>{LEVEL_NAME[line.level]}</span>
+      </span>
       <span className="log-msg">{highlight(line.message, needle)}</span>
     </div>
   );
@@ -119,14 +125,13 @@ const LogRow = memo(function LogRow({ line, needle }: { line: ParsedLine; needle
 export default function LogsTab() {
   const [params, setParams] = useSearchParams();
   const view = params.get('view') === 'failed' ? 'failed' : 'log';
-  const switcher = (
-    <Segmented label="What to show" value={view} options={VIEWS} onChange={(v) => setParams(v === 'failed' ? { view: v } : {}, { replace: true })} />
-  );
+  const switcher = <Segmented label="What to show" value={view} options={VIEWS} onChange={(v) => setParams(v === 'failed' ? { view: v } : {}, { replace: true })} />;
   return (
     <section className="view" aria-labelledby="page-title">
+      <PageHeader title="Logs" sub={view === 'failed' ? 'Requests from your tools that ended in an error, newest first.' : 'What the proxy has been doing, newest first.'} />
       {view === 'failed' ? (
         <>
-          <PageHeader title="Logs" sub="Requests from your tools that ended in an error, newest first." actions={switcher} />
+          <div className="toolbar logs-bar">{switcher}</div>
           <FailedRequests />
         </>
       ) : (
@@ -185,32 +190,27 @@ function ProxyLog({ switcher }: { switcher: ReactNode }) {
 
   return (
     <>
-      <PageHeader
-        title="Logs"
-        sub="What the proxy has been doing, newest first."
-        actions={
+      <div className="toolbar logs-bar">
+        {switcher}
+        <span className="grow" />
+        {loggingOn && (
           <>
-            {loggingOn && (
-              <>
-                <div className="row small">
-                  <Switch checked={follow} onChange={setFollow} label="Follow new lines" />
-                  <span aria-hidden>Follow</span>
-                </div>
-                <button className="btn btn-glass" onClick={() => void clear()}>
-                  <Icon.Trash />
-                  Clear
-                </button>
-              </>
-            )}
-            {switcher}
+            <span className="follow">
+              <span aria-hidden>Follow</span>
+              <Switch checked={follow} onChange={setFollow} label="Follow new lines" />
+            </span>
+            <button className="btn btn-glass btn-sm" onClick={() => void clear()}>
+              <Icon.Trash />
+              Clear
+            </button>
           </>
-        }
-      />
+        )}
+      </div>
 
-      <div className="glass panel">
+      <Panel label="Proxy log">
         <StaleNotice what="the log" query={logsQ} />
         {cfg.isLoading ? (
-          <LoadingBlock rows={6} height={28} />
+          <Skeleton shape="text" rows={8} height={24} />
         ) : hasFailed(cfg) ? (
           <QueryError what="the logging setting" query={cfg} />
         ) : !loggingOn ? (
@@ -219,7 +219,6 @@ function ProxyLog({ switcher }: { switcher: ReactNode }) {
             title="File logging is off"
             action={
               <button className="btn btn-primary" onClick={() => void turnOn()}>
-                <Icon.Power />
                 Turn on logging
               </button>
             }
@@ -227,9 +226,13 @@ function ProxyLog({ switcher }: { switcher: ReactNode }) {
             Turn it on to keep a log of proxy activity on disk and read it here. You can switch it off again in Settings.
           </EmptyState>
         ) : logsQ.isLoading ? (
-          <LoadingBlock rows={8} height={24} />
+          <Skeleton shape="text" rows={8} height={24} />
         ) : hasFailed(logsQ) ? (
           <QueryError what="the log" query={logsQ} />
+        ) : parsed.length === 0 ? (
+          <EmptyState Glyph={Icon.Terminal} title="Nothing logged yet">
+            Lines appear here as soon as the proxy handles a request.
+          </EmptyState>
         ) : (
           <>
             <div className="toolbar">
@@ -237,18 +240,11 @@ function ProxyLog({ switcher }: { switcher: ReactNode }) {
                 <Icon.Search />
                 <input className="inp" placeholder="Search logs" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search logs" />
               </label>
-              <div className="chips" role="group" aria-label="Filter by level">
-                {LEVELS.map((l) => (
-                  <button key={l.id} className="chip" aria-pressed={level === l.id} onClick={() => setLevel(l.id)}>
-                    {l.label}
-                    <span className="n">{num(counts[l.id] ?? 0)}</span>
-                  </button>
-                ))}
-              </div>
+              <Filters label="Filter by level" value={level} options={LEVELS.map((l) => ({ ...l, count: counts[l.id] ?? 0 }))} onChange={setLevel} />
             </div>
             {shown.length === 0 ? (
-              <EmptyState Glyph={Icon.Terminal} title={parsed.length ? 'No matching lines' : 'Nothing logged yet'}>
-                {parsed.length ? 'Try another level or search.' : 'Lines appear here as soon as the proxy handles a request.'}
+              <EmptyState Glyph={Icon.Search} title="No matching lines">
+                Try another level or search.
               </EmptyState>
             ) : (
               <div className="log-list" role="log" aria-live="off" aria-label="Log lines" tabIndex={0}>
@@ -262,12 +258,12 @@ function ProxyLog({ switcher }: { switcher: ReactNode }) {
                 ))}
               </div>
             )}
-            <p className="hint" style={{ marginTop: 'var(--s-2)' }}>
-              Showing the latest {num(Math.min(parsed.length, LIMIT))} lines{follow ? ' · refreshing every 4 seconds' : ''}.
+            <p className="hint">
+              The latest {num(Math.min(parsed.length, LIMIT))} lines{follow ? ', updated every 4 seconds' : ''}.
             </p>
           </>
         )}
-      </div>
+      </Panel>
     </>
   );
 }

@@ -1,27 +1,32 @@
-/* VibeRouter console tokens: an instrument panel for quota.
- * Graphite surfaces, one cobalt accent for the primary action and selection,
- * color reserved for data (provider series, health). Depth comes from surface
- * steps and hairlines. Matches the macOS app's Palette.
+/* VibeRouter console tokens: a line diagram.
  *
- * Every color, radius, duration and font in the console routes through this file.
- * Dark is the default palette; [data-theme="light"] redefines the same names. */
+ * Each provider is a line with its own color, each account a stop on it.
+ * Everything else is ink on a quiet green-gray enamel: buttons, selection and
+ * focus have no hue. Amber and red appear only when something needs attention.
+ *
+ * Every color, size, radius and duration in the console comes from this file.
+ * Dark is the default; [data-theme='light'] redefines the same names. Every
+ * text/surface pair is 4.5:1 or better on bg, sunken, surface and raised. */
 
 :root {
   color-scheme: dark;
 
-  /* Type */
+  /* Type. Geist Mono only for text a machine reads: addresses, ids, keys, code. */
   --font: 'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
   --mono: 'Geist Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
-  --text-xs: 12px;
-  --text-sm: 13px;
-  --text-md: 14px;
-  --text-lg: 15px;
-  --text-xl: 18px;
-  --text-2xl: 22px;
-  --text-3xl: 26px;
-  --text-hero: 30px;
+  /* Use as `font: var(--t-body)`. Add letter-spacing from the --track-* of the same name. */
+  --t-figure: 600 40px/44px var(--font);
+  --t-title: 600 28px/34px var(--font);
+  --t-stat: 600 20px/28px var(--font);
+  --t-section: 600 16px/24px var(--font);
+  --t-body: 400 14px/20px var(--font);
+  --t-small: 400 13px/20px var(--font);
+  --t-caption: 400 12px/16px var(--font);
+  --track-figure: -0.03em;
+  --track-title: -0.02em;
+  --track-stat: -0.01em;
 
-  /* Space (4-pt) */
+  /* Space */
   --s-1: 4px;
   --s-2: 8px;
   --s-3: 12px;
@@ -29,158 +34,149 @@
   --s-5: 20px;
   --s-6: 24px;
   --s-8: 32px;
-  --s-10: 40px;
+  --s-12: 48px;
+  --s-16: 64px;
+  /** Panel padding, and the gap between panels. Both shrink on phones. */
+  --pad: 20px;
+  --gap: 24px;
 
-  /* Radii, the same steps as the Mac app. Full pills are for filters and
-     states only; anything that acts is a rounded rectangle. */
-  --r-panel: 14px;
-  --r-card: 12px;
-  --r-ctl: 9px;
-  --r-sm: 7px;
-  --r-pill: 999px;
+  /* Shape */
+  --r-mark: 3px;
+  --r-ctl: 6px;
+  --r-panel: 10px;
+  --r-full: 999px;
+  --r-tile: 28%;
+  --h-ctl: 34px;
+  --h-ctl-sm: 28px;
+  /** Height of the bar that stays on top of the page. */
+  --h-bar: 48px;
 
-  /* Motion */
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-micro: 120ms;
-  --dur-short: 200ms;
-  --dur-long: 360ms;
+  /* Motion: one curve, exits use --fast */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --fast: 120ms;
+  --base: 180ms;
+  --slow: 240ms;
 
   /* Layers */
-  --z-side: 20;
-  --z-bar: 30;
+  --z-bar: 20;
   --z-scrim: 40;
-  --z-drawer: 50;
+  --z-sheet: 50;
+  --z-menu: 60;
+  --z-dialog: 70;
   --z-toast: 90;
 
-  /* ---- Dark palette (default): graphite ramp, one cobalt signal ---- */
-  --bg: #161617;
+  /* Dark */
+  --bg: #101312;
+  --sunken: #0b0e0c;
+  --surface: #181c1a;
+  --raised: #222725;
+  --line: #2a302d;
+  --line-strong: #3d4541;
+  --ctl: #6d7571;
+  --ink: #eef1ee;
+  --ink-2: #c0c6c2;
+  --ink-3: #9ba29e;
+  --ink-4: #8b928e;
+  --action: #eef1ee;
+  --action-hover: #ffffff;
+  --on-action: #101312;
+  --hover: rgb(238 241 238 / 0.045);
+  --selected: rgb(238 241 238 / 0.085);
+  --focus: #eef1ee;
+  --ok: #4fbf8b;
+  --warn: #e3aa3f;
+  --warn-mark: #e3aa3f;
+  --bad: #f27d74;
+  --warn-soft: rgb(227 170 63 / 0.14);
+  --bad-soft: rgb(242 125 116 / 0.14);
+  --danger: #b3261e;
+  --on-danger: #ffffff;
+  --scrim: rgb(0 0 0 / 0.6);
+  --mono-tile: #3a413d;
+  --brand: #5b53d6;
+  --on-brand: #ffffff;
+  --shadow: 0 16px 40px -12px rgb(0 0 0 / 0.7);
 
-  /* Surface steps: page, card, and what is picked inside a sunken track */
-  --surface: #1e1e20;
-  --track: #111112;
-  --raised: #38383c;
-  --edge: oklch(100% 0 0 / 0.09);
-  --shadow: 0 12px 32px -12px oklch(0% 0 0 / 0.6);
-  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.4);
-  --shadow-card: none;
-
-  --ink: #ededef;
-  --ink-2: #c4c4c9;
-  --ink-3: #a3a3a9;
-  --ink-4: #8a8a91;
-  --line: oklch(100% 0 0 / 0.08);
-  --line-strong: oklch(100% 0 0 / 0.15);
-  --fill-1: oklch(100% 0 0 / 0.035);
-  --fill-2: oklch(100% 0 0 / 0.06);
-  --fill-3: oklch(100% 0 0 / 0.1);
-  --input: #161617;
-  --scrim: oklch(0% 0 0 / 0.6);
-
-  --accent: #7da8ff;
-  --accent-solid: #396dd9;
-  --accent-solid-hover: #3566cc;
-  --accent-soft: oklch(70% 0.12 260 / 0.16);
-  --accent-line: oklch(72% 0.12 260 / 0.5);
-  --on-accent: #ffffff;
-  --focus: #7da8ff;
-
-  --ok: #4cc38a;
-  --ok-soft: oklch(75% 0.14 158 / 0.14);
-  --warn: #f0a63a;
-  --warn-soft: oklch(80% 0.14 75 / 0.14);
-  --bad: #f2716c;
-  --bad-soft: oklch(70% 0.16 25 / 0.14);
-  --bad-solid: #c4373a;
-
-  /* Chart series (validated: scripts/validate_palette.js, both modes) */
-  --chart-ok: #6f9ef5;
-  --chart-bad: #f2716c;
-  --chart-grid: oklch(100% 0 0 / 0.07);
-  --chart-track: oklch(100% 0 0 / 0.06);
-
-  /* Provider tints, the same values as the Mac app's providerTint */
-  --p-claude: #e08a5e;
-  --p-codex: #3fc08f;
-  --p-gemini: #6f9ef5;
-  --p-copilot: #8484f5;
-  --p-antigravity: #a488f2;
-  --p-kimi: #6b8ffa;
-  --p-kiro: #f5864f;
-  --p-grok: #cfcfd6;
-  --p-qwen: #9d79f6;
-  --p-zai: #2eb89e;
-  --p-cursor: #f2c33a;
-  --p-codebuddy: #2692f3;
-  --p-gitlab: #e56a59;
-  --p-kilo: #59bf73;
-  --p-opencode: #45c2cf;
-  --p-experiential: #ae77ea;
-  --p-compat: #8fa9b8;
+  /* Provider lines, and the ink of a mark drawn on them. Do not add hues:
+     a provider that is not listed uses --p-other (see lib/providers.ts). */
+  --p-claude: #d45606;
+  --on-p-claude: #ffffff;
+  --p-codex: #0d9966;
+  --on-p-codex: #ffffff;
+  --p-kiro: #9e5abc;
+  --on-p-kiro: #ffffff;
+  --p-antigravity: #3c7ceb;
+  --on-p-antigravity: #ffffff;
+  --p-gemini: #39adcd;
+  --on-p-gemini: #0b0e0c;
+  --p-cursor: #bc9827;
+  --on-p-cursor: #0b0e0c;
+  --p-copilot: #e8649a;
+  --on-p-copilot: #0b0e0c;
+  --p-grok: #c0c6c2;
+  --on-p-grok: #0b0e0c;
+  --p-other: #7d8480;
+  --on-p-other: #0b0e0c;
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --bg: #f5f5f4;
-
-  --surface: #ffffff;
-  --track: #ebebea;
+  --bg: #eef2ef;
+  --sunken: #e4e9e4;
+  --surface: #fbfdfc;
   --raised: #ffffff;
-  --edge: oklch(0% 0 0 / 0.09);
-  --shadow: 0 12px 32px -14px oklch(0% 0 0 / 0.18);
-  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.12);
-  --shadow-card: 0 1px 2px oklch(0% 0 0 / 0.04);
+  --line: #d5dcd7;
+  --line-strong: #b9c2bc;
+  --ctl: #7d8681;
+  --ink: #131916;
+  --ink-2: #383f3c;
+  --ink-3: #565d59;
+  --ink-4: #5d6460;
+  --action: #131916;
+  --action-hover: #2a322e;
+  --on-action: #fbfdfc;
+  --hover: rgb(19 25 22 / 0.04);
+  --selected: rgb(19 25 22 / 0.075);
+  --focus: #131916;
+  --ok: #0f6b43;
+  --warn: #7e5200;
+  --warn-mark: #b97a00;
+  --bad: #b3261e;
+  --warn-soft: rgb(190 130 0 / 0.13);
+  --bad-soft: rgb(179 38 30 / 0.09);
+  --scrim: rgb(0 0 0 / 0.45);
+  --mono-tile: #d3dad5;
+  --shadow: 0 16px 40px -16px rgb(19 25 22 / 0.28);
 
-  --ink: #1b1b1d;
-  --ink-2: #3c3c40;
-  --ink-3: #5c5c61;
-  --ink-4: #6b6b71;
-  --line: oklch(0% 0 0 / 0.08);
-  --line-strong: oklch(0% 0 0 / 0.15);
-  --fill-1: oklch(0% 0 0 / 0.03);
-  --fill-2: oklch(0% 0 0 / 0.055);
-  --fill-3: oklch(0% 0 0 / 0.09);
-  --input: #ffffff;
-  --scrim: oklch(0% 0 0 / 0.25);
+  --p-claude: #b43d0a;
+  --p-codex: #09784e;
+  --p-kiro: #8a3bac;
+  --p-antigravity: #1358db;
+  --p-gemini: #0f8eb3;
+  --on-p-gemini: #ffffff;
+  --p-cursor: #a18018;
+  --on-p-cursor: #ffffff;
+  --p-copilot: #d0277e;
+  --on-p-copilot: #ffffff;
+  --p-grok: #383f3c;
+  --on-p-grok: #ffffff;
+  --p-other: #7b827e;
+}
 
-  --accent: #285ac4;
-  --accent-solid: #2e66d9;
-  --accent-solid-hover: #2858bd;
-  --accent-soft: oklch(55% 0.16 260 / 0.1);
-  --accent-line: oklch(52% 0.16 260 / 0.38);
-  --on-accent: #ffffff;
-  --focus: #2e66d9;
-
-  --ok: #146b3a;
-  --ok-soft: oklch(55% 0.13 158 / 0.12);
-  --warn: #865000;
-  --warn-soft: oklch(70% 0.14 75 / 0.16);
-  --bad: #b62d31;
-  --bad-soft: oklch(58% 0.19 25 / 0.1);
-  --bad-solid: #c4373a;
-
-  --chart-ok: #2f6fe0;
-  --chart-bad: #c4373a;
-  --chart-grid: oklch(0% 0 0 / 0.07);
-  --chart-track: oklch(0% 0 0 / 0.06);
-
-  --p-claude: #a35431;
-  --p-codex: #1b7756;
-  --p-gemini: #2063d8;
-  --p-copilot: #5252f1;
-  --p-antigravity: #7445d6;
-  --p-kimi: #2359f8;
-  --p-kiro: #b44617;
-  --p-grok: #55555b;
-  --p-qwen: #7340f2;
-  --p-zai: #1e7766;
-  --p-cursor: #866300;
-  --p-codebuddy: #0b6bc1;
-  --p-gitlab: #c6331f;
-  --p-kilo: #2e7741;
-  --p-opencode: #167580;
-  --p-experiential: #8c3de1;
-  --p-compat: #4f6b7a;
+@media (max-width: 900px) {
+  :root {
+    --h-bar: 52px;
+  }
+}
+@media (max-width: 640px) {
+  :root {
+    --pad: 16px;
+    --gap: 20px;
+  }
+}
+@media (max-width: 480px) {
+  :root {
+    --t-title: 600 24px/30px var(--font);
+  }
 }

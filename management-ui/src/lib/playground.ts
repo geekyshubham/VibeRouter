@@ -5,17 +5,19 @@
    ========================================================================== */
 import { useSyncExternalStore } from 'react';
 import { explainFailure } from './errors';
-import { num } from './format';
 
 interface ChatResponse {
   choices?: { message?: { content?: string } }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
 }
 export interface Turn {
   role: 'user' | 'assistant' | 'error';
   text: string;
   model?: string;
-  meta?: string;
+  /** How long the answer took. */
+  ms?: number;
+  /** `input` includes `cached`. */
+  tokens?: { input: number; cached: number; output: number };
 }
 interface State {
   turns: Turn[];
@@ -82,14 +84,19 @@ export const playground = {
         }),
       });
       const body = await response.text();
-      const took = `${((performance.now() - started) / 1000).toFixed(1)} s`;
+      const ms = performance.now() - started;
       if (!response.ok) {
-        turn = { role: 'error', text: explainFailure(response.status, body), model, meta: took };
+        turn = { role: 'error', text: explainFailure(response.status, body), model, ms };
       } else {
         const data = JSON.parse(body) as ChatResponse;
         const u = data.usage;
-        const tokens = u?.total_tokens ? ` · ${num(u.prompt_tokens ?? 0)} tokens in, ${num(u.completion_tokens ?? 0)} out` : '';
-        turn = { role: 'assistant', text: data.choices?.[0]?.message?.content || 'The model sent an empty reply.', model, meta: took + tokens };
+        turn = {
+          role: 'assistant',
+          text: data.choices?.[0]?.message?.content || 'The model sent an empty reply.',
+          model,
+          ms,
+          tokens: u?.total_tokens ? { input: u.prompt_tokens ?? 0, cached: u.prompt_tokens_details?.cached_tokens ?? 0, output: u.completion_tokens ?? 0 } : undefined,
+        };
       }
     } catch (err) {
       const text = controller.signal.aborted

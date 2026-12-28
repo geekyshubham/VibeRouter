@@ -1,0 +1,304 @@
+/* API keys. Also the rows of Settings: a flush panel whose lines reach both edges. */
+.panel.rows > .panel-head {
+  margin-bottom: var(--s-4);
+}
+.panel.rows > ul > li {
+  border-top: 1px solid var(--line);
+}
+.rows-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  padding: 0 var(--pad) var(--s-4);
+}
+.rows-empty {
+  padding: var(--s-4) var(--pad);
+  border-top: 1px solid var(--line);
+  font: var(--t-small);
+  color: var(--ink-3);
+}
+
+.key-provider {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 52px;
+  padding: var(--s-2) var(--pad);
+}
+.kp-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kp-name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.is-off .kp-name {
+  color: var(--ink-3);
+}
+.kp-url {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kp-count {
+  flex: none;
+  font: var(--t-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.kp-acts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s-1);
+}
+.kp-acts > .switch {
+  margin-left: var(--s-1);
+}
+/* A bare icon at the end stands under the switches and buttons of other rows. */
+.kp-acts > .icon-btn:last-child {
+  margin-right: -9px;
+}
+
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 44px;
+  padding: 4px var(--pad);
+}
+.key-row > .kp-acts {
+  margin-left: auto;
+}
+.key-note {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.secret {
+  min-width: 0;
+  overflow: hidden;
+  font: 400 13px/20px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.secret.shown {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+/* What belongs to a provider stands under its name, not under its tile. */
+.key-under {
+  margin-left: calc(var(--pad) + 36px);
+}
+.key-under:not(ul) {
+  margin-right: var(--pad);
+  padding-bottom: var(--s-3);
+}
+.key-under > .key-row {
+  padding-left: 0;
+  border-top: 1px solid var(--line);
+}
+ul.key-under + .key-form {
+  padding-top: var(--s-2);
+}
+
+/* ---------------------------------------------------------------- Sheets */
+
+.sheet-lede {
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.sheet-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+.sheet-form > .again {
+  align-self: flex-start;
+  margin: calc(var(--s-3) * -1) 0 0 -10px;
+}
+.presets {
+  margin: 0 calc(var(--s-5) * -1);
+  border-top: 1px solid var(--line);
+}
+.presets li {
+  border-bottom: 1px solid var(--line);
+}
+.presets button {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  min-height: 56px;
+  padding: var(--s-2) var(--s-5);
+  text-align: left;
+}
+.presets button:hover {
+  background: var(--hover);
+}
+.presets button:focus-visible {
+  outline-offset: -3px;
+}
+.presets button > span:not(.tile) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.presets b,
+.presets small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.presets small {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-3);
+}
+.presets svg {
+  color: var(--ink-3);
+}
+
+.checklist {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 0;
+}
+.checklist > legend {
+  margin-bottom: 6px;
+}
+.checklist > legend .muted {
+  margin-left: 6px;
+  font-weight: 400;
+}
+.checklist .search {
+  flex: none;
+}
+.checklist-box {
+  margin-top: var(--s-2);
+  border-block: 1px solid var(--line);
+}
+.checklist-scroll {
+  max-height: min(340px, 42dvh);
+  padding: var(--s-1) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.checklist-scroll > .hint {
+  padding: var(--s-2) 0;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 5px var(--s-1);
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+}
+.check:hover {
+  background: var(--hover);
+}
+.check.all {
+  min-height: 40px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  font: var(--t-small);
+  font-weight: 500;
+}
+.check > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  appearance: none;
+  border: 1.5px solid var(--ctl);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+.check input:is(:checked, :indeterminate) {
+  border-color: var(--action);
+  background: var(--action);
+}
+.check input:is(:checked, :indeterminate)::before {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--on-action);
+  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'><path d='M19 7 10 17l-5-5'/></svg>") center / 12px no-repeat;
+}
+.check input:indeterminate::before {
+  mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4' stroke-linecap='round'><path d='M6 12h12'/></svg>");
+}
+@media (forced-colors: active) {
+  .check input {
+    appearance: auto;
+  }
+}
+.checklist-add {
+  max-width: 100%;
+  margin: var(--s-1) 0;
+}
+.checklist-add > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .presets {
+    margin-inline: calc(var(--s-4) * -1);
+  }
+  .presets button {
+    padding-inline: var(--s-4);
+  }
+  .key-provider {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .key-provider .kp-text {
+    flex: 1 1 0;
+  }
+  .key-group .kp-name {
+    white-space: normal;
+  }
+  /* The counts go under the name. */
+  .key-provider:has(.kp-url) .kp-count {
+    order: 5;
+    flex: 1 1 100%;
+    padding-left: 36px;
+    font: var(--t-caption);
+  }
+  .key-row {
+    flex-wrap: wrap;
+  }
+  .new-key .input-row,
+  .key-form {
+    flex-wrap: wrap;
+  }
+  .new-key .input-row .inp,
+  .key-form .inp {
+    flex: 1 1 100%;
+  }
+  .new-key .input-row .btn {
+    flex: 1 1 0;
+  }
+  .key-under:not(ul) {
+    margin-left: var(--pad);
+  }
+}

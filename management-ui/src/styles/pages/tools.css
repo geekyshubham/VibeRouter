@@ -1,0 +1,51 @@
+/* Tool setup */
+.tool-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 420px) auto;
+  align-items: start;
+  justify-content: start;
+  gap: var(--s-4) var(--s-8);
+  margin-bottom: var(--s-5);
+}
+.tool-fields .seg {
+  min-height: var(--h-ctl);
+  align-items: center;
+  /* The first option's text stands under the label. */
+  margin-left: -10px;
+}
+.snippets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+.snippet {
+  min-width: 0;
+}
+.snippet figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  margin-bottom: var(--s-2);
+  font: var(--t-small);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.snippet figcaption > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.snippet figcaption .mono {
+  font-weight: 400;
+}
+.snippets + .hint {
+  margin-top: var(--s-4);
+}
+@media (max-width: 800px) {
+  .tool-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tool-fields .seg {
+    flex-wrap: wrap;
+  }
+}

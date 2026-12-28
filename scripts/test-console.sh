@@ -56,4 +56,11 @@ done
 curl -fs -o /dev/null "http://127.0.0.1:$PORT/management.html" || { cat "$WORK/log" >&2; exit 1; }
 # Every page against the real backend, then every flow against a pretend one.
 node "$ROOT/management-ui/uitest/smoke-readonly.mjs" "$KEY" "http://127.0.0.1:$PORT"
-node "$ROOT/management-ui/uitest/run-ui-tests.mjs"
+PARTS=()
+for part in 1 2 3; do
+  PART=$part/3 node "$ROOT/management-ui/uitest/run-ui-tests.mjs" &
+  PARTS+=($!)
+done
+FAILED=0
+for pid in "${PARTS[@]}"; do wait "$pid" || FAILED=1; done
+exit "$FAILED"

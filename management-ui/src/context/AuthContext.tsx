@@ -7,6 +7,7 @@
                   never asked for here, because it could not help.
      locked       running, but there is no valid session
      ready        signed in
+   `app` is the desktop app that runs the server, so the gate can say where to go.
    ========================================================================== */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -14,9 +15,12 @@ import apiClient, { AuthError, NetworkError, registerAuthErrorHandler, setCreden
 import { reason } from '../lib/errors';
 import { playground } from '../lib/playground';
 import { pendingTicket } from '../lib/session';
+import type { AuthMode, DesktopApp } from '../lib/types';
 import { useOnline } from './OnlineContext';
 
 const TOKEN_STORAGE = 'vp_mgmt_key';
+/** Kept so the gate can still say how to start a server that does not answer. */
+const APP_STORAGE = 'vr_app';
 const RETRY_MS = 3000;
 
 type Phase = 'connecting' | 'unreachable' | 'locked' | 'ready';
@@ -25,6 +29,8 @@ interface AuthCtx {
   phase: Phase;
   /** Why the console is locked, when there is something to say. */
   notice: string;
+  /** Which desktop app runs the server; undefined when an older backend does not say. */
+  app: DesktopApp | undefined;
   /** Try the backend again now. */
   retry: () => Promise<void>;
   login: (key: string) => Promise<void>;
@@ -39,11 +45,17 @@ function keep(token: string) {
   else sessionStorage.removeItem(TOKEN_STORAGE);
 }
 
+function savedApp(): DesktopApp | undefined {
+  const app = localStorage.getItem(APP_STORAGE);
+  return app === 'mac' || app === 'windows' || app === 'none' ? app : undefined;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const { setOnline } = useOnline();
   const [phase, setPhase] = useState<Phase>('connecting');
   const [notice, setNotice] = useState('');
+  const [app, setApp] = useState(savedApp);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const attempt = useRef<Promise<void> | null>(null);
@@ -67,9 +79,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setCredential(stored);
       if (!stored) {
         // /auth-mode needs no key, so this only asks whether the backend answers at all.
-        await apiClient.get('/auth-mode').catch((err) => {
+        const mode = await apiClient.get<AuthMode>('/auth-mode').catch((err) => {
           if (err instanceof NetworkError) throw err;
+          return undefined;
         });
+        setApp(mode?.app);
+        if (mode?.app) localStorage.setItem(APP_STORAGE, mode.app);
+        else localStorage.removeItem(APP_STORAGE);
         setNotice(problem);
         setPhase('locked');
         return;
@@ -154,7 +170,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [setOnline],
   );
 
-  const value = useMemo(() => ({ phase, notice, retry, login, lock }), [phase, notice, retry, login, lock]);
+  const value = useMemo(() => ({ phase, notice, app, retry, login, lock }), [phase, notice, app, retry, login, lock]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

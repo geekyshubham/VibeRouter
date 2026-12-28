@@ -16,6 +16,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"],
+  "include": ["src", "uitest/gallery"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

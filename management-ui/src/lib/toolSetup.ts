@@ -8,7 +8,10 @@ export interface SetupInput {
   root: string;
   key: string;
   model: string;
+  /** The computer the tool runs on uses Windows. */
   windows: boolean;
+  /** The tool runs on the computer that runs VibeRouter. */
+  here: boolean;
 }
 export interface Snippet {
   /** Where it goes: a file path, or "Terminal". */
@@ -19,7 +22,7 @@ export interface ToolSetup {
   id: string;
   name: string;
   steps: (input: SetupInput) => Snippet[];
-  note?: string;
+  note?: string | ((input: SetupInput) => string);
 }
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
@@ -126,6 +129,7 @@ export const TOOLS: ToolSetup[] = [
         },
       ];
     },
-    note: 'The tool must run on this computer. Tools that call models from their own servers, such as Cursor, cannot reach this address.',
+    note: ({ here }) =>
+      `${here ? 'The tool must run on the computer that runs VibeRouter.' : 'The device must be able to open this address.'} Tools that call models from their own servers, such as Cursor, usually cannot reach it.`,
   },
 ];
