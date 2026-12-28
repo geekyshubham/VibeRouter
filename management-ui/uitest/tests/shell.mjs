@@ -162,6 +162,8 @@ test('the command palette finds accounts and models and runs actions', async ({ 
     await page.getByLabel('Search commands').fill(text);
     await page.waitForTimeout(60);
     await page.keyboard.press('Enter');
+    // The shortcut also closes the menu, so the next one must not come before it is gone.
+    await page.getByRole('dialog', { name: 'Command menu' }).waitFor({ state: 'detached' });
   };
   await run('one example');
   await eventually(() => page.url().endsWith('/accounts?account=claude-one%40example.com.json'), 'the account');

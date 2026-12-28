@@ -1,6 +1,6 @@
 /* Accounts: limits and states, order, names, switches, the sheets, and signing in. */
 import assert from 'node:assert/strict';
-import { test, copied, eventually, seen, show, toast, PHONE, REMOTE_ORIGIN } from '../harness.mjs';
+import { test, copied, eventually, seen, settled, show, toast, PHONE, REMOTE_ORIGIN } from '../harness.mjs';
 import { lowContrast, offStyle, overflow } from '../checks.mjs';
 import { at } from '../fixtures.mjs';
 
@@ -545,7 +545,7 @@ for (const width of [1360, 390, 320]) {
     const problems = [];
     for (const path of ['overview', 'accounts', 'accounts?account=claude-work%40example.org.json', 'accounts?account=key%3Aopencode-go%3A1']) {
       await show(page, path);
-      await page.waitForTimeout(300);
+      await settled(page);
       for (const check of [lowContrast, overflow, offStyle]) problems.push(...(await page.evaluate(check)).map((p) => `${path}: ${p}`));
     }
     assert.deepEqual(problems, []);
@@ -558,7 +558,7 @@ for (const theme of ['light', 'dark']) {
       const problems = [];
       for (const path of ['accounts', 'overview', ...SHEETS.map((s) => `accounts?${s}`)]) {
         await show(page, path);
-        await page.waitForTimeout(250);
+        await settled(page, 250);
         for (const check of [lowContrast, overflow, offStyle]) problems.push(...(await page.evaluate(check)).map((p) => `${path}: ${p}`));
       }
       assert.deepEqual(problems, []);

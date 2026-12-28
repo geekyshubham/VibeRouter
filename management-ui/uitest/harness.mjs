@@ -24,7 +24,7 @@ export const test = (name, run, options = {}) => tests.push({ name, run, options
 export const PAGES = ['overview', 'accounts', 'usage', 'models', 'tools', 'keys', 'playground', 'logs', 'logs?view=failed', 'settings'];
 export const PHONE = { width: 390, height: 844 };
 
-export const eventually = async (check, what, ms = 5000) => {
+export const eventually = async (check, what, ms = 15_000) => {
   const end = Date.now() + ms;
   for (;;) {
     if (await check()) return;
@@ -32,7 +32,7 @@ export const eventually = async (check, what, ms = 5000) => {
     await new Promise((r) => setTimeout(r, 50));
   }
 };
-export const seen = (locator) => locator.first().waitFor({ timeout: 5000 });
+export const seen = (locator) => locator.first().waitFor({ timeout: 15_000 });
 export const toast = (page, text) => seen(page.locator('.toast', { hasText: text }));
 /** What has keyboard focus: its label, else its tag. */
 export const focused = (page) => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName);
@@ -40,5 +40,13 @@ export const focused = (page) => page.evaluate(() => document.activeElement?.get
 export const show = async (page, path, origin = ORIGIN) => {
   await page.goto(`${origin}/management.html#/${path}`);
   await seen(page.locator('.view'));
+};
+/** Waits until what was opened has loaded and stands still. A page still fading in has no contrast. */
+export const settled = async (page, ms = 300) => {
+  await page.waitForTimeout(ms);
+  await eventually(
+    () => page.evaluate(() => document.getAnimations().every((a) => a.playState === 'finished' || a.effect?.getComputedTiming().iterations === Infinity)),
+    'the animations to end',
+  );
 };
 export const copied = (page) => page.evaluate(() => navigator.clipboard.readText());

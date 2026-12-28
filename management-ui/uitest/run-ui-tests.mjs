@@ -15,12 +15,12 @@
    ========================================================================== */
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { chromium } from 'playwright';
 import { buildGallery } from './gallery/build.mjs';
 import { Backend, DIST, ORIGIN, REMOTE_ORIGIN } from './mock.mjs';
 import { tests } from './harness.mjs';
 
-const PARALLEL = 6;
 
 for (const file of readdirSync(new URL('./tests', import.meta.url)).filter((f) => f.endsWith('.mjs')).sort()) {
   const before = tests.length;
@@ -30,6 +30,8 @@ for (const file of readdirSync(new URL('./tests', import.meta.url)).filter((f) =
 
 const filter = process.argv[2]?.toLowerCase() ?? '';
 const [part, parts] = (process.env.PART ?? '1/1').split('/').map(Number);
+// Too many pages at once on a small machine and every wait runs out.
+const PARALLEL = Math.min(6, Math.max(2, Math.floor((1.5 * availableParallelism()) / parts)));
 const inFile = tests.filter((t) => t.file === filter);
 const wanted = (inFile.length ? inFile : tests.filter((t) => t.name.toLowerCase().includes(filter))).filter((_, i) => i % parts === part - 1);
 if (wanted.length === 0) {

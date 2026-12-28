@@ -1,6 +1,6 @@
 /* The shared components, on the gallery page (uitest/gallery/main.tsx). */
 import assert from 'node:assert/strict';
-import { ORIGIN, eventually, focused, seen, test, toast } from '../harness.mjs';
+import { ORIGIN, eventually, focused, seen, settled, test, toast } from '../harness.mjs';
 import { lowContrast, offStyle, overflow } from '../checks.mjs';
 
 const open = async (page) => {
@@ -144,14 +144,14 @@ for (const theme of ['light', 'dark']) {
         for (const p of [...(await page.evaluate(lowContrast)), ...(await page.evaluate(overflow)), ...(await page.evaluate(offStyle))]) problems.push(`${where}: ${p}`);
       };
       await open(page);
-      await page.waitForTimeout(300);
+      await settled(page);
       await check('page');
       await page.getByRole('button', { name: 'More for this table' }).click();
-      await page.waitForTimeout(100);
+      await settled(page, 100);
       await check('menu');
       await page.keyboard.press('Escape');
       await page.getByRole('button', { name: 'Open the sheet' }).click();
-      await page.waitForTimeout(100);
+      await settled(page, 100);
       await check('sheet');
       assert.deepEqual(problems, []);
     }, { viewport: { width, height: 900 } });
