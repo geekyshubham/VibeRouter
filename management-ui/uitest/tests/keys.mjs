@@ -158,6 +158,21 @@ test('settings of the console are saved one at a time', async ({ page, api }) =>
   await seen(page.getByText('Nothing is recorded yet.'));
 });
 
+test('the 5-hour limit of Codex can start by itself, except where the Mac app does it', async ({ page, api }) => {
+  await show(page, 'settings');
+  await seen(page.getByLabel('Check limits every'));
+  const codex = page.getByRole('switch', { name: 'Start again after a reset' });
+  assert.equal(await codex.count(), 0);
+  api.client = { ...api.client, platform: 'linux', app: 'none' };
+  await page.reload();
+  await codex.click();
+  await toast(page, 'Codex limits start again by themselves');
+  await page.getByLabel('Wait after the reset').selectOption('10');
+  await eventually(() => api.settings.auto_start_wait_minutes === 10, 'the wait');
+  assert.deepEqual(api.written('PATCH', '/console-settings').map((w) => w.body), [{ auto_start_codex: true }, { auto_start_wait_minutes: 10 }]);
+  assert.equal(await codex.getAttribute('aria-checked'), 'true');
+});
+
 test('a failed settings backend takes down only its own panel', async ({ page, api }) => {
   api.override.set('GET /console-settings', { status: 503, body: { error: 'VibeRouter is still starting.' } });
   await show(page, 'settings');

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // Settings are the choices the console saves for itself.
@@ -16,6 +17,9 @@ type Settings struct {
 	LimitsRefreshMinutes int  `json:"limits_refresh_minutes"`
 	StatusRefreshMinutes int  `json:"status_refresh_minutes"`
 	PricesAutoUpdate     bool `json:"prices_auto_update"`
+	// Start Codex's 5-hour limit again after it resets.
+	AutoStartCodex       bool `json:"auto_start_codex"`
+	AutoStartWaitMinutes int  `json:"auto_start_wait_minutes"`
 }
 
 // Patch changes the settings that are not nil.
@@ -25,6 +29,8 @@ type Patch struct {
 	LimitsRefreshMinutes *int  `json:"limits_refresh_minutes"`
 	StatusRefreshMinutes *int  `json:"status_refresh_minutes"`
 	PricesAutoUpdate     *bool `json:"prices_auto_update"`
+	AutoStartCodex       *bool `json:"auto_start_codex"`
+	AutoStartWaitMinutes *int  `json:"auto_start_wait_minutes"`
 }
 
 // ErrOutOfRange marks a value the owner can correct. Its text is meant for a person.
@@ -32,7 +38,7 @@ var ErrOutOfRange = errors.New("out of range")
 
 // Defaults are the settings before the owner changes anything.
 func Defaults() Settings {
-	return Settings{UsageRecording: true, UsageKeepDays: 400, LimitsRefreshMinutes: 5, StatusRefreshMinutes: 10, PricesAutoUpdate: true}
+	return Settings{UsageRecording: true, UsageKeepDays: 400, LimitsRefreshMinutes: 5, StatusRefreshMinutes: 10, PricesAutoUpdate: true, AutoStartWaitMinutes: 3}
 }
 
 // Store reads and saves the settings file. It is safe for concurrent use.
@@ -101,6 +107,7 @@ func apply(s Settings, p Patch) (Settings, error) {
 		{p.UsageKeepDays, &s.UsageKeepDays, 7, 400, "Keep usage for 7 to 400 days."},
 		{p.LimitsRefreshMinutes, &s.LimitsRefreshMinutes, 2, 30, "Check limits every 2 to 30 minutes."},
 		{p.StatusRefreshMinutes, &s.StatusRefreshMinutes, 2, 60, "Check provider status every 2 to 60 minutes."},
+		{p.AutoStartWaitMinutes, &s.AutoStartWaitMinutes, 0, 60, "Wait 0 to 60 minutes after the reset."},
 	} {
 		if field.value == nil {
 			continue
@@ -110,11 +117,13 @@ func apply(s Settings, p Patch) (Settings, error) {
 		}
 		*field.target = *field.value
 	}
-	if p.UsageRecording != nil {
-		s.UsageRecording = *p.UsageRecording
-	}
-	if p.PricesAutoUpdate != nil {
-		s.PricesAutoUpdate = *p.PricesAutoUpdate
+	for _, field := range []struct{ value, target *bool }{
+		{p.UsageRecording, &s.UsageRecording}, {p.PricesAutoUpdate, &s.PricesAutoUpdate},
+		{p.AutoStartCodex, &s.AutoStartCodex},
+	} {
+		if field.value != nil {
+			*field.target = *field.value
+		}
 	}
 	return s, nil
 }
@@ -123,3 +132,9 @@ type rangeError string
 
 func (e rangeError) Error() string        { return string(e) }
 func (e rangeError) Is(target error) bool { return target == ErrOutOfRange }
+
+// AutoStart says whether the 5-hour limit of a provider is started again after it resets, and
+// how long to wait first.
+func (s Settings) AutoStart(provider string) (bool, time.Duration) {
+	return provider == "codex" && s.AutoStartCodex, time.Duration(s.AutoStartWaitMinutes) * time.Minute
+}

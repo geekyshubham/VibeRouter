@@ -304,6 +304,18 @@ export class Backend {
       case 'POST /quota/refresh':
         this.quota = this.quota.map((q) => (q.checked_at && q.state !== 'off' && (!body?.auth_index || body.auth_index === q.auth_index) ? { ...q, state: q.state === 'stale' ? 'ok' : q.state, checked_at: at() } : q));
         return { status: 202, body: ok };
+      case 'POST /quota/start':
+      case 'POST /quota/use-reset': {
+        const q = this.quota.find((one) => one.auth_index === body?.auth_index);
+        if (!q) return { status: 404, body: { error: 'That account is gone.' } };
+        const starting = path === '/quota/start';
+        if (starting ? !q.start?.can_start : !q.saved_resets?.available) return { status: 409, body: { error: 'There is nothing to use.' } };
+        const change = starting
+          ? { start: { ...q.start, can_start: false, last: { at: at(), ok: true, auto: false, message: '' } } }
+          : { saved_resets: { ...q.saved_resets, available: q.saved_resets.available - 1 } };
+        this.quota = this.quota.map((one) => (one === q ? { ...one, ...change } : one));
+        return { status: 'ok', message: starting ? 'Codex answered, so the 5-hour limit is counting now.' : 'Reset used. The limit is empty again.' };
+      }
       case 'PATCH /providers/status':
         if (!this.#providers().some((p) => p.id === body.provider)) return { status: 404, body: { error: 'That provider is not known.' } };
         this.providersOff[body.disabled ? 'add' : 'delete'](body.provider);

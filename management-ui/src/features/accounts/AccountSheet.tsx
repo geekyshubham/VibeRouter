@@ -16,16 +16,17 @@ import Switch from '../../components/Switch';
 import { useToast } from '../../context/ToastContext';
 import { pluckArray } from '../../lib/apiClient';
 import { failed as sayFailed } from '../../lib/errors';
-import { absolute, ago, moment, num, plural, shiftDay, todayKey, tokens, usd } from '../../lib/format';
+import { absolute, ago, num, plural, shiftDay, todayKey, tokens, usd } from '../../lib/format';
 import { requestBuckets, STATE_LABEL } from '../../lib/health';
 import Icon from '../../lib/icons';
 import { modelPath, PROVIDER_KEYS_PATH } from '../../lib/links';
 import { privateText } from '../../lib/privacy';
 import type { AuthFile, QuotaWindow } from '../../lib/types';
 import { NAME_LIMIT, type AccountActions } from '../../lib/useAccountActions';
-import { useCheckLimits, useClientInfo, useUsageSummary, type Account } from '../../lib/useConsoleData';
+import { useCheckLimits, useUsageSummary, type Account } from '../../lib/useConsoleData';
 import { useOptionalQuery } from '../../lib/useManagementQuery';
 import { useNow } from '../../lib/useNow';
+import LimitActions from './LimitActions';
 import { accountReason, hasNumbers, noLimitsText, signInAgainPath } from './words';
 
 interface Props {
@@ -211,11 +212,9 @@ const Meters = ({ windows }: { windows: QuotaWindow[] }) => (
 
 function Limits({ account: a }: { account: Account }) {
   const now = useNow();
-  const client = useClientInfo();
   const { quota } = a;
   if (!quota) return null;
   const groups = (quota.groups ?? []).filter((g) => g.windows?.length || g.message);
-  const saved = quota.saved_resets;
   return (
     <Part title="Limits" aside={quota.checked_at && a.state !== 'off' && <span title={absolute(quota.checked_at)}>Checked {ago(quota.checked_at, now)}</span>}>
       {!hasNumbers(a) && <p className="hint">{noLimitsText(a)}</p>}
@@ -233,25 +232,7 @@ function Limits({ account: a }: { account: Account }) {
           {quota.state === 'ok' && quota.message && <p className="hint">{quota.message}</p>}
         </>
       )}
-      {saved && saved.available > 0 && (
-        <p className="hint">
-          {plural(saved.available, 'saved reset')}.{' '}
-          {saved.use_url ? (
-            <>
-              Use {saved.available === 1 ? 'it' : 'one'}
-              {saved.next_expires_at && ` before ${moment(saved.next_expires_at, now)}`} on{' '}
-              <a className="link" href={saved.use_url} target="_blank" rel="noopener noreferrer">
-                {new URL(saved.use_url).hostname}
-              </a>
-              .
-            </>
-          ) : client.data?.app === 'mac' ? (
-            `Use ${saved.available === 1 ? 'it' : 'one'}${saved.next_expires_at ? ` before ${moment(saved.next_expires_at, now)}` : ''} in the Mac app.`
-          ) : (
-            saved.next_expires_at && `${saved.available === 1 ? 'It' : 'The first one'} expires ${moment(saved.next_expires_at, now)}.`
-          )}
-        </p>
-      )}
+      <LimitActions account={a} />
     </Part>
   );
 }

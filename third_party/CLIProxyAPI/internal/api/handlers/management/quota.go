@@ -62,6 +62,7 @@ func (h *Handler) limits() *quota.Service {
 			Transport:  func(id string) http.RoundTripper { return h.accountTransport(h.authByID(id)) },
 			Interval:   func() time.Duration { return time.Duration(h.consoleChoices().LimitsRefreshMinutes) * time.Minute },
 			Background: runtime.GOOS != "darwin",
+			AutoStart:  func(provider string) (bool, time.Duration) { return h.consoleChoices().AutoStart(provider) },
 		})
 		service.Start()
 		h.accounts.limits.Store(service)
@@ -285,6 +286,36 @@ func (h *Handler) PostQuotaRefresh(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusAccepted, gin.H{"status": "ok"})
+}
+
+// PostQuotaStart sends one very short request, so that the 5-hour limit of an account starts
+// counting now.
+//
+// POST /v0/management/quota/start {"auth_index": "..."}
+func (h *Handler) PostQuotaStart(c *gin.Context) { h.quotaAction(c, h.limits().StartLimit) }
+
+// PostQuotaUseReset uses one of the account's saved limit resets, which cannot be undone.
+//
+// POST /v0/management/quota/use-reset {"auth_index": "..."}
+func (h *Handler) PostQuotaUseReset(c *gin.Context) { h.quotaAction(c, h.limits().UseReset) }
+
+func (h *Handler) quotaAction(c *gin.Context, act func(index string) (string, error)) {
+	var body struct {
+		AuthIndex string `json:"auth_index"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.AuthIndex) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
+		return
+	}
+	message, err := act(strings.TrimSpace(body.AuthIndex))
+	switch {
+	case errors.Is(err, quota.ErrNoAccount):
+		c.JSON(http.StatusNotFound, gin.H{"error": accountNotFoundMessage})
+	case err != nil:
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "message": message})
+	}
 }
 
 // accountPlan names the plan from the last check, else from the sign-in itself.

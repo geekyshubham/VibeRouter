@@ -29,6 +29,7 @@ type AccountReport struct {
 	Windows     []WindowReport `json:"windows"`
 	Groups      []GroupReport  `json:"groups"`
 	SavedResets *ResetsReport  `json:"saved_resets"`
+	Start       *StartReport   `json:"start"` // null without a 5-hour limit that can be started
 }
 
 type Headline struct {
@@ -60,6 +61,7 @@ type GroupReport struct {
 
 type ResetsReport struct {
 	Available     int        `json:"available"`
+	UsableNow     bool       `json:"usable_now"`
 	NextExpiresAt *time.Time `json:"next_expires_at"`
 	UseURL        string     `json:"use_url"`
 }
@@ -144,8 +146,9 @@ func (s *Service) report(account Account, now time.Time) AccountReport {
 		out.Headline = &Headline{GroupID: top.group, WindowID: top.window.ID}
 	}
 	if r := snapshot.Resets; r != nil {
-		out.SavedResets = &ResetsReport{Available: r.Available, NextExpiresAt: moment(r.NextExpiresAt), UseURL: r.UseURL}
+		out.SavedResets = &ResetsReport{Available: r.Available, UsableNow: r.UsableNow, NextExpiresAt: moment(r.NextExpiresAt), UseURL: r.UseURL}
 	}
+	out.Start = s.startReport(account, st, now)
 	return out
 }
 

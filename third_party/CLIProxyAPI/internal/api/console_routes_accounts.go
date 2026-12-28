@@ -7,6 +7,8 @@ func (s *Server) registerConsoleAccountRoutes(mgmt *gin.RouterGroup) {
 	mgmt.GET("/quota", s.mgmt.GetQuota)
 	mgmt.POST("/quota/refresh", s.mgmt.PostQuotaRefresh)
 	mgmt.GET("/quota/forecast", s.mgmt.GetQuotaForecast)
+	mgmt.POST("/quota/start", s.mgmt.PostQuotaStart)
+	mgmt.POST("/quota/use-reset", s.mgmt.PostQuotaUseReset)
 
 	mgmt.GET("/providers", s.mgmt.GetProviders)
 	mgmt.PATCH("/providers/status", s.mgmt.PatchProviderStatus)

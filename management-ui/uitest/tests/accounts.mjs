@@ -222,9 +222,41 @@ test('the account sheet shows every limit, group, reset, model and detail', asyn
   await box.waitFor({ state: 'detached' });
   assert.ok(!page.url().includes('account='));
   await page.getByRole('button', { name: 'Billing', exact: true }).click();
-  await seen(sheet(page, 'Billing').getByText(/^2 saved resets\. Use one before .+ on claude\.ai\.$/));
-  // Shown, never spent from here.
-  assert.equal(await sheet(page, 'Billing').getByRole('button', { name: /reset/i }).count(), 0);
+  await seen(sheet(page, 'Billing').getByText(/^2 saved resets\. The first one expires /));
+}, { scale: 'large' });
+
+test('a saved reset is used only after a yes, and once', async ({ page, api }) => {
+  await show(page, 'accounts?account=claude-one%40example.com.json');
+  const use = page.getByRole('button', { name: 'Use a saved reset' });
+  await use.click();
+  await seen(page.getByRole('alertdialog').getByText(/1 of 2 saved resets and cannot be undone/));
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(api.written('POST', '/quota/use-reset').length, 0);
+  await use.click();
+  await page.getByRole('button', { name: 'Use reset', exact: true }).click();
+  await toast(page, 'Reset used. The limit is empty again.');
+  const [q] = api.quota;
+  assert.deepEqual(api.written('POST', '/quota/use-reset').map((w) => w.body), [{ auth_index: q.auth_index }]);
+  await seen(page.getByText(/^1 saved reset\. It expires /));
+  api.override.set('POST /quota/use-reset', { status: 409, body: { error: 'Claude did not use the reset, because this account is not at a limit.' } });
+  await use.click();
+  await page.getByRole('button', { name: 'Use reset', exact: true }).click();
+  await toast(page, 'Claude did not use the reset, because this account is not at a limit.');
+});
+
+test('the 5-hour limit is started from the account sheet, and failures are explained', async ({ page, api }) => {
+  const q = api.quota.find((one) => one.start);
+  await show(page, `accounts?account=${encodeURIComponent(q.name)}`);
+  const start = page.getByRole('button', { name: 'Start the 5-hour limit' });
+  api.override.set('POST /quota/start', { status: 409, body: { error: 'Codex could not be reached. Try again later.' } });
+  await start.click();
+  await toast(page, 'Codex could not be reached. Try again later.');
+  api.override.delete('POST /quota/start');
+  await start.click();
+  await toast(page, 'Codex answered, so the 5-hour limit is counting now.');
+  await seen(page.getByText('Started just now.'));
+  await start.waitFor({ state: 'detached' });
+  assert.deepEqual(api.written('POST', '/quota/start').at(-1).body, { auth_index: q.auth_index });
 }, { scale: 'large' });
 
 test('removing an account asks first and closes its sheet', async ({ page, api }) => {

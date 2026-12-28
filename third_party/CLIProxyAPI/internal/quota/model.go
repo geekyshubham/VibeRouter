@@ -1,5 +1,5 @@
 // Package quota reads how much each account has left, when that resets and how long it lasts.
-// It only reads: nothing here spends a saved reset or starts a limit window.
+// Checks only read. Starting a 5-hour limit is in start.go and using a saved reset in resets.go.
 //
 // The provider rules are a port of the Mac app's NativeUsageFetcher.swift, UsagePoller.swift,
 // UsageForecast.swift and QuotaPoolMath.swift. Keep them alike.
@@ -83,7 +83,9 @@ type Plan struct {
 
 // Resets counts the saved limit resets of an account.
 type Resets struct {
-	Available     int       `json:"available"`
+	Available int `json:"available"`
+	// Claude saves some resets until a limit is reached.
+	UsableNow     bool      `json:"usable_now,omitempty"`
 	NextExpiresAt time.Time `json:"next_expires_at,omitzero"`
 	UseURL        string    `json:"use_url,omitempty"`
 }

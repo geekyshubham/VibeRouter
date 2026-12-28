@@ -152,8 +152,7 @@ func claudePlan(plan, tier string) Plan {
 	return Plan{Type: plan, Label: label}
 }
 
-// Saved resets. The two reads below list them; using one is a different request that this
-// package does not make.
+// Saved resets. The two reads below list them; useClaudeReset uses one.
 
 type claudeInventory struct {
 	available int
@@ -161,12 +160,27 @@ type claudeInventory struct {
 	// The provider told this sign-in that the reset can only be seen on claude.ai.
 	webOnly bool
 	usable  bool
+	// What to send to use one: the program, and the grant when it has several.
+	program, grant string
 }
 
+var claudeResetHeaders = map[string]string{"anthropic-beta": "oauth-2025-04-20", "x-app": "cli", "User-Agent": "claude-code/2.1.283"}
+
 func fetchClaudeResets(c *check) (*Resets, bool) {
-	headers := map[string]string{"anthropic-beta": "oauth-2025-04-20", "x-app": "cli", "User-Agent": "claude-code/2.1.283"}
+	best := readClaudeInventory(c)
+	if best == nil {
+		return nil, false
+	}
+	if best.webOnly && best.available == 0 {
+		return nil, true // there may be one, but this sign-in cannot tell
+	}
+	return &Resets{Available: best.available, UsableNow: best.usable, NextExpiresAt: best.expires, UseURL: "https://claude.ai/settings/usage"}, true
+}
+
+// readClaudeInventory returns nil when the provider did not say.
+func readClaudeInventory(c *check) *claudeInventory {
 	probe := func(query string) object {
-		answer, err := c.get(claudeAPI+"/usage?"+query, headers)
+		answer, err := c.get(claudeAPI+"/usage?"+query, claudeResetHeaders)
 		if err != nil {
 			return nil
 		}
@@ -180,17 +194,10 @@ func fetchClaudeResets(c *check) (*Resets, bool) {
 	cedar, cedarOK := claudeField(anytime, "cedar_ember")
 	wallCedar, wallCedarOK := claudeField(wall, "cedar_ember")
 	juniper, juniperOK := claudeField(wall, "juniper_tide")
-	best := preferClaudeInventory(
+	return preferClaudeInventory(
 		claudeResets(cedar, cedarOK, nil, false, c.now),
 		claudeResets(wallCedar, wallCedarOK, juniper, juniperOK, c.now),
 	)
-	if best == nil {
-		return nil, false
-	}
-	if best.webOnly && best.available == 0 {
-		return nil, true // there may be one, but this sign-in cannot tell
-	}
-	return &Resets{Available: best.available, NextExpiresAt: best.expires, UseURL: "https://claude.ai/settings/usage"}, true
 }
 
 // claudeField reports whether the provider answered about a field. A field that is missing from
@@ -232,14 +239,16 @@ func claudeResets(cedar object, cedarOK bool, juniper object, juniperOK bool, no
 				out.expires = ends
 			}
 			if flag(cedar, "eligible") && flag(grant, "usable_now") && !cooling && text(cedar, "next_grant_id") == text(grant, "id") {
-				out.usable = true
+				out.usable, out.program, out.grant = true, claudeSavedGrant, text(grant, "id")
 			}
 		}
 		out.webOnly = out.available == 0 && strings.EqualFold(text(cedar, "ineligible_reason"), "surface")
 	}
 	if session {
 		out.available++
-		out.usable = true
+		if !out.usable {
+			out.usable, out.program = true, claudeSessionReset
+		}
 	}
 	return out
 }

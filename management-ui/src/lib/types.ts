@@ -387,7 +387,10 @@ export interface AccountQuota {
   headline: { group_id: string; window_id: string } | null;
   windows: QuotaWindow[];
   groups: QuotaGroup[];
-  saved_resets: { available: number; next_expires_at: string | null; use_url: string } | null;
+  /** usable_now is false when the provider keeps the reset until a limit is reached. An older backend leaves it out and cannot use one. */
+  saved_resets: { available: number; usable_now?: boolean; next_expires_at: string | null; use_url: string } | null;
+  /** null without a 5-hour limit that a request can start; undefined from an older backend. auto_at is null when it does not start by itself. */
+  start?: { can_start: boolean; auto_at: string | null; last: { at: string; ok: boolean; auto: boolean; message: string } | null } | null;
 }
 /** GET /quota */
 export interface QuotaResponse {
@@ -490,4 +493,8 @@ export interface ConsoleSettings {
   /** 2 to 60 */
   status_refresh_minutes: number;
   prices_auto_update: boolean;
+  /** Start Codex's 5-hour limit again after it resets. Missing from an older backend. */
+  auto_start_codex?: boolean;
+  /** 0 to 60 */
+  auto_start_wait_minutes?: number;
 }

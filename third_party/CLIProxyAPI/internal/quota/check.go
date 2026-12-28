@@ -90,6 +90,7 @@ func (c *check) get(address string, headers map[string]string) (reply, error) {
 	return c.send(http.MethodGet, address, nil, headers)
 }
 
+// send is one request of a check. When the provider asks to slow down, the check leaves it alone.
 func (c *check) send(method, address string, body []byte, headers map[string]string) (reply, error) {
 	target, err := url.Parse(address)
 	if err != nil {
@@ -101,6 +102,24 @@ func (c *check) send(method, address string, body []byte, headers map[string]str
 	if slow {
 		return reply{}, errSlowDown
 	}
+	answer, err := c.do(method, address, body, headers)
+	if err != nil {
+		return reply{}, err
+	}
+	after := answer.header.Get("Retry-After")
+	if answer.status == http.StatusTooManyRequests || (answer.status == http.StatusServiceUnavailable && after != "") {
+		c.mu.Lock()
+		if c.slowHost == "" {
+			c.slowHost, c.retryAfter = target.Host, after
+		}
+		c.mu.Unlock()
+		return reply{}, errSlowDown
+	}
+	return answer, nil
+}
+
+// do sends one request with the account's token and returns whatever the provider answers.
+func (c *check) do(method, address string, body []byte, headers map[string]string) (reply, error) {
 	req, err := http.NewRequestWithContext(c.ctx, method, address, bytes.NewReader(body))
 	if err != nil {
 		return reply{}, errUnreachable
@@ -115,15 +134,6 @@ func (c *check) send(method, address string, body []byte, headers map[string]str
 		return reply{}, errUnreachable
 	}
 	defer func() { _ = resp.Body.Close() }()
-	after := resp.Header.Get("Retry-After")
-	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusServiceUnavailable && after != "") {
-		c.mu.Lock()
-		if c.slowHost == "" {
-			c.slowHost, c.retryAfter = target.Host, after
-		}
-		c.mu.Unlock()
-		return reply{}, errSlowDown
-	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReply))
 	if err != nil {
 		return reply{}, errUnreachable

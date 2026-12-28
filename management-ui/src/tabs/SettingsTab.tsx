@@ -3,6 +3,7 @@
      Routing           how accounts take turns, retries               /config
      Limits and usage  how often limits are checked, what is recorded,
                        where prices come from                /console-settings
+     5-hour limit      whether Codex's starts by itself      /console-settings
      Network           outgoing HTTP(S) or SOCKS proxy                /config
      Privacy and look  this browser only
      Diagnostics       file logging, request log, debug               /config
@@ -129,6 +130,7 @@ export default function SettingsTab() {
         <Unsettled id="routing-title" title="Routing" what="settings" query={cfg} rows={2} />
       )}
 
+      <AutoStart />
       <LimitsAndUsage />
 
       {c && (
@@ -157,6 +159,62 @@ export default function SettingsTab() {
 
       <About />
     </section>
+  );
+}
+
+/* ----------------------------------------------------------- 5-HOUR LIMIT */
+
+const waits = (n: number) => (n === 0 ? 'No wait' : `${n} minutes`);
+
+/** Not on a Mac, where the app does this with a setting of its own. */
+function AutoStart() {
+  const { toast } = useToast();
+  const { busy, run } = useBusy();
+  const { data: s } = useConsoleSettings();
+  const { data: client } = useClientInfo();
+  const { accounts } = useAccounts();
+  const write = useOptimisticWrite<ConsoleSettings>('/console-settings');
+  const count = accounts.filter((a) => a.provider.key === 'codex').length;
+  if (!s || s.auto_start_wait_minutes === undefined || !client || client.platform === 'darwin' || count === 0) return null;
+
+  async function save(patch: Partial<ConsoleSettings>, note: string) {
+    const key = Object.keys(patch)[0] as keyof ConsoleSettings;
+    const before = { [key]: s![key] };
+    try {
+      await run(key, () => write((d) => ({ ...d, ...patch }), (d) => ({ ...d, ...before }), () => apiClient.patch('/console-settings', patch)));
+      toast(note, 'ok');
+    } catch (err) {
+      toast(failed("Couldn't save that setting", err), 'bad');
+    }
+  }
+
+  return (
+    <Panel
+      id="auto-start-title"
+      title="5-hour limit of Codex"
+      sub="The 5 hours start to count with your first request. Started early, they also reset early. Only Codex allows this: Claude refuses such a request, and Antigravity does not count it."
+      flush
+      className="settings"
+    >
+      <Setting title="Start again after a reset" desc={`Sends one very short request with ${count === 1 ? 'your account' : `each of your ${count} accounts`}. Accounts that are off or at a longer limit are left alone.`}>
+        <Switch
+          checked={Boolean(s.auto_start_codex)}
+          label="Start again after a reset"
+          busy={busy.has('auto_start_codex')}
+          onChange={(on) => void save({ auto_start_codex: on }, on ? 'Codex limits start again by themselves' : 'Codex limits wait for your first request')}
+        />
+      </Setting>
+      <Setting title="Wait after the reset" desc="How long after a reset the request is sent.">
+        <Choice
+          label="Wait after the reset"
+          value={s.auto_start_wait_minutes}
+          options={[0, 3, 10, 30, 60]}
+          format={waits}
+          busy={busy.has('auto_start_wait_minutes')}
+          onChange={(n) => void save({ auto_start_wait_minutes: n }, 'Wait after the reset saved')}
+        />
+      </Setting>
+    </Panel>
   );
 }
 

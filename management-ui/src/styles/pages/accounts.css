@@ -483,9 +483,28 @@
 .part-group + .hint {
   margin-top: var(--s-4);
 }
+.limit-actions {
+  display: grid;
+  gap: var(--s-3);
+}
+.limit-actions:not(:empty) {
+  margin-top: var(--s-5);
+}
+.limit-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+}
+.limit-action .btn {
+  flex: none;
+}
 .part-group + .part-group,
 .part-meters + .part-group {
   margin-top: var(--s-5);
+}
+.part-group .hint + .part-meters {
+  margin-top: var(--s-3);
 }
 .part-group h4 {
   margin-bottom: var(--s-2);

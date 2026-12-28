@@ -183,9 +183,9 @@ func TestCodexWindowsAndPlans(t *testing.T) {
 			t.Errorf("%q = %q, want %q", raw, got, want)
 		}
 	}
-	resets := codexResetCredits(parse(t, `{"credits":[
+	resets := countResets(codexResetCredits(parse(t, `{"credits":[
 		{"id":"a","status":"available","expires_at":"2027-01-20T00:00:00Z"},{"id":"b","status":"available","expires_at":"2027-01-01T00:00:00Z"},
-		{"id":"c","status":"redeemed","expires_at":"2027-01-20T00:00:00Z"}]}`), now)
+		{"id":"c","status":"redeemed","expires_at":"2027-01-20T00:00:00Z"}]}`), now))
 	if resets.Available != 1 || resets.NextExpiresAt.Day() != 20 {
 		t.Fatalf("%+v", resets)
 	}
@@ -330,11 +330,11 @@ func TestGrokSavedResets(t *testing.T) {
 		return protoText(10, append(protoText(10, []byte("synthetic-id")), protoText(30, stamp(until))...))
 	}
 	message := append(token(now.Add(480*time.Hour)), token(now.Add(-24*time.Hour))...)
-	got := grokResets(append([]byte{0, 0, 0, 0, byte(len(message))}, message...), now)
+	got := countResets(grokResets(append([]byte{0, 0, 0, 0, byte(len(message))}, message...), now))
 	if got.Available != 1 || !got.NextExpiresAt.Equal(now.Add(480*time.Hour)) {
 		t.Fatalf("%+v", got)
 	}
-	if empty := grokResets(emptyMessage, now); empty.Available != 0 {
+	if empty := grokResets(emptyMessage, now); len(empty) != 0 {
 		t.Fatalf("%+v", empty)
 	}
 }

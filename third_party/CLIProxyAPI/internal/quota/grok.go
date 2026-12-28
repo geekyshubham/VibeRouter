@@ -15,6 +15,8 @@ var grokHeaders = map[string]string{
 	"Origin": "https://grok.com", "Referer": "https://grok.com/?_s=usage", "User-Agent": "VibeRouter/1.0",
 }
 
+const grokBilling = "https://grok.com/prod_mc_billing.ConsumerUiSvc/"
+
 // emptyMessage is a gRPC-web frame around a request without fields.
 var emptyMessage = []byte{0, 0, 0, 0, 0}
 
@@ -40,11 +42,11 @@ func fetchGrok(c *check) (Snapshot, error) {
 	}
 	out := Snapshot{Windows: []Window{window}, Plan: Plan{Type: "grok", Label: "Grok"}}
 	if resets, ok := hourly(c, "resets", func() (*Resets, bool) {
-		list, errList := c.send(http.MethodPost, "https://grok.com/prod_mc_billing.ConsumerUiSvc/GetRemainingResets", emptyMessage, grokHeaders)
+		list, errList := c.send(http.MethodPost, grokBilling+"GetRemainingResets", emptyMessage, grokHeaders)
 		if errList != nil || !list.ok() || grpcStatus(list) != 0 {
 			return nil, false
 		}
-		return grokResets(list.body, c.now), true
+		return countResets(grokResets(list.body, c.now)), true
 	}); ok {
 		out.Resets = resets
 	}
@@ -213,10 +215,10 @@ func grokWindow(body []byte, now time.Time) (Window, bool) {
 	return Window{}, false
 }
 
-// grokResets counts the saved resets that can be used now: field 10 repeated, each with an id
+// grokResets lists the saved resets that can be used now: field 10 repeated, each with an id
 // at 10, and the start and end of its validity at 20 and 30.
-func grokResets(body []byte, now time.Time) *Resets {
-	out := &Resets{}
+func grokResets(body []byte, now time.Time) []savedReset {
+	var out []savedReset
 	messages, _ := grpcFrames(body)
 	for _, message := range messages {
 		for len(message) > 0 {
@@ -228,7 +230,7 @@ func grokResets(body []byte, now time.Time) *Resets {
 			if number != 10 || inner == nil {
 				continue
 			}
-			hasID, from, until := false, time.Time{}, time.Time{}
+			id, from, until := "", time.Time{}, time.Time{}
 			for token := inner; len(token) > 0; {
 				field, value, more, okField := nextProtoMessage(token)
 				if !okField {
@@ -237,20 +239,17 @@ func grokResets(body []byte, now time.Time) *Resets {
 				token = more
 				switch field {
 				case 10:
-					hasID = len(value) > 0
+					id = string(value)
 				case 20:
 					from = protoTime(value)
 				case 30:
 					until = protoTime(value)
 				}
 			}
-			if !hasID || from.After(now) || (!until.IsZero() && !until.After(now)) {
+			if id == "" || from.After(now) || (!until.IsZero() && !until.After(now)) {
 				continue
 			}
-			out.Available++
-			if !until.IsZero() && (out.NextExpiresAt.IsZero() || until.Before(out.NextExpiresAt)) {
-				out.NextExpiresAt = until
-			}
+			out = append(out, savedReset{id: id, expires: until})
 		}
 	}
 	return out

@@ -47,7 +47,10 @@ type Options struct {
 	// Background checks go on without anyone looking. Elsewhere they run only while the console
 	// is open, because another program already asks the same providers.
 	Background bool
-	Now        func() time.Time
+	// AutoStart says whether a provider's 5-hour limit is started again after it resets, and how
+	// long to wait first. Only the background checks do that.
+	AutoStart func(provider string) (on bool, wait time.Duration)
+	Now       func() time.Time
 }
 
 const (
@@ -155,9 +158,15 @@ type accountState struct {
 	State     string    `json:"state,omitempty"` // empty before the first check
 	Message   string    `json:"message,omitempty"`
 
+	LastStart     *StartRecord `json:"last_start,omitempty"`
+	StartedAt     time.Time    `json:"started_at,omitzero"`      // the last start that worked
+	StartNotAgain time.Time    `json:"start_not_again,omitzero"` // after one that did not
+
 	session string // the sign-in the last check used
 	refused string // a sign-in the provider refused even after a renewal
 	pending bool
+	acting  bool // a start or a reset is on its way
+	forget  bool // the saved resets were read before one was used
 	details details
 }
 
@@ -202,6 +211,9 @@ func (s *Service) loop() {
 		s.mu.Unlock()
 		if active {
 			s.checkDue(func(Account) bool { return false })
+		}
+		if s.opt.Background {
+			s.startDue()
 		}
 		s.save(false)
 	}
@@ -299,6 +311,10 @@ func (s *Service) run(account Account) {
 	defer cancel()
 	s.mu.Lock()
 	st := s.accounts[account.ID]
+	if st.forget {
+		delete(st.details.entries, "resets")
+		st.forget = false
+	}
 	c := &check{ctx: ctx, account: account, details: &st.details, now: s.opt.Now(), client: newHTTPClient(s.opt.Transport(account.ID))}
 	alreadyRefused := st.refused != "" && st.refused == account.Session
 	s.mu.Unlock()
@@ -307,32 +323,39 @@ func (s *Service) run(account Account) {
 	s.finish(c, st, snapshot, err)
 }
 
-// read asks the provider. A refused token is renewed once and tried again.
-func (s *Service) read(c *check, alreadyRefused bool) (Snapshot, error) {
-	fetch := readers[c.account.Reader]
-	once := func() (Snapshot, error) {
+func (s *Service) read(c *check, alreadyRefused bool) (snapshot Snapshot, err error) {
+	err = s.withToken(c, alreadyRefused, func() (errRead error) {
+		snapshot, errRead = readers[c.account.Reader](c)
+		return errRead
+	})
+	return snapshot, err
+}
+
+// withToken asks the provider. A refused token is renewed once and tried again.
+func (s *Service) withToken(c *check, alreadyRefused bool, ask func() error) error {
+	once := func() error {
 		token, err := s.opt.Token(c.ctx, c.account.ID)
 		switch {
 		case errors.Is(err, ErrSignInEnded), err == nil && token == "":
-			return Snapshot{}, ErrSignInEnded
+			return ErrSignInEnded
 		case err != nil:
-			return Snapshot{}, errUnreachable
+			return errUnreachable
 		}
 		c.token = token
-		return fetch(c)
+		return ask()
 	}
-	snapshot, err := once()
+	err := once()
 	var refused refusedError
 	if !errors.As(err, &refused) || alreadyRefused {
-		return snapshot, err
+		return err
 	}
 	switch errRenew := s.opt.Renew(c.ctx, c.account.ID); {
 	case errors.Is(errRenew, ErrCannotRenew):
-		return Snapshot{}, err
+		return err
 	case errors.Is(errRenew, ErrSignInEnded):
-		return Snapshot{}, ErrSignInEnded
+		return ErrSignInEnded
 	case errRenew != nil:
-		return Snapshot{}, errUnreachable
+		return errUnreachable
 	}
 	for _, account := range s.opt.Accounts() {
 		if account.ID == c.account.ID {
@@ -386,6 +409,7 @@ func (s *Service) finish(c *check, st *accountState, snapshot Snapshot, err erro
 	case err == nil && snapshot.hasLimits():
 		st.State, st.Message, st.Last = stateOK, snapshot.Message, &snapshot
 		s.pace.record(account.ID, snapshot)
+		st.proveStart(account)
 	case err == nil && snapshot.Message == "":
 		st.State, st.Message, st.Last = stateNoLimits, "", &snapshot
 	case errors.Is(err, ErrSignInEnded):

@@ -23,19 +23,7 @@ type membership struct{ id, plan, name, structure string }
 // fetchCodex reads the limits of the one workspace the token was issued for. Asking for another
 // workspace with the same token returns the wrong limits, so the others are not shown.
 func fetchCodex(c *check) (Snapshot, error) {
-	issued := child(claims(c.token), "https://api.openai.com/auth")
-	fromID := child(claims(text(c.account.Metadata, "id_token")), "https://api.openai.com/auth")
-	workspace := text(issued, "chatgpt_account_id", "account_id")
-	if workspace == "" {
-		workspace = text(fromID, "chatgpt_account_id", "account_id")
-	}
-	if workspace == "" {
-		workspace = text(c.account.Metadata, "account_id")
-	}
-	tokenPlan := text(issued, "chatgpt_plan_type")
-	if tokenPlan == "" {
-		tokenPlan = text(fromID, "chatgpt_plan_type")
-	}
+	workspace, tokenPlan := codexSeat(c)
 
 	windows, usagePlan, err := codexUsage(c, workspace)
 	if err != nil {
@@ -54,6 +42,24 @@ func fetchCodex(c *check) (Snapshot, error) {
 		out.Resets = resets
 	}
 	return out, nil
+}
+
+// codexSeat reads the workspace and the plan the token was issued for.
+func codexSeat(c *check) (workspace, plan string) {
+	issued := child(claims(c.token), "https://api.openai.com/auth")
+	fromID := child(claims(text(c.account.Metadata, "id_token")), "https://api.openai.com/auth")
+	workspace = text(issued, "chatgpt_account_id", "account_id")
+	if workspace == "" {
+		workspace = text(fromID, "chatgpt_account_id", "account_id")
+	}
+	if workspace == "" {
+		workspace = text(c.account.Metadata, "account_id")
+	}
+	plan = text(issued, "chatgpt_plan_type")
+	if plan == "" {
+		plan = text(fromID, "chatgpt_plan_type")
+	}
+	return workspace, plan
 }
 
 func codexUsage(c *check, workspace string) ([]Window, string, error) {
@@ -190,9 +196,14 @@ func codexMemberships(c *check) ([]membership, bool) {
 	return out, true
 }
 
-func codexResets(c *check, workspace string) (*Resets, bool) {
+func codexResetHeaders(workspace string) map[string]string {
 	headers := codexHeaders(workspace)
 	headers["OpenAI-Beta"] = "codex-1"
+	return headers
+}
+
+func codexResets(c *check, workspace string) (*Resets, bool) {
+	headers := codexResetHeaders(workspace)
 	answer, err := c.get(chatGPT+"/wham/rate-limit-reset-credits", headers)
 	if err != nil {
 		return nil, false
@@ -201,20 +212,17 @@ func codexResets(c *check, workspace string) (*Resets, bool) {
 	if inventory == nil {
 		return nil, false
 	}
-	return codexResetCredits(inventory, c.now), true
+	return countResets(codexResetCredits(inventory, c.now)), true
 }
 
-func codexResetCredits(inventory object, now time.Time) *Resets {
-	out := &Resets{}
+func codexResetCredits(inventory object, now time.Time) []savedReset {
+	var out []savedReset
 	for _, credit := range children(inventory, "credits") {
 		expires := when(text(credit, "expires_at", "expiresAt"))
 		if !strings.EqualFold(text(credit, "status"), "available") || (!expires.IsZero() && !expires.After(now)) {
 			continue
 		}
-		out.Available++
-		if !expires.IsZero() && (out.NextExpiresAt.IsZero() || expires.Before(out.NextExpiresAt)) {
-			out.NextExpiresAt = expires
-		}
+		out = append(out, savedReset{id: text(credit, "id"), expires: expires})
 	}
 	return out
 }

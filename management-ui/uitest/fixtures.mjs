@@ -183,7 +183,7 @@ function base() {
     client: { client_base_url: CLIENT, client_port_ok: true, version: '1.5.0', platform: 'darwin', public_base_url: '', hostname: 'example-mac', started_at: at(-11 * HOUR), app: 'mac' },
     compat: [{ name: 'opencode-go', 'base-url': 'https://api.example.com/v1', disabled: false, 'api-key-entries': [{ 'api-key': 'example-provider-key-0001' }], models: [{ name: 'glm-5.3-flash', alias: 'glm-5.3-flash' }] }],
     services: [service('anthropic', 'Anthropic', ['claude']), service('openai', 'OpenAI', ['codex']), service('google', 'Google', ['antigravity', 'gemini-cli'])],
-    settings: { usage_recording: true, usage_keep_days: 400, usage_bytes: 183_000, limits_refresh_minutes: 5, status_refresh_minutes: 10, prices_auto_update: true },
+    settings: { usage_recording: true, usage_keep_days: 400, usage_bytes: 183_000, limits_refresh_minutes: 5, status_refresh_minutes: 10, prices_auto_update: true, auto_start_codex: false, auto_start_wait_minutes: 3 },
     days: [...DAYS],
     /** What GET /usage/summary?source=device knows. */
     deviceDays: [localDay(-12), ...DAYS],
@@ -221,7 +221,7 @@ function normal() {
         limit('five_hour', '5-hour', 91.2, 72 * MINUTE, { runs_out_at: at(35 * MINUTE) }),
         limit('weekly', 'Weekly', 47, 4 * DAY),
         limit('extra', 'Extra usage', 12, null, { unit: 'usd', used: 6, total: 50, optional: true }),
-      ], { saved_resets: { available: 2, next_expires_at: at(7 * DAY), use_url: 'https://claude.ai/settings/usage' } }),
+      ], { saved_resets: { available: 2, usable_now: true, next_expires_at: at(7 * DAY), use_url: 'https://claude.ai/settings/usage' } }),
       quotaOf(two, 'Max 5x', [], { ...NO_NUMBERS, state: 'needs_sign_in', message: 'This sign-in has ended.' }),
       quotaOf(team, 'ChatGPT Business', [limit('five_hour', '5-hour', 12, 4 * HOUR), limit('weekly', 'Weekly', 100, 3 * DAY)]),
       quotaOf(dev, null, [], { ...NO_NUMBERS, state: 'off' }),
@@ -262,7 +262,7 @@ function large() {
   const week = (used, resetsIn, extra) => limit('weekly', 'Weekly', used, resetsIn, extra);
   const quota = [
     quotaOf(of.billing, 'Max 20x', [five(91.2, 72 * MINUTE, { runs_out_at: at(35 * MINUTE) }), week(47, 4 * DAY)], {
-      saved_resets: { available: 2, next_expires_at: at(7 * DAY), use_url: 'https://claude.ai/settings/usage' },
+      saved_resets: { available: 2, usable_now: true, next_expires_at: at(7 * DAY), use_url: 'https://claude.ai/settings/usage' },
     }),
     quotaOf(of.research, 'Max 20x', [], { ...NO_NUMBERS, state: 'needs_sign_in', message: 'This sign-in has ended.' }),
     quotaOf(of.sam, 'Max 5x', [five(34, 160 * MINUTE), week(61, 5 * DAY), limit('weekly_opus', 'Weekly Opus', 72, 5 * DAY, { period_minutes: 10_080 }), limit('extra', 'Extra usage', 12, null, { unit: 'usd', used: 6, total: 50, optional: true })]),
@@ -278,7 +278,7 @@ function large() {
       ],
       windows: [], headline: { group_id: 'ws_1', window_id: 'weekly' },
     }),
-    quotaOf(of.personal, 'ChatGPT Pro', [five(22, 192 * MINUTE), week(82, 3 * DAY)]),
+    quotaOf(of.personal, 'ChatGPT Pro', [five(0, 5 * HOUR), week(82, 3 * DAY)], { start: { can_start: true, auto_at: null, last: null } }),
     quotaOf(of.spare, 'ChatGPT Plus', [], { ...NO_NUMBERS, state: 'off' }),
     quotaOf(of.new, null, [], { ...NO_NUMBERS, state: 'checking' }),
     quotaOf(of.aws, 'Kiro Power', [creditsLimit(3880, 10_000, 4 * DAY)]),

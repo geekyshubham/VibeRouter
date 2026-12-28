@@ -16,6 +16,7 @@ func TestConsoleAccountRoutesNeedTheKeyAndAnswer(t *testing.T) {
 		want               int
 	}{
 		{"GET", "/quota", "", 200}, {"POST", "/quota/refresh", `{}`, 202}, {"POST", "/quota/refresh", "", 202}, {"GET", "/quota/forecast", "", 200},
+		{"POST", "/quota/start", `{}`, 400}, {"POST", "/quota/start", `{"auth_index":"nobody"}`, 404}, {"POST", "/quota/use-reset", "", 400}, {"POST", "/quota/use-reset", `{"auth_index":"nobody"}`, 404},
 		{"GET", "/providers", "", 200}, {"PATCH", "/providers/status", `{"provider":"nobody","disabled":true}`, 404}, {"GET", "/provider-status", "", 200},
 		{"POST", "/device-sign-in", `{"provider":"nobody"}`, 400}, {"POST", "/auth-files/refresh", `{"name":"gone.json"}`, 404},
 		{"POST", "/openai-compatibility", `{}`, 400}, {"POST", "/openai-compatibility/models", `{}`, 400},

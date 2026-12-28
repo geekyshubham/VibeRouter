@@ -289,7 +289,7 @@ func TestConsoleSettings(t *testing.T) {
 	u := newUsageConsole(t)
 	var got map[string]any
 	u.call(t, "PATCH", "/console-settings", `{"usage_keep_days": 90}`, 200, &got)
-	if len(got) != 6 || got["usage_keep_days"] != 90.0 || got["usage_recording"] != true || got["limits_refresh_minutes"] != 5.0 || got["usage_bytes"] != 0.0 {
+	if len(got) != 8 || got["auto_start_codex"] != false || got["auto_start_wait_minutes"] != 3.0 || got["usage_keep_days"] != 90.0 || got["usage_recording"] != true || got["limits_refresh_minutes"] != 5.0 || got["usage_bytes"] != 0.0 {
 		t.Errorf("settings = %v", got)
 	}
 	for _, body := range []string{`{"usage_keep_days": 6}`, `{"limits_refresh_minutes": 31}`, `{"status_refresh_minutes": 1}`, `{"usage_recording": "yes"}`, `{`} {

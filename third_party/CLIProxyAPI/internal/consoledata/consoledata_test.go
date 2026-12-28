@@ -15,17 +15,23 @@ func TestSettingsSurviveRestartAndRefuseBadValues(t *testing.T) {
 	if err != nil || store.Get() != Defaults() {
 		t.Fatalf("new store = %+v, %v", store.Get(), err)
 	}
-	if _, err = store.Update(Patch{UsageKeepDays: ptr(30), PricesAutoUpdate: ptr(false)}); err != nil {
+	if _, err = store.Update(Patch{UsageKeepDays: ptr(30), PricesAutoUpdate: ptr(false), AutoStartCodex: ptr(true), AutoStartWaitMinutes: ptr(0)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.Update(Patch{UsageRecording: ptr(false), LimitsRefreshMinutes: ptr(1)}); !errors.Is(err, ErrOutOfRange) {
 		t.Fatalf("a 1 minute refresh was not refused: %v", err)
 	}
 	want := Defaults()
-	want.UsageKeepDays, want.PricesAutoUpdate = 30, false
+	want.UsageKeepDays, want.PricesAutoUpdate, want.AutoStartCodex, want.AutoStartWaitMinutes = 30, false, true, 0
 	again, err := OpenStore(dir)
 	if err != nil || again.Get() != want {
 		t.Fatalf("after restart = %+v, %v, want %+v", again.Get(), err, want)
+	}
+	if on, wait := again.Get().AutoStart("codex"); !on || wait != 0 {
+		t.Fatalf("Codex = %v after %v", on, wait)
+	}
+	if on, _ := again.Get().AutoStart("claude"); on {
+		t.Fatal("only Codex can be started")
 	}
 	info, err := os.Stat(filepath.Join(dir, "settings.json"))
 	if err != nil || info.Mode().Perm() != 0o600 {
