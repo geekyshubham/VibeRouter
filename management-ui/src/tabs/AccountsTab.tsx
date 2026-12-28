@@ -76,7 +76,8 @@ export default function AccountsTab() {
       if (value) next.set(key, value);
       else next.delete(key);
     }
-    setParams(next, { replace });
+    // At once, or a letter typed on a slow computer would start from the address before it.
+    setParams(next, { replace, flushSync: true });
   };
 
   const search = params.get('q') ?? '';

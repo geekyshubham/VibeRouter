@@ -72,7 +72,7 @@ export default function UsageTab() {
         }
         return p;
       },
-      { replace: true },
+      { replace: true, flushSync: true },
     );
   const setPeriod = (period: Period) => {
     const today = todayKey();

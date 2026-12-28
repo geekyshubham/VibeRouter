@@ -194,6 +194,8 @@ export default function CommandPalette() {
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              // A page that finishes opening behind the menu takes the focus.
+              onBlur={() => queueMicrotask(() => inputRef.current?.focus())}
               placeholder="Search pages, accounts, models"
               role="combobox"
               aria-expanded="true"

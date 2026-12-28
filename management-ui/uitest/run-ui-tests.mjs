@@ -56,6 +56,8 @@ async function runOne({ name, file, run, options }) {
   if (options.signedIn !== false) await context.addInitScript(() => sessionStorage.setItem('vp_mgmt_key', 'vrs_test-session'));
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
+  // SLOW=8 finds what only goes wrong on a slow computer.
+  if (process.env.SLOW) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => /Content Security Policy/.test(m.text()) && errors.push(m.text()));

@@ -94,7 +94,7 @@ export default function ModelsTab() {
           else next.delete(key);
           return next;
         },
-        { replace },
+        { replace, flushSync: true },
       ),
     [setParams],
   );

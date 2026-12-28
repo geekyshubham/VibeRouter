@@ -181,6 +181,17 @@ test('the command palette finds accounts and models and runs actions', async ({ 
   assert.ok(!(await page.locator('.sbar').innerText()).includes('one@example.com'));
 });
 
+test('a page that finishes opening behind the command menu leaves it the keyboard', async ({ page }) => {
+  await show(page, 'settings');
+  await page.keyboard.press('Control+k');
+  await seen(page.getByLabel('Search commands'));
+  await page.evaluate(() => document.getElementById('main').focus());
+  await page.keyboard.type('usage');
+  assert.equal(await page.getByLabel('Search commands').inputValue(), 'usage');
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Command menu' }).waitFor({ state: 'detached' });
+});
+
 test('every page works on a backend without the new endpoints', async ({ page, api }) => {
   for (const path of PAGES) {
     await show(page, path);

@@ -104,7 +104,7 @@ export default function ToolsTab() {
                   {t.name}
                 </>
               ),
-            }))} onChange={(id) => setParams({ tool: id }, { replace: true })} />
+            }))} onChange={(id) => setParams({ tool: id }, { replace: true, flushSync: true })} />
           <Panel
             id="tool-title"
             title={tool.name}
@@ -136,7 +136,7 @@ export default function ToolsTab() {
             </div>
             <div className="snippets">
               {real.map((step, i) => (
-                <figure className="snippet" key={step.where}>
+                <figure className="snippet" key={`${tool.id} ${step.where}`}>
                   <figcaption>
                     <span className={/[\\/]/.test(step.where) ? 'mono' : undefined}>{step.where}</span>
                     <CopyButton value={step.text} text="Copy" label={`Copy for ${step.where}`} toastText={access.usable && step.text.includes(access.usable) ? 'Copied, with your key' : 'Copied'} />

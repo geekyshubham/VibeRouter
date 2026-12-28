@@ -34,6 +34,7 @@ test('the model picker searches and works with the keyboard', async ({ page }) =
 
 test('tool instructions hide the key on screen and copy the real one', async ({ page }) => {
   await show(page, 'tools');
+  let before = '';
   for (const tool of ['Claude Code', 'Codex', 'OpenCode', 'Factory Droid', 'Gemini CLI', 'Any other tool']) {
     await page.getByRole('button', { name: tool, exact: true }).click();
     const shown = await page.locator('.code').first().innerText();
@@ -41,9 +42,11 @@ test('tool instructions hide the key on screen and copy the real one', async ({ 
     assert.ok(!shown.includes(APP_KEY), `${tool} hides the key`);
     await page.locator('.snippet').first().getByRole('button').click();
     await eventually(async () => {
-      const copied = await page.evaluate(() => navigator.clipboard.readText());
-      return copied.includes(APP_KEY) && copied.includes(CLIENT);
+      const text = await copied(page);
+      // Not what the tool before it left there.
+      return text.includes(APP_KEY) && text.includes(CLIENT) && text.split('\n')[0] === shown.split('\n')[0].trimEnd() && text !== before;
     }, `${tool} copies the key`);
+    before = await copied(page);
   }
 });
 
