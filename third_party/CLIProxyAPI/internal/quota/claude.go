@@ -1,7 +1,6 @@
 package quota
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -10,7 +9,9 @@ import (
 
 const claudeAPI = "https://api.anthropic.com/api/oauth"
 
-var claudeHeaders = map[string]string{"anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.271"}
+const claudeCode = "claude-code/2.1.358"
+
+var claudeHeaders = map[string]string{"anthropic-beta": "oauth-2025-04-20", "User-Agent": claudeCode}
 
 func fetchClaude(c *check) (Snapshot, error) {
 	answer, err := c.get(claudeAPI+"/usage", claudeHeaders)
@@ -130,26 +131,30 @@ func claudePlanType(candidates ...string) string {
 	return ""
 }
 
-var multiplierPattern = regexp.MustCompile(`\d+x$`)
-
-// claudePlan names a plan without "Claude" in front, because the console shows it beside it.
+// claudePlan names a plan as claude.com does, without "Claude" in front, because the console shows
+// it beside it. Since October 30, 2026 the plan of the 20x tier is called Ultra and the one of
+// the 5x tier is just Max. The seats of a Team are called Standard and Premium; only a Premium
+// seat has the 5x tier.
 func claudePlan(plan, tier string) Plan {
 	tier = strings.ToLower(tier)
 	if plan == "" && strings.Contains(tier, "max") {
 		plan = "max"
 	}
-	if plan == "" {
-		return Plan{}
-	}
-	label, times := capitalize(plan), multiplierPattern.FindString(tier)
 	switch {
-	case times == "" || plan == "pro" || plan == "free":
-	case plan == "max":
-		label += " " + times
-	default:
-		label += " · " + times
+	case plan == "":
+		return Plan{}
+	case plan == "max" && strings.HasSuffix(tier, "20x"):
+		return Plan{Type: plan, Label: "Ultra"}
+	case plan == "team" && strings.HasSuffix(tier, "5x"):
+		return Plan{Type: plan, Label: "Team Premium"}
 	}
-	return Plan{Type: plan, Label: label}
+	return Plan{Type: plan, Label: capitalize(plan)}
+}
+
+// renamedPlans are names that older versions saved. An account that cannot be read right now
+// would keep them.
+var renamedPlans = map[string]string{
+	"Max 20x": "Ultra", "Max 5x": "Max", "Team · 5x": "Team Premium", "Enterprise · 5x": "Enterprise", "Enterprise · 20x": "Enterprise",
 }
 
 // Saved resets. The two reads below list them; useClaudeReset uses one.
@@ -164,7 +169,7 @@ type claudeInventory struct {
 	program, grant string
 }
 
-var claudeResetHeaders = map[string]string{"anthropic-beta": "oauth-2025-04-20", "x-app": "cli", "User-Agent": "claude-code/2.1.283"}
+var claudeResetHeaders = map[string]string{"anthropic-beta": "oauth-2025-04-20", "x-app": "cli", "User-Agent": claudeCode}
 
 func fetchClaudeResets(c *check) (*Resets, bool) {
 	best := readClaudeInventory(c)

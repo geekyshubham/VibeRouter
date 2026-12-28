@@ -187,7 +187,7 @@ func TestQuotaAnswersAndHoldsNoCredentials(t *testing.T) {
 
 	files := decode(t, call(t, h.ListAuthFiles, http.MethodGet, "", "").Body.Bytes())["files"].([]any)
 	claude, kimi := files[0].(map[string]any), files[1].(map[string]any)
-	if plan, _ := claude["plan"].(map[string]any); plan["type"] != "max" || plan["label"] != "Max 20x" || claude["can_refresh"] != true || kimi["can_refresh"] != false {
+	if plan, _ := claude["plan"].(map[string]any); plan["type"] != "max" || plan["label"] != "Ultra" || claude["can_refresh"] != true || kimi["can_refresh"] != false {
 		t.Fatalf("%v %v", claude, kimi)
 	}
 	if claude["auth_index"] != report.Accounts[0].AuthIndex {

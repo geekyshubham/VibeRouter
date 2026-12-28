@@ -46,6 +46,11 @@ func (s *Service) load() {
 	for id, st := range accounts {
 		if st != nil {
 			st.restored(s.opt.Now())
+			if st.Last != nil {
+				if name := renamedPlans[st.Last.Plan.Label]; name != "" {
+					st.Last.Plan.Label = name
+				}
+			}
 			s.accounts[id] = st
 		}
 	}

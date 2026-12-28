@@ -75,6 +75,7 @@ func (h *Handler) pricingBody(prices *pricing.Book) gin.H {
 	slices.Sort(unpriced)
 
 	fetchedAt, failed := prices.Status()
+	source := prices.Source()
 	updatedAt, problem := "", ""
 	if !fetchedAt.IsZero() {
 		updatedAt = fetchedAt.UTC().Format(time.RFC3339)
@@ -85,7 +86,7 @@ func (h *Handler) pricingBody(prices *pricing.Book) gin.H {
 	_, settings := h.ConsoleData()
 	return gin.H{
 		"currency": "USD", "per_tokens": 1_000_000, "auto_update": settings != nil && settings.Get().PricesAutoUpdate, "updated_at": updatedAt,
-		"source": gin.H{"name": pricing.SourceName, "url": pricing.SourceURL}, "builtin_checked_on": pricing.BuiltinCheckedOn, "error": problem,
+		"source": gin.H{"name": source.Name, "url": source.URL}, "builtin_checked_on": pricing.BuiltinCheckedOn, "error": problem,
 		"models": models, "unpriced": unpriced,
 	}
 }

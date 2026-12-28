@@ -78,8 +78,16 @@ func kiroIdentity(limits object) KiroIdentity {
 	return out
 }
 
+// kiroPlanName writes "KIRO PRO+" the way kiro.dev does: "Kiro Pro+".
+func kiroPlanName(reported string) string {
+	if !strings.HasPrefix(reported, "KIRO ") {
+		return reported
+	}
+	return capitalize(reported)
+}
+
 func parseKiro(limits object, now time.Time) Snapshot {
-	reported := text(child(limits, "subscriptionInfo"), "subscriptionTitle", "type")
+	reported := kiroPlanName(text(child(limits, "subscriptionInfo"), "subscriptionTitle", "type"))
 	breakdown := children(limits, "usageBreakdownList")
 	var credit object
 	for _, entry := range breakdown {

@@ -20,12 +20,13 @@ func always() bool { return true }
 func newBook(t *testing.T, feed string) *Book {
 	t.Helper()
 	b := Open(t.TempDir(), always, func() *http.Client { return http.DefaultClient })
+	b.backupURL = "" // tests stay on this computer
 	if feed != "" {
 		rates, err := parseFeed(strings.NewReader(feed))
 		if err != nil {
 			t.Fatal(err)
 		}
-		b.use(rates, time.Now())
+		b.use(rates, time.Now(), modelsDev)
 	}
 	return b
 }
@@ -224,6 +225,45 @@ func TestRunFetchesOnlyWhenOnAndOld(t *testing.T) {
 	}
 	if n := run(false, time.Time{}); n != 0 {
 		t.Errorf("fetched %d times with updates off", n)
+	}
+}
+
+func TestSecondSourceWhenTheFeedCannotBeRead(t *testing.T) {
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	defer feed.Close()
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"openai/gpt-7","pricing":{"prompt":"0.000002","completion":"0.00001","input_cache_read":"0.0000002","overrides":[{"min_prompt_tokens":272000,"prompt":"0.000004","completion":"0.000015"}]}},
+			{"id":"openai/gpt-7:batch","pricing":{"prompt":"0.000001","completion":"0.000005"}},
+			{"id":"~openai/gpt-7","pricing":{"prompt":"0.000009","completion":"0.000009"}},
+			{"id":"openai/gpt-8","pricing":{"prompt":"0.000003","completion":"0.000009"}},
+			{"id":"acme/open-1","pricing":{"prompt":"0.0000001","completion":"0.0000002"}},
+			{"id":"acme/open-2","pricing":{"prompt":"0.0000001","completion":"0.0000002"}},
+			{"id":"openrouter/auto","pricing":{"prompt":"-1","completion":"-1"}}]}`))
+	}))
+	defer backup.Close()
+	b := newBook(t, `{"openai":{"models":{"gpt-7":{"cost":{"input":5,"output":25}},"gpt-8":{"cost":{"input":3,"output":9,"cache_read":0.7}}}},"acme":{"models":{"open-1":{"cost":{"input":1,"output":2}}}}}`)
+	b.url, b.backupURL = feed.URL, backup.URL
+	if err := b.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for model, want := range map[string][2]float64{"gpt-7": {2, 10}, "gpt-8": {3, 9}, "open-1": {1, 2}, "open-2": {0.1, 0.2}} {
+		if quote, ok := b.Find(model, december); !ok || quote.Input != want[0] || quote.Output != want[1] {
+			t.Errorf("%s = %+v, want %v", model, quote.Rate, want)
+		}
+	}
+	if gpt7, _ := b.Find("gpt-7", december); gpt7.CacheRead != 0.2 || len(gpt7.Tiers) != 1 || gpt7.Tiers[0].Above != 272000 || gpt7.Tiers[0].Output != 15 {
+		t.Errorf("gpt-7 = %+v", gpt7.Rate)
+	}
+	if gpt8, _ := b.Find("gpt-8", december); gpt8.CacheRead != 0.7 {
+		t.Errorf("a price that is still right was replaced: %+v", gpt8.Rate)
+	}
+	if _, failed := b.Status(); failed || b.Source() != openRouter || Open(filepath.Dir(b.path), always, nil).Source() != openRouter {
+		t.Errorf("failed = %v, source = %v", failed, b.Source())
+	}
+	backup.Close()
+	if err := b.Refresh(context.Background()); err == nil {
+		t.Error("both lists failed without an error")
 	}
 }
 

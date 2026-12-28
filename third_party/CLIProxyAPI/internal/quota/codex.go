@@ -227,22 +227,30 @@ func codexResetCredits(inventory object, now time.Time) []savedReset {
 	return out
 }
 
-// ChatGPT plan names. A workspace seat often still carries the plan of the personal account in
-// its token, so the strongest of all signals wins.
-
-var chatGPTRank = map[string]int{
-	"enterprise": 100, "business": 90, "team": 80, "edu": 70, "education": 70, "pro": 60,
-	"prolite": 55, "plus": 50, "go": 40, "free": 10, "api_key": 5, "api-key": 5,
+// ChatGPT plan names, as Codex itself shows them. Two ids say something else than they read:
+// "team" is the plan now called Business, and "business" is an Enterprise plan. A workspace seat
+// often still carries the plan of the personal account in its token, so the strongest of all
+// signals wins.
+var chatGPTPlans = map[string]struct {
+	rank int
+	name string
+}{
+	"enterprise": {100, "Enterprise"}, "enterprise_cbp_usage_based": {95, "Enterprise"}, "enterprise_cbp_automation": {95, "Enterprise (Automation)"},
+	"ent26": {95, "Enterprise"}, "hc_consumption": {95, "Enterprise"}, "law": {95, "Enterprise"}, "finserv": {95, "Enterprise"},
+	"business": {90, "Enterprise"}, "self_serve_business_prolite": {84, "Business Premium"}, "self_serve_business_usage_based": {82, "Business"}, "team": {80, "Business"},
+	"edu_pro": {74, "Edu Pro"}, "edu_plus": {73, "Edu Plus"}, "sci_plus": {72, "Academic Researchers Plus"}, "sci": {71, "Academic Researchers"}, "edu": {70, "Edu"},
+	"promax": {65, "Pro 500"}, "pro": {60, "Pro 200"}, "prolite": {55, "Pro 100"}, "plus": {50, "Plus"}, "go": {40, "Go"}, "free": {10, "Free"},
+	"api_key": {5, ""}, "api-key": {5, ""},
 }
 
 var chatGPTAliases = map[string]string{
 	"chatgptplus": "plus", "plus_plan": "plus", "plus-plan": "plus",
 	"chatgptpro": "pro", "pro20": "pro", "pro_20": "pro", "pro-20x": "pro", "pro20x": "pro",
 	"pro5": "prolite", "pro_5": "prolite", "pro-5x": "prolite", "pro5x": "prolite", "pro-lite": "prolite", "pro_lite": "prolite",
-	"chatgptteam": "team", "team_plan": "team",
-	"chatgptenterprise": "enterprise", "enterprise_plan": "enterprise", "ent": "enterprise",
-	"chatgptbusiness": "business", "self_serve_business": "business", "self-serve-business": "business",
-	"chatgptgo": "go", "go_plan": "go",
+	"pro-max": "promax", "pro_max": "promax",
+	"chatgptteam": "team", "team_plan": "team", "chatgptbusiness": "team", "self_serve_business": "team", "self-serve-business": "team",
+	"chatgptenterprise": "enterprise", "enterprise_plan": "enterprise", "ent": "enterprise", "hc": "enterprise",
+	"education": "edu", "chatgptgo": "go", "go_plan": "go",
 }
 
 func chatGPTPlan(structure, workspace string, signals ...string) string {
@@ -261,8 +269,8 @@ func chatGPTPlan(structure, workspace string, signals ...string) string {
 }
 
 func rankOf(plan string) int {
-	if rank, ok := chatGPTRank[plan]; ok {
-		return rank
+	if known, ok := chatGPTPlans[plan]; ok {
+		return known.rank
 	}
 	return 20
 }
@@ -270,7 +278,7 @@ func rankOf(plan string) int {
 func inferChatGPTPlan(structure, workspace string) string {
 	hint := strings.ToLower(structure + " " + workspace)
 	for _, known := range []struct{ word, plan string }{
-		{"enterprise", "enterprise"}, {"business", "business"}, {"team", "team"}, {"workspace", "team"},
+		{"enterprise", "enterprise"}, {"business", "team"}, {"team", "team"}, {"workspace", "team"},
 		{"edu", "edu"}, {"plus", "plus"},
 	} {
 		if strings.Contains(hint, known.word) {
@@ -282,18 +290,14 @@ func inferChatGPTPlan(structure, workspace string) string {
 
 func chatGPTTitle(plan string, seat membership) string {
 	name := "ChatGPT"
-	switch plan {
-	case "":
-	case "prolite":
-		name += " Pro 5x"
-	case "edu", "education":
-		name += " Education"
-	case "go", "plus", "pro", "team", "enterprise", "business", "free":
-		name += " " + capitalize(plan)
-	case "api_key", "api-key":
+	switch known, ok := chatGPTPlans[plan]; {
+	case plan == "":
+	case !ok:
+		name = capitalize(plan)
+	case known.name == "":
 		name = "API Key"
 	default:
-		name = capitalize(plan)
+		name += " " + known.name
 	}
 	switch {
 	case seat.name != "":

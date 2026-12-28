@@ -353,7 +353,7 @@ final class NativeSessionManager: ObservableObject {
     ///   workspace id whose **JWT-scoped** tokens must be written (Team/Enterprise vs Go).
     ///   Pinning `tokens.account_id` alone is not enough — the access token must belong to that seat
     ///   (same model as Cockpit Tools' per-seat account store).
-    /// - Parameter subscriptionLabel: Human label for the toast (e.g. "ChatGPT Team · CR").
+    /// - Parameter subscriptionLabel: Human label for the toast (e.g. "ChatGPT Business · CR").
     /// - Parameter restartApp: Close the desktop app if it is running, and open it again afterwards.
     /// - Parameter automatic: True for Antigravity auto-switch. Any other switch is the
     ///   user's choice, and auto-switch leaves it in place.

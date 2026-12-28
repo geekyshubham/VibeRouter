@@ -261,7 +261,7 @@ func TestFailuresKeepTheLastLimitsAndSurviveARestart(t *testing.T) {
 	}
 
 	f = newFixture(t, dir, handler, account("claude"))
-	if got := f.Report().Accounts[0]; got.State != "ok" || got.Plan.Label != "Max 20x" || got.NextCheckAt.Sub(testNow) != 5*time.Minute {
+	if got := f.Report().Accounts[0]; got.State != "ok" || got.Plan.Label != "Ultra" || got.NextCheckAt.Sub(testNow) != 5*time.Minute {
 		t.Fatalf("a restart must not lose or repeat the check: %+v", got)
 	}
 	down.Store(true)
@@ -375,7 +375,7 @@ func TestEveryProviderIsAskedAtItsOwnHostWithItsOwnToken(t *testing.T) {
 	jwt := "h." + "eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoid3NfMSIsImNoYXRncHRfcGxhbl90eXBlIjoiZ28ifX0" + ".s"
 	answers := map[string]string{
 		"chatgpt.com/backend-api/wham/usage":                                    `{"plan_type":"team","rate_limit":{"primary_window":{"used_percent":20,"limit_window_seconds":18000}}}`,
-		"chatgpt.com/backend-api/wham/accounts/check":                           `{"accounts":[{"account":{"id":"ws_1","plan_type":"business","name":"Acme","structure":"workspace"}}]}`,
+		"chatgpt.com/backend-api/wham/accounts/check":                           `{"accounts":[{"account":{"id":"ws_1","plan_type":"team","name":"Acme","structure":"workspace"}}]}`,
 		"chatgpt.com/backend-api/wham/rate-limit-reset-credits":                 `{"credits":[{"id":"a","status":"available"}]}`,
 		"codewhisperer.eu-west-1.amazonaws.com/":                                `{"subscriptionInfo":{"subscriptionTitle":"KIRO PRO"},"usageBreakdownList":[{"resourceType":"CREDIT","currentUsage":100,"usageLimit":1000}]}`,
 		"daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary": antigravitySummary,

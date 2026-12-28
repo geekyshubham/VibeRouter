@@ -151,17 +151,23 @@ func (h *Handler) limitAccounts() []quota.Account {
 			continue
 		}
 		expires, _ := auth.ExpirationTime()
-		_, parked := auth.Metadata["viberouter_parked_refresh_token"] // the Mac app left it to Claude Code
 		out = append(out, quota.Account{
 			ID: auth.ID, Index: auth.EnsureIndex(), Name: name, Provider: provider, Reader: reader,
 			Identity: accountIdentity(auth), Session: digestOf(accountToken(auth), savedText(auth, "refresh_token", "refreshToken")),
 			Off:              auth.Disabled || auth.Status == coreauth.StatusDisabled || (!apiKey && providerOff(cfg, provider)),
-			RenewedElsewhere: parked || manager.RenewedElsewhere(auth),
+			RenewedElsewhere: leftToClaudeCode(auth, runtime.GOOS) || manager.RenewedElsewhere(auth),
 			ExpiresAt:        expires,
 			Metadata:         auth.Metadata,
 		})
 	}
 	return out
+}
+
+// leftToClaudeCode reports whether the Mac app left the renewal of a sign-in to Claude Code. In a
+// copy of the file on another computer nobody renews it, and its owner has to sign in there.
+func leftToClaudeCode(auth *coreauth.Auth, system string) bool {
+	_, parked := auth.Metadata["viberouter_parked_refresh_token"]
+	return parked && system == "darwin"
 }
 
 // accountToken is the credential in use, whatever kind of file it came from.

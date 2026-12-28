@@ -114,16 +114,16 @@ func TestHeadlineTakesTheFullestLimitThatStaysFullLongest(t *testing.T) {
 
 func TestClaudePlans(t *testing.T) {
 	for _, c := range []struct{ organization, subscription, tier, want string }{
-		{"max", "", "default_claude_max_20x", "Max 20x"}, {"max", "", "", "Max"},
-		{"claude_team", "max", "default_claude_max_5x", "Team · 5x"}, {"team", "", "", "Team"},
-		{"", "pro", "default_claude_pro", "Pro"}, {"", "", "default_claude_max_20x", "Max 20x"}, {"", "", "", ""},
+		{"max", "", "default_claude_max_20x", "Ultra"}, {"max", "", "default_claude_max_5x", "Max"}, {"max", "", "", "Max"},
+		{"claude_team", "max", "default_claude_max_5x", "Team Premium"}, {"team", "", "", "Team"}, {"enterprise", "", "default_claude_max_5x", "Enterprise"},
+		{"", "pro", "default_claude_pro", "Pro"}, {"", "", "default_claude_max_20x", "Ultra"}, {"", "", "", ""},
 	} {
 		if got := claudePlan(claudePlanType(c.organization, c.subscription), c.tier).Label; got != c.want {
 			t.Errorf("%+v = %q", c, got)
 		}
 	}
 	plan, ok := claudeProfilePlan(parse(t, `{"account":{"has_claude_max":true},"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}`))
-	if !ok || plan != (Plan{"max", "Max 20x"}) {
+	if !ok || plan != (Plan{"max", "Ultra"}) {
 		t.Fatalf("%+v", plan)
 	}
 	if _, ok = claudeProfilePlan(nil); ok {
@@ -175,10 +175,12 @@ func TestCodexWindowsAndPlans(t *testing.T) {
 	wantLabels(t, codexWindows(parse(t, `{"rate_limit":{"primary_window":{"used_percent":1,"limit_window_seconds":2592000},"secondary_window":null}}`), now), "Monthly")
 
 	seat := membership{id: "ws", plan: "self_serve_business", name: "Acme", structure: "workspace"}
-	if plan := chatGPTPlan(seat.structure, seat.name, "go", seat.plan, "go"); plan != "business" || chatGPTTitle(plan, seat) != "ChatGPT Business · Acme" {
+	if plan := chatGPTPlan(seat.structure, seat.name, "go", seat.plan, "go"); plan != "team" || chatGPTTitle(plan, seat) != "ChatGPT Business · Acme" {
 		t.Fatalf("plan = %q, %q", plan, chatGPTTitle(plan, seat))
 	}
-	for raw, want := range map[string]string{"go": "ChatGPT Go", "chatgpt_pro": "ChatGPT Pro", "pro-5x": "ChatGPT Pro 5x", "edu": "ChatGPT Education", "": ""} {
+	for raw, want := range map[string]string{"go": "ChatGPT Go", "chatgpt_pro": "ChatGPT Pro 200", "pro-5x": "ChatGPT Pro 100", "promax": "ChatGPT Pro 500",
+		"team": "ChatGPT Business", "self_serve_business_prolite": "ChatGPT Business Premium", "business": "ChatGPT Enterprise",
+		"education": "ChatGPT Edu", "edu_plus": "ChatGPT Edu Plus", "something_new": capitalize("something_new"), "": ""} {
 		if got := CodexPlan(raw).Label; got != want {
 			t.Errorf("%q = %q, want %q", raw, got, want)
 		}
@@ -261,10 +263,10 @@ func TestKiroCredits(t *testing.T) {
 		return parse(t, string(data))
 	}
 	free := parseKiro(limits("KIRO FREE", 7909.89, 50, 7856.07, 10000, "DISABLED", "null"), now)
-	if free.Plan != (Plan{"KIRO FREE", "KIRO FREE + overage"}) || len(free.Windows) != 2 {
+	if free.Plan != (Plan{"Kiro Free", "Kiro Free + overage"}) || len(free.Windows) != 2 {
 		t.Fatalf("%+v", free)
 	}
-	if w := free.Windows[0]; w.Label != "KIRO FREE credits" || w.Total != 7909.89 || w.UsedPercent != 100 || !w.ResetsAt.Equal(time.Unix(1_790_812_800, 0)) {
+	if w := free.Windows[0]; w.Label != "Kiro Free credits" || w.Total != 7909.89 || w.UsedPercent != 100 || !w.ResetsAt.Equal(time.Unix(1_790_812_800, 0)) {
 		t.Fatalf("%+v", w)
 	}
 	if w := free.Windows[1]; w.Total != 7856.07 || w.Note != "$314.24 billed, overage now disabled" {
@@ -273,7 +275,7 @@ func TestKiroCredits(t *testing.T) {
 	if on := parseKiro(limits("KIRO FREE", 7909.89, 50, 7856.07, 10000, "ENABLED", "null"), now); on.Windows[0].Total != 10050 {
 		t.Fatalf("%+v", on.Windows)
 	}
-	if power := parseKiro(limits("KIRO POWER", 0.02, 10000, 0, 10000, "DISABLED", "null"), now); len(power.Windows) != 1 || power.Windows[0].Total != 10000 || power.Plan.Label != "KIRO POWER" {
+	if power := parseKiro(limits("KIRO POWER", 0.02, 10000, 0, 10000, "DISABLED", "null"), now); len(power.Windows) != 1 || power.Windows[0].Total != 10000 || power.Plan.Label != "Kiro Power" {
 		t.Fatalf("%+v", power)
 	}
 	trial := parseKiro(limits("KIRO FREE", 10, 50, 0, 0, "DISABLED", `{"usageLimitWithPrecision":500,"currentUsageWithPrecision":125,"daysRemaining":10}`), now)

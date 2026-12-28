@@ -499,10 +499,23 @@ enum ChatGPTPlanFormatter {
     /// Rank paid plans so we never demote Enterprise/Team to JWT "go".
     private static let planRank: [String: Int] = [
         "enterprise": 100,
+        "enterprise_cbp_usage_based": 95,
+        "enterprise_cbp_automation": 95,
+        "ent26": 95,
+        "hc_consumption": 95,
+        "law": 95,
+        "finserv": 95,
         "business": 90,
+        "self_serve_business_prolite": 84,
+        "self_serve_business_usage_based": 82,
         "team": 80,
+        "edu_pro": 74,
+        "edu_plus": 73,
+        "sci_plus": 72,
+        "sci": 71,
         "edu": 70,
         "education": 70,
+        "promax": 65,
         "pro": 60,
         "prolite": 55,
         "pro_lite": 55,
@@ -533,10 +546,11 @@ enum ChatGPTPlanFormatter {
         case "chatgptpro", "chatgpt_pro", "pro20", "pro_20", "pro-20x", "pro20x": plan = "pro"
         case "pro5", "pro_5", "pro-5x", "pro5x", "prolite", "pro-lite": plan = "prolite"
         case "chatgptteam", "chatgpt_team", "team_plan": plan = "team"
-        case "chatgptenterprise", "chatgpt_enterprise", "enterprise_plan", "ent": plan = "enterprise"
-        case "chatgptbusiness", "chatgpt_business": plan = "business"
+        case "pro-max", "pro_max": plan = "promax"
+        case "chatgptenterprise", "chatgpt_enterprise", "enterprise_plan", "ent", "hc": plan = "enterprise"
+        case "chatgptbusiness", "chatgpt_business": plan = "team"
         case "chatgptgo", "chatgpt_go", "go_plan": plan = "go"
-        case "self_serve_business", "self-serve-business": plan = "business"
+        case "self_serve_business", "self-serve-business": plan = "team"
         default: break
         }
 
@@ -568,19 +582,27 @@ enum ChatGPTPlanFormatter {
         return candidates.max { rank(of: $0) < rank(of: $1) }
     }
 
-    /// Human-readable plan names for Codex / ChatGPT subscription types.
+    /// Human-readable plan names, as Codex itself shows them. Two ids say something else than they
+    /// read: "team" is the plan now called Business, and "business" is an Enterprise plan.
     static func displayName(for planType: String?) -> String? {
         guard let normalized = normalizePlanType(planType) else { return nil }
         switch normalized {
         case "go": return "ChatGPT Go"
         case "plus": return "ChatGPT Plus"
-        case "pro": return "ChatGPT Pro"
-        case "prolite": return "ChatGPT Pro 5x"
-        case "team": return "ChatGPT Team"
-        case "enterprise": return "ChatGPT Enterprise"
-        case "business": return "ChatGPT Business"
+        case "pro": return "ChatGPT Pro 200"
+        case "prolite": return "ChatGPT Pro 100"
+        case "promax": return "ChatGPT Pro 500"
+        case "team", "self_serve_business_usage_based": return "ChatGPT Business"
+        case "self_serve_business_prolite": return "ChatGPT Business Premium"
+        case "enterprise_cbp_automation": return "ChatGPT Enterprise (Automation)"
+        case "enterprise", "business", "enterprise_cbp_usage_based", "ent26", "hc_consumption", "law", "finserv":
+            return "ChatGPT Enterprise"
         case "free": return "ChatGPT Free"
-        case "edu", "education": return "ChatGPT Education"
+        case "edu", "education": return "ChatGPT Edu"
+        case "edu_plus": return "ChatGPT Edu Plus"
+        case "edu_pro": return "ChatGPT Edu Pro"
+        case "sci": return "ChatGPT Academic Researchers"
+        case "sci_plus": return "ChatGPT Academic Researchers Plus"
         case "api_key", "api-key": return "API Key"
         default:
             return normalized
@@ -627,7 +649,7 @@ enum ChatGPTPlanFormatter {
             .joined(separator: " ")
         guard !blob.isEmpty else { return nil }
         if blob.contains("enterprise") { return "enterprise" }
-        if blob.contains("business") { return "business" }
+        if blob.contains("business") { return "team" }
         if blob.contains("team") || blob.contains("workspace") { return "team" }
         if blob.contains("education") || blob.contains("edu") { return "edu" }
         if blob.contains("plus") { return "plus" }

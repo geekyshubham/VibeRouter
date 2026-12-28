@@ -5,11 +5,11 @@ final class ClaudePlanFormatterTests: XCTestCase {
     func testMaxPlanShowsMultiplier() {
         XCTAssertEqual(
             ClaudePlanFormatter.displayName(planType: "max", rateLimitTier: "default_claude_max_20x"),
-            "Claude Max 20x"
+            "Claude Ultra"
         )
         XCTAssertEqual(
             ClaudePlanFormatter.displayName(planType: "max", rateLimitTier: "default_claude_max_5x"),
-            "Claude Max 5x"
+            "Claude Max"
         )
         XCTAssertEqual(ClaudePlanFormatter.displayName(planType: "max", rateLimitTier: nil), "Claude Max")
     }
@@ -17,7 +17,7 @@ final class ClaudePlanFormatterTests: XCTestCase {
     func testTeamPlanShowsSeatMultiplier() {
         XCTAssertEqual(
             ClaudePlanFormatter.displayName(planType: "team", rateLimitTier: "default_claude_max_5x"),
-            "Claude Team · 5x"
+            "Claude Team Premium"
         )
         XCTAssertEqual(ClaudePlanFormatter.displayName(planType: "team", rateLimitTier: nil), "Claude Team")
     }
@@ -26,7 +26,7 @@ final class ClaudePlanFormatterTests: XCTestCase {
         XCTAssertEqual(ClaudePlanFormatter.displayName(planType: "pro", rateLimitTier: "default_claude_pro"), "Claude Pro")
         XCTAssertNil(ClaudePlanFormatter.displayName(planType: nil, rateLimitTier: nil))
         // Tier alone still identifies a Max plan.
-        XCTAssertEqual(ClaudePlanFormatter.displayName(planType: nil, rateLimitTier: "default_claude_max_20x"), "Claude Max 20x")
+        XCTAssertEqual(ClaudePlanFormatter.displayName(planType: nil, rateLimitTier: "default_claude_max_20x"), "Claude Ultra")
     }
 
     func testOrganizationTypeWinsOverSubscriptionType() {
@@ -36,7 +36,7 @@ final class ClaudePlanFormatterTests: XCTestCase {
 
     func testAuthFileFields() {
         let keychain: [String: Any] = ["subscriptionType": "max", "rate_limit_tier": "default_claude_max_20x"]
-        XCTAssertEqual(ClaudePlanFormatter.displayName(fromAuth: keychain), "Claude Max 20x")
+        XCTAssertEqual(ClaudePlanFormatter.displayName(fromAuth: keychain), "Claude Ultra")
         XCTAssertNil(ClaudePlanFormatter.displayName(fromAuth: ["access_token": "x"]))
     }
 
@@ -47,7 +47,7 @@ final class ClaudePlanFormatterTests: XCTestCase {
         ]
         let plan = NativeUsageFetcher.claudeProfilePlan(from: profile)
         XCTAssertEqual(plan?.planType, "team")
-        XCTAssertEqual(plan?.planLabel, "Claude Team · 5x")
+        XCTAssertEqual(plan?.planLabel, "Claude Team Premium")
     }
 
     func testProfileResponseMapsPersonalMax() {
@@ -55,7 +55,7 @@ final class ClaudePlanFormatterTests: XCTestCase {
             "account": ["has_claude_max": true],
             "organization": ["organization_type": "claude_max", "rate_limit_tier": "default_claude_max_20x"],
         ]
-        XCTAssertEqual(NativeUsageFetcher.claudeProfilePlan(from: profile)?.planLabel, "Claude Max 20x")
+        XCTAssertEqual(NativeUsageFetcher.claudeProfilePlan(from: profile)?.planLabel, "Claude Ultra")
         XCTAssertNil(NativeUsageFetcher.claudeProfilePlan(from: [:]))
     }
 
@@ -65,12 +65,12 @@ final class ClaudePlanFormatterTests: XCTestCase {
         let original = ProviderUsageSnapshot(
             id: "c", providerID: "claude", source: "Claude OAuth",
             windows: [RateWindow(usedPercent: 10, label: "5-hour")],
-            planType: "team", planLabel: "Claude Team · 5x", updatedAt: now
+            planType: "team", planLabel: "Claude Team Premium", updatedAt: now
         )
         _ = await poller.fetch(key: "k", now: now) { .init(snapshot: original) }
         let throttled = await poller.fetch(key: "k", now: now.addingTimeInterval(301)) {
             .init(snapshot: .empty(authAccountID: "c", providerID: "claude"), rateLimited: true)
         }
-        XCTAssertEqual(throttled.planLabel, "Claude Team · 5x")
+        XCTAssertEqual(throttled.planLabel, "Claude Team Premium")
     }
 }

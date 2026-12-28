@@ -689,14 +689,14 @@ final class ProviderWiringTests: XCTestCase {
     func testChatGPTPlanFormatterNamesGoAndEnterprise() {
         XCTAssertEqual(ChatGPTPlanFormatter.displayName(for: "go"), "ChatGPT Go")
         XCTAssertEqual(ChatGPTPlanFormatter.displayName(for: "enterprise"), "ChatGPT Enterprise")
-        XCTAssertEqual(ChatGPTPlanFormatter.displayName(for: "team"), "ChatGPT Team")
+        XCTAssertEqual(ChatGPTPlanFormatter.displayName(for: "team"), "ChatGPT Business")
         XCTAssertEqual(
             ChatGPTPlanFormatter.subscriptionTitle(planType: "go", workspaceName: nil, structure: "personal"),
             "ChatGPT Go (personal)"
         )
         XCTAssertEqual(
             ChatGPTPlanFormatter.subscriptionTitle(planType: "team", workspaceName: "CR", structure: "workspace"),
-            "ChatGPT Team · CR"
+            "ChatGPT Business · CR"
         )
     }
 

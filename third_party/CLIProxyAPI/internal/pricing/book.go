@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,12 +20,9 @@ import (
 )
 
 const (
-	SourceName = "models.dev"
-	SourceURL  = "https://models.dev"
-
 	refreshAfter = 24 * time.Hour
 	checkEvery   = time.Hour
-	fetchTimeout = 2 * time.Minute // a Raspberry Pi needs a while to read 7.5 MB
+	fetchTimeout = 40 * time.Second // then the second source is asked; a Raspberry Pi needs a while to read 7.5 MB
 	memoLimit    = 2000
 	fileSchema   = 1
 )
@@ -53,12 +51,14 @@ type Book struct {
 	autoUpdate func() bool
 	client     func() *http.Client
 	url        string
+	backupURL  string // "" for none
 
 	fetching sync.Mutex // one download at a time
 
 	mu        sync.RWMutex
 	rates     map[string]Rate
 	fetchedAt time.Time
+	source    Source
 	failed    bool
 	memo      map[string]prices
 }
@@ -89,7 +89,7 @@ func (p prices) at(when time.Time) (Quote, bool) {
 // Open loads the prices saved in dir. autoUpdate says whether Run may fetch, and client makes the
 // HTTP client, so a changed proxy setting is used at once.
 func Open(dir string, autoUpdate func() bool, client func() *http.Client) *Book {
-	b := &Book{path: filepath.Join(dir, "prices.json"), autoUpdate: autoUpdate, client: client, url: feedURL, memo: map[string]prices{}}
+	b := &Book{path: filepath.Join(dir, "prices.json"), autoUpdate: autoUpdate, client: client, url: feedURL, backupURL: backupURL, source: modelsDev, memo: map[string]prices{}}
 	if err := b.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.WithError(err).Warn("the saved prices could not be read; using the built-in prices")
 	}
@@ -189,6 +189,13 @@ func (b *Book) Status() (fetchedAt time.Time, failed bool) {
 	return b.fetchedAt, b.failed
 }
 
+// Source is the list the prices were last read from.
+func (b *Book) Source() Source {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.source
+}
+
 // Run fetches the feed once a day until ctx ends, while automatic updates are on.
 func (b *Book) Run(ctx context.Context) {
 	ticker := time.NewTicker(checkEvery)
@@ -213,48 +220,75 @@ func (b *Book) Run(ctx context.Context) {
 func (b *Book) Refresh(ctx context.Context) error {
 	b.fetching.Lock()
 	defer b.fetching.Unlock()
-	rates, err := b.fetch(ctx)
+	rates, source, err := b.fetch(ctx)
 	b.mu.Lock()
 	b.failed = err != nil
 	if err == nil {
-		b.use(rates, time.Now().UTC())
+		b.use(rates, time.Now().UTC(), source)
 	}
 	fetchedAt := b.fetchedAt
 	b.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if err = b.save(rates, fetchedAt); err != nil {
+	if err = b.save(rates, fetchedAt, source); err != nil {
 		log.WithError(err).Warn("the prices could not be saved; they are used until VibeRouter restarts")
 	}
 	return nil
 }
 
 // use replaces the feed prices. The caller holds mu.
-func (b *Book) use(rates map[string]Rate, at time.Time) {
+func (b *Book) use(rates map[string]Rate, at time.Time, source Source) {
 	if !reflect.DeepEqual(b.rates, rates) {
 		b.memo = map[string]prices{}
 	}
-	b.rates, b.fetchedAt = rates, at
+	b.rates, b.fetchedAt, b.source = rates, at, source
 }
 
-func (b *Book) fetch(ctx context.Context) (map[string]Rate, error) {
+// fetch reads the feed, or the second source when the feed cannot be read.
+func (b *Book) fetch(ctx context.Context) (map[string]Rate, Source, error) {
+	var rates map[string]Rate
+	err := b.read(ctx, b.url, func(body io.Reader) (err error) {
+		rates, err = parseFeed(body)
+		return err
+	})
+	if err == nil || b.backupURL == "" || ctx.Err() != nil {
+		return rates, modelsDev, err
+	}
+	errBackup := b.read(ctx, b.backupURL, func(body io.Reader) error {
+		vendors, others, errParse := parseOpenRouter(body)
+		if errParse != nil {
+			return errParse
+		}
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		rates = withBackup(b.rates, vendors, others)
+		return nil
+	})
+	if errBackup != nil {
+		return nil, modelsDev, errors.Join(err, errBackup)
+	}
+	log.WithError(err).Infof("the price list was read from %s, because %s could not be read", openRouter.Name, modelsDev.Name)
+	return rates, openRouter, nil
+}
+
+func (b *Book) read(ctx context.Context, address string, parse func(io.Reader) error) error {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := b.client().Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the price list answered with status %d", resp.StatusCode)
+		return fmt.Errorf("the price list answered with status %d", resp.StatusCode)
 	}
-	return parseFeed(resp.Body)
+	return parse(resp.Body)
 }
 
 type savedTier struct {
@@ -277,12 +311,13 @@ type savedRate struct {
 
 type savedPrices struct {
 	Schema    int                  `json:"schema"`
+	Backup    bool                 `json:"backup,omitempty"`
 	FetchedAt time.Time            `json:"fetched_at"`
 	Rates     map[string]savedRate `json:"rates"`
 }
 
-func (b *Book) save(rates map[string]Rate, at time.Time) error {
-	out := savedPrices{Schema: fileSchema, FetchedAt: at, Rates: make(map[string]savedRate, len(rates))}
+func (b *Book) save(rates map[string]Rate, at time.Time, source Source) error {
+	out := savedPrices{Schema: fileSchema, Backup: source == openRouter, FetchedAt: at, Rates: make(map[string]savedRate, len(rates))}
 	for key, r := range rates {
 		saved := savedRate{Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite, CacheWrite1h: r.CacheWrite1h}
 		for _, t := range r.Tiers {
@@ -317,6 +352,10 @@ func (b *Book) load() error {
 		}
 		rates[key] = rate
 	}
-	b.use(rates, saved.FetchedAt)
+	source := modelsDev
+	if saved.Backup {
+		source = openRouter
+	}
+	b.use(rates, saved.FetchedAt, source)
 	return nil
 }
