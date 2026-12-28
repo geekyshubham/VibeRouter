@@ -4346,9 +4346,71 @@ func (m *Manager) markRefreshPending(id string, now time.Time) bool {
 	return true
 }
 
+// ErrCannotRenew means that this server cannot renew the sign-in: it has nothing to renew it
+// with, or another program renews it.
+var ErrCannotRenew = errors.New("this sign-in cannot be renewed here")
+
 func (m *Manager) refreshAuth(ctx context.Context, id string) {
+	if err := m.renew(ctx, id); err != nil && !errors.Is(err, context.Canceled) {
+		log.Debugf("renewing the sign-in of %s failed", id)
+	}
+}
+
+// RefreshNow renews one sign-in without waiting for its schedule and returns once the new one
+// is in use. For a sign-in that another program renews it takes a newer one from the account
+// file, and returns ErrCannotRenew when there is none.
+func (m *Manager) RefreshNow(ctx context.Context, id string) error {
+	auth, ok := m.GetByID(id)
+	if !ok {
+		return ErrCannotRenew
+	}
+	if m.renewedElsewhere(auth) {
+		if m.reloadAuth(ctx, auth) == nil {
+			return ErrCannotRenew
+		}
+		return nil
+	}
+	if !m.CanRefresh(auth) {
+		return ErrCannotRenew
+	}
+	return m.renew(ctx, id)
+}
+
+// RenewedElsewhere reports whether another program on this computer renews the sign-in.
+func (m *Manager) RenewedElsewhere(auth *Auth) bool { return m != nil && m.renewedElsewhere(auth) }
+
+// CanRefresh reports whether RefreshNow can ask the provider for a new sign-in.
+func (m *Manager) CanRefresh(auth *Auth) bool {
+	if m == nil || auth == nil || m.renewedElsewhere(auth) || m.executorFor(auth.Provider) == nil {
+		return false
+	}
+	switch strings.ToLower(auth.Provider) {
+	case "claude", "codex", "antigravity", "kimi", "kiro", "xai":
+	default: // the others have nothing to renew, or renew with each request
+		return false
+	}
+	if kind, _ := auth.AccountInfo(); kind == "api_key" {
+		return false
+	}
+	for _, field := range []string{"refresh_token", "refreshToken"} {
+		if token, _ := auth.Metadata[field].(string); strings.TrimSpace(token) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// renew asks the provider for a new sign-in. Providers accept a refresh token once, so only
+// one renewal of an account runs at a time, and one that waited for another uses its result.
+func (m *Manager) renew(ctx context.Context, id string) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	asked, _ := m.GetByID(id)
+	lockValue, _ := m.requestPrepareLocks.LoadOrStore(strings.TrimSpace(id), &requestAuthPrepareLock{})
+	if lock, ok := lockValue.(*requestAuthPrepareLock); ok {
+		lock.mu.Lock()
+		defer lock.mu.Unlock()
 	}
 	m.mu.RLock()
 	auth := m.auths[id]
@@ -4360,19 +4422,21 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 	}
 	m.mu.RUnlock()
 	if auth == nil || exec == nil {
-		return
+		return ErrCannotRenew
 	}
 	if m.renewedElsewhere(cloned) {
 		m.reloadAuth(ctx, cloned)
-		return
+		return nil
+	}
+	if token := authAccessToken(cloned); token != "" && token != authAccessToken(asked) {
+		return nil
 	}
 	before := cloned.Clone()
 	updated, err := exec.Refresh(ctx, cloned)
 	if err != nil && errors.Is(err, context.Canceled) {
-		log.Debugf("refresh canceled for %s, %s", auth.Provider, auth.ID)
-		return
+		log.Debugf("refresh canceled for %s, %s", before.Provider, id)
+		return err
 	}
-	log.Debugf("refreshed %s, %s, %v", auth.Provider, auth.ID, err)
 	now := time.Now()
 	if err != nil {
 		unauthorized := isUnauthorizedError(err)
@@ -4398,7 +4462,7 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 		if shouldReschedule {
 			m.queueRefreshReschedule(id)
 		}
-		return
+		return err
 	}
 	if updated == nil {
 		updated = cloned
@@ -4406,7 +4470,7 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 	// Preserve runtime created by the executor during Refresh.
 	// If executor didn't set one, fall back to the previous runtime.
 	if updated.Runtime == nil {
-		updated.Runtime = auth.Runtime
+		updated.Runtime = before.Runtime
 	}
 	updated.LastRefreshedAt = now
 	updated.NextRefreshAfter = time.Time{}
@@ -4416,8 +4480,10 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 		updated.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
 	}
 	if _, errUpdate := m.SaveRenewal(ctx, before, updated); errUpdate != nil {
+		// The new sign-in is in use and the next save tries again, so the renewal worked.
 		log.WithError(errUpdate).Errorf("failed to save the renewed sign-in of %s", id)
 	}
+	return nil
 }
 
 func (m *Manager) executorFor(provider string) ProviderExecutor {

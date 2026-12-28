@@ -19,11 +19,11 @@ import (
 
 func signInStatus(t *testing.T, h *Handler, state string) string {
 	t.Helper()
-	var body map[string]string
+	var body struct{ Status string }
 	if err := json.Unmarshal(call(t, h.GetAuthStatus, http.MethodGet, "?state="+state, "").Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	return body["status"]
+	return body.Status
 }
 
 func testRecord() *coreauth.Auth {

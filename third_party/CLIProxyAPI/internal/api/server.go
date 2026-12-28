@@ -248,7 +248,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		}
 	}
 
-	engine.Use(loopbackGuard())
+	engine.Use(loopbackGuard(cfg.PublicHost))
 	engine.Use(corsMiddleware())
 	wd, err := os.Getwd()
 	if err != nil {
@@ -686,6 +686,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/get-auth-status", s.mgmt.GetAuthStatus)
 		mgmt.DELETE("/oauth-session", s.mgmt.DeleteOAuthSession)
 	}
+	s.registerConsoleUsageRoutes(mgmt)
+	s.registerConsoleAccountRoutes(mgmt)
 }
 
 func (s *Server) managementAvailabilityMiddleware() gin.HandlerFunc {

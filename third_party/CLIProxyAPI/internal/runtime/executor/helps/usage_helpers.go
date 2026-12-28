@@ -39,6 +39,7 @@ type UsageReporter struct {
 	ttftStart    time.Time
 	ttftSet      bool
 	once         sync.Once
+	streamStart  usage.Detail // see holdStreamStart
 }
 
 type usageExecutor interface {
@@ -91,7 +92,31 @@ func ExecutorTypeName(executor any) string {
 }
 
 func (r *UsageReporter) Publish(ctx context.Context, detail usage.Detail) {
+	if r.holdStreamStart(&detail) {
+		return
+	}
 	r.publishWithOutcome(ctx, detail, false, usage.Failure{})
+}
+
+// holdStreamStart joins the two halves of a Claude stream's usage. Only the first event says how
+// long the cache entries live and at what speed the request ran, and only the last one has the
+// final counts. The first half has no counts, so it is kept and true is returned; the last half
+// gets what the first one said.
+func (r *UsageReporter) holdStreamStart(detail *usage.Detail) bool {
+	if r == nil {
+		return false
+	}
+	if !hasNonZeroTokenUsage(*detail) && (detail.CacheCreation1hTokens > 0 || detail.Speed != "") {
+		r.streamStart = *detail
+		return true
+	}
+	if detail.CacheCreation1hTokens == 0 {
+		detail.CacheCreation1hTokens = min(r.streamStart.CacheCreation1hTokens, detail.CacheCreationTokens)
+	}
+	if detail.Speed == "" {
+		detail.Speed = r.streamStart.Speed
+	}
+	return false
 }
 
 func (r *UsageReporter) PublishAdditionalModel(ctx context.Context, model string, detail usage.Detail) {
@@ -517,6 +542,11 @@ func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
 	if cached.Exists() {
 		detail.CachedTokens = cached.Int()
 	}
+	written := usageNode.Get("input_tokens_details.cache_write_tokens")
+	if !written.Exists() {
+		written = usageNode.Get("prompt_tokens_details.cache_write_tokens")
+	}
+	detail.CacheCreationTokens = written.Int()
 	reasoning := usageNode.Get("completion_tokens_details.reasoning_tokens")
 	if !reasoning.Exists() {
 		reasoning = usageNode.Get("output_tokens_details.reasoning_tokens")
@@ -554,7 +584,10 @@ func ParseClaudeStreamUsage(line []byte) (usage.Detail, bool) {
 	}
 	usageNode := gjson.GetBytes(payload, "usage")
 	if !usageNode.Exists() {
-		return usage.Detail{}, false
+		// message_start: its counts are not final, so only what message_delta leaves out is returned.
+		start := parseClaudeUsageNode(gjson.GetBytes(payload, "message.usage"))
+		detail := usage.Detail{CacheCreation1hTokens: start.CacheCreation1hTokens, Speed: start.Speed}
+		return detail, detail != usage.Detail{}
 	}
 	return parseClaudeUsageNode(usageNode), true
 }
@@ -568,6 +601,9 @@ func parseClaudeUsageNode(usageNode gjson.Result) usage.Detail {
 		CachedTokens:        cacheReadTokens,
 		CacheReadTokens:     cacheReadTokens,
 		CacheCreationTokens: cacheCreationTokens,
+
+		CacheCreation1hTokens: usageNode.Get("cache_creation.ephemeral_1h_input_tokens").Int(),
+		Speed:                 usageNode.Get("speed").String(),
 	}
 	if detail.CachedTokens == 0 {
 		detail.CachedTokens = detail.CacheCreationTokens
@@ -583,6 +619,15 @@ func parseGeminiFamilyUsageDetail(node gjson.Result) usage.Detail {
 		ReasoningTokens: node.Get("thoughtsTokenCount").Int(),
 		TotalTokens:     node.Get("totalTokenCount").Int(),
 		CachedTokens:    node.Get("cachedContentTokenCount").Int(),
+	}
+	if parts := node.Get("candidatesTokensDetails").Array(); len(parts) > 0 {
+		images := int64(0)
+		for _, part := range parts {
+			if part.Get("modality").String() == "IMAGE" {
+				images += part.Get("tokenCount").Int()
+			}
+		}
+		detail.ImageOutputTokens = &images
 	}
 	if detail.TotalTokens == 0 {
 		detail.TotalTokens = detail.InputTokens + detail.OutputTokens + detail.ReasoningTokens

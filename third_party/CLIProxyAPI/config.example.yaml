@@ -2,6 +2,10 @@
 # Use "127.0.0.1" or "localhost" to restrict access to local machine only.
 host: ""
 
+# One extra host name to answer when a proxy on this machine, such as "tailscale serve",
+# forwards requests here. Requests for any other name are refused.
+# public-host: "pi.example.ts.net"
+
 # Server port
 port: 8317
 

@@ -353,6 +353,9 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context) {
 						}
 					}
 				}
+				if nickname := strings.TrimSpace(gjson.GetBytes(data, nicknameField).String()); nickname != "" {
+					fileData[nicknameField] = nickname
+				}
 				if nv := gjson.GetBytes(data, "note"); nv.Exists() && nv.Type == gjson.String {
 					if trimmed := strings.TrimSpace(nv.String()); trimmed != "" {
 						fileData["note"] = trimmed
@@ -495,6 +498,16 @@ func (h *Handler) buildAuthFileEntry(auth *coreauth.Auth) gin.H {
 	}
 	if websockets, ok := authWebsocketsValue(auth); ok {
 		entry["websockets"] = websockets
+	}
+	if nickname := savedText(auth, nicknameField); nickname != "" {
+		entry["nickname"] = nickname
+	}
+	if plan, ok := h.accountPlan(auth); ok {
+		entry["plan"] = plan
+	}
+	entry["can_refresh"] = h.authManager.CanRefresh(auth)
+	if failure := lastFailureOf(auth); failure != nil {
+		entry["last_failure"] = failure
 	}
 	return entry
 }
@@ -1261,7 +1274,16 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 			targetAuth.Metadata = make(map[string]any)
 		}
 
-		if fieldPath == "headers" {
+		if fieldPath == nicknameField {
+			nickname, errName := cleanNickname(value)
+			if errName != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": errName.Error()})
+				return
+			}
+			if targetAuth.Metadata[nicknameField] = nickname; nickname == "" {
+				delete(targetAuth.Metadata, nicknameField)
+			}
+		} else if fieldPath == "headers" {
 			applyAuthFileHeadersPatch(targetAuth, value)
 		} else if errSet := setAuthFileMetadataValue(targetAuth.Metadata, fieldPath, value); errSet != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
@@ -1290,6 +1312,26 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+// nicknameField holds the name the owner gave an account. It stays when they sign in again.
+const nicknameField = "nickname"
+
+const maxNickname = 60
+
+func cleanNickname(value any) (string, error) {
+	name, ok := value.(string)
+	if !ok && value != nil {
+		return "", errors.New(invalidBodyMessage)
+	}
+	name = strings.TrimSpace(name)
+	if hasControl(name) {
+		return "", errors.New("Use a name on one line, without special characters.")
+	}
+	if runes := []rune(name); len(runes) > maxNickname {
+		name = strings.TrimSpace(string(runes[:maxNickname]))
+	}
+	return name, nil
 }
 
 func decodeAuthFileFieldValue(raw json.RawMessage) (any, error) {
@@ -2183,6 +2225,9 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 	c.JSON(200, gin.H{"status": "ok", "url": authURL, "state": state})
 }
 
+// kimiCodeLifetime is how long the Kimi client waits at most, whatever the provider says.
+const kimiCodeLifetime = 15 * time.Minute
+
 func (h *Handler) RequestKimiToken(c *gin.Context) {
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
@@ -2206,12 +2251,20 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 		authURL = deviceFlow.VerificationURI
 	}
 
-	ctx = beginOAuthSession(ctx, state, "kimi")
+	expires := time.Now().Add(kimiCodeLifetime)
+	if lifetime := time.Duration(deviceFlow.ExpiresIn) * time.Second; lifetime > 0 && lifetime < kimiCodeLifetime {
+		expires = time.Now().Add(lifetime)
+	}
+	ctx = beginSignIn(ctx, state, "kimi", expires)
 
 	go func() {
 		authBundle, errWaitForAuthorization := kimiAuth.WaitForAuthorization(ctx, deviceFlow)
 		if errWaitForAuthorization != nil {
-			failSignIn(state, "kimi", signInRefusedMessage, errWaitForAuthorization)
+			message := signInRefusedMessage
+			if !time.Now().Before(expires) {
+				message = signInCodeExpiredMessage
+			}
+			failSignIn(state, "kimi", message, errors.New(causeOf(errWaitForAuthorization)))
 			return
 		}
 
@@ -2246,7 +2299,10 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 		h.finishSignIn(ctx, state, "kimi", record)
 	}()
 
-	c.JSON(200, gin.H{"status": "ok", "url": authURL, "state": state})
+	c.JSON(200, gin.H{
+		"status": "ok", "url": authURL, "state": state,
+		"user_code": deviceFlow.UserCode, "expires_at": wholeSeconds(expires),
+	})
 }
 
 type projectSelectionRequiredError struct{}

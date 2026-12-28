@@ -32,6 +32,9 @@ type Config struct {
 	// Host is the network host/interface on which the API server will bind.
 	// Default is empty ("") to bind all interfaces (IPv4 + IPv6). Use "127.0.0.1" or "localhost" for local-only access.
 	Host string `yaml:"host" json:"-"`
+	// PublicHost is the one name, besides localhost, that a proxy on this machine such as
+	// "tailscale serve" may forward requests for.
+	PublicHost string `yaml:"public-host,omitempty" json:"-"`
 	// Port is the network port on which the API server will listen.
 	Port int `yaml:"port" json:"-"`
 

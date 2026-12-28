@@ -14,6 +14,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/home"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/kiro"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/privatefile"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -438,6 +439,8 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 		s.coreManager.RegisterExecutor(executor.NewKimiExecutor(s.cfg))
 	case "xai":
 		s.coreManager.RegisterExecutor(executor.NewXAIExecutor(s.cfg))
+	case "kiro":
+		s.coreManager.RegisterExecutor(executor.NewKiroExecutor(s.cfg))
 	default:
 		providerKey := strings.ToLower(strings.TrimSpace(a.Provider))
 		if providerKey == "" {
@@ -445,6 +448,20 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 		}
 		s.coreManager.RegisterExecutor(executor.NewOpenAICompatExecutor(providerKey, s.cfg))
 	}
+}
+
+// kiroServedByApp reports whether the Mac app answers Kiro requests itself, through the bridge
+// entry it writes into claude-api-key.
+func (s *Service) kiroServedByApp() bool {
+	if s.cfg == nil {
+		return false
+	}
+	for i := range s.cfg.ClaudeKey {
+		if s.cfg.ClaudeKey[i].APIKey == kiro.BridgeAPIKey {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) registerResolvedModelsForAuth(a *coreauth.Auth, providerKey string, models []*ModelInfo) {
@@ -811,6 +828,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// handlers no longer depend on legacy clients; pass nil slice initially
 	s.server = api.NewServer(s.cfg, s.coreManager, s.accessManager, s.configPath, s.serverOptions...)
+	s.server.StartConsoleUsage()
 
 	if s.authManager == nil {
 		s.authManager = newDefaultAuthManager()
@@ -1023,6 +1041,8 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		}
 
 		usage.StopDefault()
+		s.server.StopConsoleUsage()
+		s.server.StopAccountChecks()
 	})
 	return shutdownErr
 }
@@ -1168,6 +1188,10 @@ func (s *Service) registerModelsForAuth(a *coreauth.Auth) {
 	case "xai":
 		models = registry.GetXAIModels()
 		models = applyExcludedModels(models, excluded)
+	case "kiro":
+		if !s.kiroServedByApp() {
+			models = applyExcludedModels(registry.GetKiroModels(), excluded)
+		}
 	default:
 		// Handle OpenAI-compatibility providers by name using config
 		if s.cfg != nil {

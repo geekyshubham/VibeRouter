@@ -9,7 +9,7 @@ import (
 
 // settingFields are what the user chose for an account. Signing in again keeps them.
 var settingFields = []string{
-	"prefix", "proxy_url", "priority", "note", "headers", "websockets",
+	"nickname", "prefix", "proxy_url", "priority", "note", "headers", "websockets",
 	"excluded_models", "excluded-models", "disable_cooling", "disable-cooling", "request_retry", "request-retry",
 }
 

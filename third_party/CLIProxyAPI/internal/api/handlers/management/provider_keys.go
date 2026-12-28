@@ -10,11 +10,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/kiro"
 )
 
 // kiroBridgeAPIKey marks the claude-api-key entry VibeRouter writes to reach Kiro (see
 // ConfigComposer.swift). It is not the user's key, so lists leave it out and writes keep it.
-const kiroBridgeAPIKey = "viberouter-kiro"
+const kiroBridgeAPIKey = kiro.BridgeAPIKey
 
 // providerKeyList describes one of the saved API key lists, so all four behave the same.
 type providerKeyList[T any] struct {

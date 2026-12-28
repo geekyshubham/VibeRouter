@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,6 +30,7 @@ const (
 	codexDeviceVerificationURL            = "https://auth.openai.com/codex/device"
 	codexDeviceTokenExchangeRedirectURI   = "https://auth.openai.com/deviceauth/callback"
 	codexDeviceTimeout                    = 15 * time.Minute
+	codexDeviceRequestTimeout             = 30 * time.Second
 	codexDeviceDefaultPollIntervalSeconds = 5
 )
 
@@ -65,38 +67,65 @@ func (a *CodexAuthenticator) loginWithDeviceFlow(ctx context.Context, cfg *confi
 	if ctx == nil {
 		ctx = context.Background()
 	}
-
-	httpClient := util.SetProxy(&cfg.SDKConfig, &http.Client{})
-
-	userCodeResp, err := requestCodexDeviceUserCode(ctx, httpClient)
+	login, err := a.StartDevice(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	deviceCode := strings.TrimSpace(userCodeResp.UserCode)
-	if deviceCode == "" {
-		deviceCode = strings.TrimSpace(userCodeResp.UserCodeAlt)
-	}
-	deviceAuthID := strings.TrimSpace(userCodeResp.DeviceAuthID)
-	if deviceCode == "" || deviceAuthID == "" {
-		return nil, fmt.Errorf("codex device flow did not return required fields")
-	}
-
-	pollInterval := parseCodexDevicePollInterval(userCodeResp.Interval)
-
 	fmt.Println("Starting Codex device authentication...")
-	fmt.Printf("Codex device URL: %s\n", codexDeviceVerificationURL)
-	fmt.Printf("Codex device code: %s\n", deviceCode)
+	fmt.Printf("Codex device URL: %s\n", login.URL)
+	fmt.Printf("Codex device code: %s\n", login.UserCode)
 
 	if !opts.NoBrowser {
 		if !browser.IsAvailable() {
 			log.Warn("No browser available; please open the device URL manually")
-		} else if errOpen := browser.OpenURL(codexDeviceVerificationURL); errOpen != nil {
+		} else if errOpen := browser.OpenURL(login.URL); errOpen != nil {
 			log.Warnf("Failed to open browser automatically: %v", errOpen)
 		}
 	}
 
-	tokenResp, err := pollCodexDeviceToken(ctx, httpClient, deviceAuthID, deviceCode, pollInterval)
+	record, err := a.WaitDevice(ctx, cfg, login)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Println("Codex authentication successful")
+	return record, nil
+}
+
+// CodexDeviceLogin is a sign-in waiting for its code to be entered in a browser on any computer.
+type CodexDeviceLogin struct {
+	URL      string
+	UserCode string
+	Expires  time.Time
+
+	deviceAuthID string
+	interval     time.Duration
+}
+
+// StartDevice asks OpenAI for a code. It prints nothing and opens no browser.
+func (a *CodexAuthenticator) StartDevice(ctx context.Context, cfg *config.Config) (*CodexDeviceLogin, error) {
+	answer, err := requestCodexDeviceUserCode(ctx, util.SetProxy(&cfg.SDKConfig, &http.Client{Timeout: codexDeviceRequestTimeout}))
+	if err != nil {
+		return nil, err
+	}
+	code := strings.TrimSpace(answer.UserCode)
+	if code == "" {
+		code = strings.TrimSpace(answer.UserCodeAlt)
+	}
+	id := strings.TrimSpace(answer.DeviceAuthID)
+	if code == "" || id == "" {
+		return nil, fmt.Errorf("codex device flow did not return required fields")
+	}
+	return &CodexDeviceLogin{
+		URL: codexDeviceVerificationURL, UserCode: code, Expires: time.Now().Add(codexDeviceTimeout),
+		deviceAuthID: id, interval: parseCodexDevicePollInterval(answer.Interval),
+	}, nil
+}
+
+// WaitDevice waits until the code was entered and returns the account to save.
+func (a *CodexAuthenticator) WaitDevice(ctx context.Context, cfg *config.Config, login *CodexDeviceLogin) (*coreauth.Auth, error) {
+	client := util.SetProxy(&cfg.SDKConfig, &http.Client{Timeout: codexDeviceRequestTimeout})
+	tokenResp, err := pollCodexDeviceToken(ctx, client, login)
 	if err != nil {
 		return nil, err
 	}
@@ -150,14 +179,10 @@ func requestCodexDeviceUserCode(ctx context.Context, client *http.Client) (*code
 	}
 
 	if !codexDeviceIsSuccessStatus(resp.StatusCode) {
-		trimmed := strings.TrimSpace(string(respBody))
 		if resp.StatusCode == http.StatusNotFound {
 			return nil, fmt.Errorf("codex device endpoint is unavailable (status %d)", resp.StatusCode)
 		}
-		if trimmed == "" {
-			trimmed = "empty response body"
-		}
-		return nil, fmt.Errorf("codex device code request failed with status %d: %s", resp.StatusCode, trimmed)
+		return nil, fmt.Errorf("codex device code request failed with status %d", resp.StatusCode)
 	}
 
 	var parsed codexDeviceUserCodeResponse
@@ -168,62 +193,55 @@ func requestCodexDeviceUserCode(ctx context.Context, client *http.Client) (*code
 	return &parsed, nil
 }
 
-func pollCodexDeviceToken(ctx context.Context, client *http.Client, deviceAuthID, userCode string, interval time.Duration) (*codexDeviceTokenResponse, error) {
-	deadline := time.Now().Add(codexDeviceTimeout)
+// ErrCodexDeviceExpired means that nobody entered the code in time.
+var ErrCodexDeviceExpired = errors.New("codex device authentication timed out after 15 minutes")
 
-	for {
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("codex device authentication timed out after 15 minutes")
+func pollCodexDeviceToken(ctx context.Context, client *http.Client, login *CodexDeviceLogin) (*codexDeviceTokenResponse, error) {
+	body, err := json.Marshal(codexDeviceTokenRequest{DeviceAuthID: login.deviceAuthID, UserCode: login.UserCode})
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode codex device poll request: %w", err)
+	}
+	for time.Now().Before(login.Expires) {
+		answer, waiting, errPoll := askCodexDeviceToken(ctx, client, body)
+		if !waiting {
+			return answer, errPoll
 		}
-
-		body, err := json.Marshal(codexDeviceTokenRequest{
-			DeviceAuthID: deviceAuthID,
-			UserCode:     userCode,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to encode codex device poll request: %w", err)
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, codexDeviceTokenURL, bytes.NewReader(body))
-		if err != nil {
-			return nil, fmt.Errorf("failed to create codex device poll request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("failed to poll codex device token: %w", err)
-		}
-
-		respBody, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("failed to read codex device poll response: %w", readErr)
-		}
-
-		switch {
-		case codexDeviceIsSuccessStatus(resp.StatusCode):
-			var parsed codexDeviceTokenResponse
-			if err := json.Unmarshal(respBody, &parsed); err != nil {
-				return nil, fmt.Errorf("failed to decode codex device token response: %w", err)
-			}
-			return &parsed, nil
-		case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound:
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(interval):
-				continue
-			}
-		default:
-			trimmed := strings.TrimSpace(string(respBody))
-			if trimmed == "" {
-				trimmed = "empty response body"
-			}
-			return nil, fmt.Errorf("codex device token polling failed with status %d: %s", resp.StatusCode, trimmed)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(login.interval):
 		}
 	}
+	return nil, ErrCodexDeviceExpired
+}
+
+// askCodexDeviceToken reports waiting while the code was not entered yet. A connection that
+// or server that fails once in 15 minutes must not end the sign-in, so that counts as waiting too.
+func askCodexDeviceToken(ctx context.Context, client *http.Client, body []byte) (answer *codexDeviceTokenResponse, waiting bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, codexDeviceTokenURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to create codex device poll request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, true, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch {
+	case codexDeviceIsSuccessStatus(resp.StatusCode):
+		var parsed codexDeviceTokenResponse
+		if err = json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+			return nil, false, fmt.Errorf("failed to decode codex device token response: %w", err)
+		}
+		return &parsed, false, nil
+	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound,
+		resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError:
+		return nil, true, nil
+	}
+	return nil, false, fmt.Errorf("codex device token polling failed with status %d", resp.StatusCode)
 }
 
 func parseCodexDevicePollInterval(raw json.RawMessage) time.Duration {
@@ -274,11 +292,6 @@ func (a *CodexAuthenticator) buildAuthRecord(authSvc *codex.CodexAuth, authBundl
 	fileName := codex.CredentialFileName(tokenStorage.Email, planType, hashAccountID, true)
 	metadata := map[string]any{
 		"email": tokenStorage.Email,
-	}
-
-	fmt.Println("Codex authentication successful")
-	if authBundle.APIKey != "" {
-		fmt.Println("Codex API key obtained and stored")
 	}
 
 	return &coreauth.Auth{

@@ -11,7 +11,7 @@ import (
 func TestLoopbackGuard(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	engine.Use(loopbackGuard(), corsMiddleware())
+	engine.Use(loopbackGuard(""), corsMiddleware())
 	engine.Any("/v0/management/auth-files", func(c *gin.Context) { c.Status(http.StatusOK) })
 	engine.Any("/v1/messages", func(c *gin.Context) { c.Status(http.StatusOK) })
 
@@ -44,5 +44,35 @@ func TestLoopbackGuard(t *testing.T) {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoopbackGuardPublicHost(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(loopbackGuard("pi.example.ts.net"))
+	engine.GET("/", func(c *gin.Context) { c.Status(http.StatusOK) })
+	for _, tc := range []struct {
+		host, origin string
+		want         int
+	}{
+		{"pi.example.ts.net", "", http.StatusOK},
+		{"pi.example.ts.net", "https://pi.example.ts.net", http.StatusOK},
+		{"localhost:8317", "", http.StatusOK},
+		{"pi.example.ts.net", "http://pi.example.ts.net", http.StatusForbidden},
+		{"pi.example.ts.net", "https://evil.example", http.StatusForbidden},
+		{"evil.pi.example.ts.net", "", http.StatusForbidden},
+		{"evil.example", "", http.StatusForbidden},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.RemoteAddr, request.Host = "127.0.0.1:5000", tc.host
+		if tc.origin != "" {
+			request.Header.Set("Origin", tc.origin)
+		}
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		if response.Code != tc.want {
+			t.Errorf("host %q origin %q: got %d, want %d", tc.host, tc.origin, response.Code, tc.want)
+		}
 	}
 }

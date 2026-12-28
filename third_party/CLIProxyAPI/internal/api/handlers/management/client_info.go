@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -27,6 +28,40 @@ const (
 	// port leads back to it or to some other program.
 	InstanceHeader = "X-VibeRouter-Instance"
 )
+
+var startedAt = time.Now()
+
+// The desktop app that runs this server, for texts that point to it.
+const (
+	appMac     = "mac"
+	appWindows = "windows"
+	appNone    = "none"
+)
+
+func desktopApp(goos string, ownPort int) string {
+	switch {
+	case goos == "windows":
+		return appWindows
+	case goos == "darwin" && (os.Getenv(clientPortEnv) != "" || ownPort == macBackendPort):
+		return appMac
+	}
+	return appNone
+}
+
+func (h *Handler) desktopApp() string {
+	if h == nil || h.cfg == nil {
+		return desktopApp(runtime.GOOS, 0)
+	}
+	return desktopApp(runtime.GOOS, h.cfg.Port)
+}
+
+// publicBaseURL is the address that other computers reach this server at, or "".
+func (h *Handler) publicBaseURL() string {
+	if h.cfg == nil || strings.TrimSpace(h.cfg.PublicHost) == "" {
+		return ""
+	}
+	return "https://" + strings.TrimSpace(h.cfg.PublicHost)
+}
 
 // InstanceID identifies this run of the server.
 var InstanceID = newInstanceID()
@@ -79,7 +114,12 @@ func (h *Handler) ClientPort() int {
 // GET /v0/management/client-info
 func (h *Handler) GetClientInfo(c *gin.Context) {
 	port := h.ClientPort()
+	hostname, _ := os.Hostname()
 	c.JSON(http.StatusOK, gin.H{
+		"public_base_url": h.publicBaseURL(),
+		"hostname":        strings.TrimSuffix(hostname, ".local"),
+		"started_at":      wholeSeconds(startedAt),
+		"app":             h.desktopApp(),
 		"client_base_url": fmt.Sprintf("http://localhost:%d", port),
 		"client_port_ok":  h.cfg == nil || port == h.cfg.Port || portLeadsHere(c.Request.Context(), port),
 		"version":         buildinfo.Version,
