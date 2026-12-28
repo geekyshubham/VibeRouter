@@ -138,6 +138,10 @@ func TestProviderKeysAreAddedOnceAndRemovedByDigest(t *testing.T) {
 	if keys := h.syncedProviderKeys(); len(h.cfg.OpenAICompatibility) != 1 || len(keys) != 2 || keys[0].Digest != keyDigest("made-up-one") {
 		t.Fatalf("%+v", h.cfg.OpenAICompatibility)
 	}
+	elsewhere := `{"name":"example","base-url":"https://other.example.com/v1","api-key":"made-up-three","models":[{"name":"m"}]}`
+	if rec := call(t, h.PostSyncProviderKey, http.MethodPost, "", elsewhere); rec.Code != http.StatusConflict || len(h.syncedProviderKeys()) != 2 {
+		t.Errorf("a key was added for another address: %d %s", rec.Code, rec.Body)
+	}
 	listed := call(t, h.GetSyncAccounts, http.MethodGet, "", "").Body.String()
 	if strings.Contains(listed, "made-up") || !strings.Contains(listed, keyDigest("made-up-two")) {
 		t.Errorf("%s", listed)

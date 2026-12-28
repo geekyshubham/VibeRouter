@@ -61,7 +61,7 @@ final class AccountSyncTests: XCTestCase {
     private func put(_ name: String, _ content: [String: Any]) throws { try PrivateFile.writeJSON(content, to: folder.appendingPathComponent(name)) }
     private func here(_ name: String) -> [String: Any]? { NativeUsageFetcher.readAuthPayload(at: folder.appendingPathComponent(name)) }
 
-    private func sync(keys: [AccountSync.ProviderKey] = [], isHeld: @escaping ([String: Any]) -> Bool = { _ in false }) async throws {
+    private func sync(keys: [AccountSync.ProviderKey]? = nil, isHeld: @escaping ([String: Any]) -> Bool = { _ in false }) async throws {
         var pass = AccountSync.Pass(directory: folder, server: server, providerKeys: keys)
         pass.isHeld = isHeld
         pass.isRefused = { _ in false }
@@ -209,6 +209,15 @@ final class AccountSyncTests: XCTestCase {
         XCTAssertEqual(AccountSync.Removals.all(), [])
     }
 
+    func testRemovingAnAccountTheServerNeverSharedLeavesItsOwnAlone() async throws {
+        try connection().save()
+        server.files["a.json"] = account("someone@example.com", "server")
+        AccountSync.Removals.add("a.json")
+        try await sync()
+        XCTAssertEqual(server.files["a.json"]?["access_token"] as? String, "server")
+        XCTAssertEqual(AccountSync.Removals.all(), [])
+    }
+
     func testTheServerCannotChooseAFileOutsideTheFolder() async throws {
         for name in ["../out.json", ".hidden.json", "x.txt", "a/b.json"] { server.files[name] = account("a@example.com", "x") }
         try await sync()
@@ -225,6 +234,8 @@ final class AccountSyncTests: XCTestCase {
         server.keys.remove(two.id)
         try await sync(keys: [one, two])
         XCTAssertFalse(server.keys.contains(two.id), "removed in the console, so it stays removed")
+        try await sync(keys: nil)
+        XCTAssertTrue(server.keys.contains(one.id), "keys that cannot be read are not removed keys")
         try await sync(keys: [two])
         XCTAssertEqual(server.keys, ["other|digest"])
     }
@@ -238,13 +249,13 @@ final class AccountSyncTests: XCTestCase {
     func testAddresses() throws {
         for (typed, wanted) in [
             ("https://pi.example.ts.net/management.html#/accounts", "https://pi.example.ts.net"), ("  Pi.example.ts.net ", "https://pi.example.ts.net"),
-            ("https://pi.example.com:8443/", "https://pi.example.com:8443"), ("http://100.100.1.2:8317", "http://100.100.1.2:8317"),
+            ("https://pi.example.com:8443/", "https://pi.example.com:8443"),
             ("http://localhost:8317", "http://localhost:8317"),
         ] { XCTAssertEqual(try ServerConnection.address(from: typed).absoluteString, wanted, typed) }
         for wrong in ["", "not an address", "ftp://pi", "https://user:secret@pi.example.com"] {
             XCTAssertThrowsError(try ServerConnection.address(from: wrong), wrong) { XCTAssertEqual($0 as? ServerConnection.AddressError, .invalid) }
         }
-        for open in ["http://pi.example.com", "http://192.168.1.5:8317", "http://100.1.1.1"] {
+        for open in ["http://pi.example.com", "http://192.168.1.5:8317", "http://100.100.1.2:8317", "http://pi.example.ts.net"] {
             XCTAssertThrowsError(try ServerConnection.address(from: open), open) { XCTAssertEqual($0 as? ServerConnection.AddressError, .notPrivate) }
         }
         XCTAssertEqual(try connection().port, 443)

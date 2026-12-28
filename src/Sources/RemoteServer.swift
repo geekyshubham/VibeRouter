@@ -164,6 +164,9 @@ final class RemoteServer: ObservableObject, @unchecked Sendable {
 
     // MARK: - Checking
 
+    /// For a command, which starts and asks at once.
+    func firstCheck() async { if linkNow == .checking { await check() } }
+
     private func check() async {
         guard let connection = lock.withLock({ active }) else { return }
         let api = ServerAPI(connection: connection)

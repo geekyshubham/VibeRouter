@@ -110,7 +110,7 @@ func (h *Handler) PostSyncProviderKey(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": invalidBodyMessage})
 		return
 	}
-	if h.addProviderKey(c, strings.TrimSpace(body.Name), strings.TrimSpace(body.APIKey)) {
+	if h.addProviderKey(c, body) {
 		return
 	}
 	// The body was kept above, so this reads the same one.
@@ -120,13 +120,20 @@ func (h *Handler) PostSyncProviderKey(c *gin.Context) {
 }
 
 // addProviderKey reports whether the provider exists, and has answered the request then.
-func (h *Handler) addProviderKey(c *gin.Context, name, key string) bool {
+func (h *Handler) addProviderKey(c *gin.Context, body compatibleRequest) bool {
+	name, key := strings.TrimSpace(body.Name), strings.TrimSpace(body.APIKey)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	providers := slices.Clone(h.cfg.OpenAICompatibility)
 	i := slices.IndexFunc(providers, func(p config.OpenAICompatibility) bool { return strings.EqualFold(p.Name, name) })
 	if i < 0 {
 		return false
+	}
+	// A key must only ever go to the address it was saved for.
+	sent, err := validBaseURL(body.BaseURL)
+	if err != nil || !strings.EqualFold(sent, strings.TrimRight(strings.TrimSpace(providers[i].BaseURL), "/")) {
+		c.JSON(http.StatusConflict, gin.H{"error": "The key for " + providers[i].Name + " was not added, because the server has another address for it."})
+		return true
 	}
 	if slices.ContainsFunc(providers[i].APIKeyEntries, func(e config.OpenAICompatibilityAPIKey) bool { return e.APIKey == key }) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})

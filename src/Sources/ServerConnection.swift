@@ -36,7 +36,7 @@ struct ServerConnection: Codable, Equatable {
         guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(), ["https", "http"].contains(scheme),
               let host = parts.host?.lowercased(), !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.port.map({ (1...65_535).contains($0) }) ?? true else { throw AddressError.invalid }
-        guard scheme == "https" || isPrivate(host) else { throw AddressError.notPrivate }
+        guard scheme == "https" || isThisMac(host) else { throw AddressError.notPrivate }
         var clean = URLComponents()
         clean.scheme = scheme
         clean.host = host
@@ -46,11 +46,7 @@ struct ServerConnection: Codable, Equatable {
     }
 
     /// This Mac itself, or a Tailscale network, which encrypts everything.
-    private static func isPrivate(_ host: String) -> Bool {
-        if ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host) || host.hasSuffix(".ts.net") { return true }
-        let numbers = host.split(separator: ".").compactMap { Int($0) }
-        return numbers.count == 4 && numbers[0] == 100 && (64...127).contains(numbers[1]) && host.split(separator: ".").count == 4
-    }
+    private static func isThisMac(_ host: String) -> Bool { ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host) }
 
     // MARK: - Storage
 

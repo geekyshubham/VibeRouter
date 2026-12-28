@@ -927,10 +927,12 @@ enum VibeRouterCLI {
     // MARK: - Data acquisition
 
     fileprivate static func fetchUsage(_ accounts: [AuthAccount]) async -> [ProviderUsageSnapshot] {
-        await withTaskGroup(of: ProviderUsageSnapshot?.self, returning: [ProviderUsageSnapshot].self) { group in
+        await RemoteServer.shared.firstCheck()
+        return await withTaskGroup(of: ProviderUsageSnapshot?.self, returning: [ProviderUsageSnapshot].self) { group in
             for account in accounts where account.type.usageProviderID != nil {
                 group.addTask {
-                    await NativeUsageFetcher.fetchUsage(for: account.type, authFile: account.filePath, authAccountID: account.id)
+                    if let fromServer = await ServerUsage.shared.snapshot(account.type, account) { return fromServer }
+                    return await NativeUsageFetcher.fetchUsage(for: account.type, authFile: account.filePath, authAccountID: account.id)
                 }
             }
             var result: [ProviderUsageSnapshot] = []

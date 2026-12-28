@@ -138,6 +138,17 @@ final class ProxyServerTests: XCTestCase {
         }
     }
 
+    func testThisMacAnswersWhenOnlyTailscaleIsLeftOnTheServer() async throws {
+        let backend = LocalSocket.Server(Self.ok(#"{"here":true}"#))
+        let server = LocalSocket.Server { socket, _ in socket.send("HTTP/1.1 502 Bad Gateway\r\nDate: Mon, 28 Dec 2026 19:09:48 GMT\r\nContent-Length: 0\r\n\r\n") }
+        defer { server.stop() }
+        try await withProxy(backend: backend) { port, proxy in
+            proxy.remote = { Self.serverAt(server.port) }
+            let answer = await self.send(Self.chat + "x-api-key: \(Self.key)\r\nContent-Length: 2\r\n\r\n{}", to: port)
+            XCTAssertTrue(answer.hasPrefix("HTTP/1.1 200") && answer.contains("here"), answer)
+        }
+    }
+
     func testAnErrorOfTheServerIsPassedOn() async throws {
         let backend = LocalSocket.Server(Self.ok())
         let server = LocalSocket.Server { socket, _ in socket.send("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 2\r\n\r\n{}") }

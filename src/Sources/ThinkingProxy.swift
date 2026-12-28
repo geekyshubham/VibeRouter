@@ -237,8 +237,12 @@ final class ThinkingProxy {
         exchange.relay(head, body: body, to: .hostPort(host: .init(server.host), port: port), tls: server.usesTLS,
                        unreachable: Self.backendDown, connectWithin: Self.serverConnectTime,
                        rewriteHead: { [weak self] answer in
-                           // Tailscale answers with this while VibeRouter is not running there.
-                           if ProxyResponse.status(in: Data(answer.utf8)) == 502 { self?.remoteFailed() }
+                           if ProxyResponse.status(in: Data(answer.utf8)) == 502 {
+                               // Tailscale answers with an empty one while VibeRouter is not running there.
+                               // VibeRouter's own always says what is wrong.
+                               if answer.lowercased().contains("\r\ncontent-length: 0\r\n") { return nil }
+                               self?.remoteFailed()
+                           }
                            return fromPage ? Self.readableByLocalPages(answer) : answer
                        }, instead: here)
     }

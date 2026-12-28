@@ -301,9 +301,9 @@ final class ProxyExchange {
     }
 
     /// Sends `request` to a server and passes the answer back as it arrives. `instead` runs when the
-    /// server cannot be reached, and may relay the request to another one.
+    /// server cannot be reached, or `rewriteHead` returns nil, and may relay the request to another one.
     func relay(_ request: ProxyRequestHead, body: Data, to endpoint: NWEndpoint, tls: Bool, unreachable: String,
-               connectWithin: TimeInterval? = nil, rewriteHead: ((String) -> String)? = nil, instead: (() -> Void)? = nil) {
+               connectWithin: TimeInterval? = nil, rewriteHead: ((String) -> String?)? = nil, instead: (() -> Void)? = nil) {
         queue.async { [self] in
             guard !finished else { return }
             let giveUp = { [weak self] in
@@ -331,7 +331,7 @@ final class ProxyExchange {
                     self.arm(self.timeouts.idle) { [weak self] in self?.fail(504, "The provider did not answer in time. Try again.") }
                     connection.send(content: request.serialized(body: body), completion: .contentProcessed { _ in })
                     // An early answer, such as a refusal, can come before the whole body is sent.
-                    self.receiveAnswer(from: connection, isUpgrade: request.isWebSocketUpgrade, rewriteHead: rewriteHead)
+                    self.receiveAnswer(from: connection, isUpgrade: request.isWebSocketUpgrade, rewriteHead: rewriteHead, giveUp: giveUp)
                 case .waiting:
                     // Network waits here for the server to appear. On this Mac it means nothing listens on the port.
                     if !tls || instead != nil { giveUp() }
@@ -345,9 +345,10 @@ final class ProxyExchange {
         }
     }
 
-    private func receiveAnswer(from connection: NWConnection, isUpgrade: Bool, rewriteHead: ((String) -> String)?, held: Data = Data()) {
+    private func receiveAnswer(from connection: NWConnection, isUpgrade: Bool, rewriteHead: ((String) -> String?)?, giveUp: @escaping () -> Void = {},
+                               held: Data = Data()) {
         connection.receive(minimumIncompleteLength: status == nil ? 12 : 1, maximumLength: 65_536) { [self] data, _, complete, error in
-            guard !finished, !answered else { return }
+            guard !finished, !answered, upstream === connection else { return }
             var chunk = held
             if let data { chunk.append(data) }
             guard !chunk.isEmpty else {
@@ -357,10 +358,10 @@ final class ProxyExchange {
             ProxyActivity.mark()
             if let rewriteHead, status == nil {
                 if let end = chunk.range(of: ProxyRequestHead.terminator) {
-                    let text = rewriteHead(String(data: chunk[..<end.upperBound], encoding: .isoLatin1) ?? "")
+                    guard let text = rewriteHead(String(data: chunk[..<end.upperBound], encoding: .isoLatin1) ?? "") else { return giveUp() }
                     chunk = (text.data(using: .isoLatin1) ?? Data()) + chunk[end.upperBound...]
                 } else if !complete, error == nil, chunk.count < Self.headLimit {
-                    return receiveAnswer(from: connection, isUpgrade: isUpgrade, rewriteHead: rewriteHead, held: chunk)
+                    return receiveAnswer(from: connection, isUpgrade: isUpgrade, rewriteHead: rewriteHead, giveUp: giveUp, held: chunk)
                 }
             }
             if status == nil {

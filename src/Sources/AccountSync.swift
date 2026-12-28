@@ -180,7 +180,8 @@ extension AccountSync {
     struct Pass {
         let directory: URL
         let server: AccountServer
-        var providerKeys: [ProviderKey] = []
+        /// Nil when they could not be read, which must not look like they were removed.
+        var providerKeys: [ProviderKey]? = nil
         /// Replaces a sign-in in the other tools on this Mac that share it.
         var handOn: (_ file: URL, _ before: [String: Any], _ after: [String: Any]) async -> Void = { _, _, _ in }
         /// Whether Claude Code on this Mac renews the login.
@@ -191,10 +192,11 @@ extension AccountSync {
             let (remote, remoteKeys) = try await server.accounts()
             var remaining = Dictionary(remote.filter { isShared($0.content) }.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
             var locals = localCopies()
+            let present = Set(locals.keys)
 
             for name in Removals.all() {
-                // Signed in again since.
-                if locals[name] == nil, let gone = remaining[state.accounts[name]?.remoteName ?? name] {
+                // Not when signed in again since, and only the account that both sides agreed on.
+                if locals[name] == nil, let agreed = state.accounts[name], let gone = remaining[agreed.remoteName] {
                     try await server.remove(gone.name)
                     remaining[gone.name] = nil
                     NSLog("[Sync] Removed an account from the server")
@@ -224,7 +226,10 @@ extension AccountSync {
             for only in remaining.values where !pairs.contains(where: { AccountCredentialIdentity.sameAccount($0.0.content, only.content) }) {
                 onlyThere(only, &state)
             }
-            state.accounts = state.accounts.filter { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.key).path) }
+            // One removed while this ran is kept, so the next pass knows which account that was.
+            state.accounts = state.accounts.filter {
+                present.contains($0.key) || FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.key).path)
+            }
             try await shareKeys(remoteKeys, &state)
         }
 
@@ -322,10 +327,17 @@ extension AccountSync {
         }
 
         private func shareKeys(_ remote: Set<String>, _ state: inout State) async throws {
+            guard let providerKeys else { return }
             let here = Dictionary(providerKeys.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var refused: [String: Error] = [:]
             for (id, key) in here where !remote.contains(id) && !state.providerKeys.contains(id) {
-                try await server.addKey(key)
-                NSLog("[Sync] Added a key for %@ to the server", key.provider)
+                do {
+                    try await server.addKey(key)
+                    NSLog("[Sync] Added a key for %@ to the server", key.provider)
+                } catch let failure as ServerAPI.Failure {
+                    guard case .refused = failure else { throw failure }
+                    refused[id] = failure
+                }
             }
             for id in state.providerKeys where here[id] == nil && remote.contains(id) {
                 let parts = id.split(separator: "|", maxSplits: 1).map(String.init)
@@ -333,7 +345,8 @@ extension AccountSync {
                 try await server.removeKey(provider: parts[0], digest: parts[1])
                 NSLog("[Sync] Removed a key for %@ from the server", parts[0])
             }
-            state.providerKeys = Set(here.keys)
+            state.providerKeys = Set(here.keys).subtracting(refused.keys)
+            if let first = refused.min(by: { $0.key < $1.key }) { throw first.value }
         }
     }
 }
@@ -440,18 +453,24 @@ actor AccountSyncRunner {
 
 extension AccountSync {
     /// The keys saved in the app, with their providers as the running configuration describes them.
-    static func savedProviderKeys(in directory: URL) -> [ProviderKey] {
-        guard let runtime = ConsoleSettings.loadRuntime(directory.appendingPathComponent("merged-config.yaml")) else { return [] }
+    /// Nil when one of them cannot be read or its provider is not known right now.
+    static func savedProviderKeys(in directory: URL) -> [ProviderKey]? {
+        guard let runtime = ConsoleSettings.loadRuntime(directory.appendingPathComponent("merged-config.yaml")),
+              (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) != nil else { return nil }
         var definitions: [String: [String: Any]] = [:]
         for entry in runtime["openai-compatibility"] as? [[String: Any]] ?? [] {
             guard let name = entry["name"] as? String else { continue }
             definitions[name.lowercased()] = entry.filter { ["base-url", "models", "headers"].contains($0.key) }
         }
-        return CustomProviderCredentialStore(directoryURL: directory).loadAll().records.compactMap { record in
+        let saved = CustomProviderCredentialStore(directoryURL: directory).loadAll()
+        guard saved.issues.isEmpty else { return nil }
+        var keys: [ProviderKey] = []
+        for record in saved.records where !record.isDisabled {
             // The key that comes with OpenCode's own login ends with it, and only this Mac can renew that.
-            guard !record.isDisabled, let definition = definitions[record.providerID.lowercased()],
-                  record.providerID != ProviderCatalog.openCodeGoProviderName || OpenCodeConsoleSession.isStandaloneAPIKey(record.apiKey) else { return nil }
-            return ProviderKey(provider: record.providerID, key: record.apiKey, definition: definition)
+            if record.providerID == ProviderCatalog.openCodeGoProviderName, !OpenCodeConsoleSession.isStandaloneAPIKey(record.apiKey) { continue }
+            guard let definition = definitions[record.providerID.lowercased()] else { return nil }
+            keys.append(ProviderKey(provider: record.providerID, key: record.apiKey, definition: definition))
         }
+        return keys
     }
 }

@@ -78,7 +78,7 @@ pbcopy < ~/.cli-proxy-api/local-api-key.txt
 VibeRouter can run all day on a Raspberry Pi or another Linux computer, and the Mac app can work with that one:
 
 1. Open **Settings**, then **Server**.
-2. Enter the address of the server's console and the key you sign in there with. The address must start with `https`, or be a private Tailscale or local one.
+2. Enter the address of the server's console and the key you sign in there with. The address must start with `https`.
 3. Click **Connect**.
 
 While the server is on, tools on this Mac use its models, and the app shows its limits. When the server is off, this Mac does everything itself with the same accounts. Accounts you add or remove on either one change on both.
