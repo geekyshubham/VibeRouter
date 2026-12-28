@@ -37,7 +37,7 @@ final class TokenPricingCatalogTests: XCTestCase {
 
     func testGrokComposerVsFastSplit() {
         assertRate("grok-composer-2.5-fast", in: 0.5, out: 2.5) // Composer wins over "fast"
-        assertRate("grok-4.1-fast", in: 0.2, out: 0.5)
+        assertRate("grok-4.1-fast", in: 1.25, out: 2.5) // billed as grok-4.3 since May 15, 2026
         assertRate("grok-build", in: 1.0, out: 2.0)
     }
 
@@ -102,7 +102,7 @@ final class TokenPricingCatalogTests: XCTestCase {
         XCTAssertLessThan(rate("gpt-5.4-mini").inputPerMTok, rate("gpt-5.4").inputPerMTok)
     }
 
-    // MARK: - Pinned static table (OpenAI and Anthropic price pages, 2026-12-22; others models.dev, 2026-09-28)
+    // MARK: - Pinned static table (OpenAI and Anthropic price pages, xAI and Kimi pages, 2026-12-28; others models.dev, 2026-09-28)
 
     private struct Pin {
         let model: String
@@ -156,7 +156,7 @@ final class TokenPricingCatalogTests: XCTestCase {
         Pin(model: "claude-haiku-4-5-20251001", inp: 1, out: 5, cr: 0.1, cw: 1.25, cw1h: 2),
         Pin(model: "gemini-3.1-pro-preview", inp: 2, out: 12, cr: 0.2),
         Pin(model: "gemini-3-pro-image", inp: 2, out: 12, cr: 0.2),
-        Pin(model: "gemini-2.5-pro", inp: 1.25, out: 10, cr: 0.125),
+        Pin(model: "gemini-2.5-pro", inp: 0.75, out: 3.75, cr: 0.075), // answered by Gemini 3.8 Flash
         Pin(model: "gemini-3.8-flash", inp: 0.75, out: 3.75, cr: 0.075),
         Pin(model: "gemini-3.8-flash-exp-a", inp: 0.75, out: 3.75, cr: 0.075),
         Pin(model: "gemini-3.7-flash", inp: 0.75, out: 3.75, cr: 0.075),
@@ -176,7 +176,8 @@ final class TokenPricingCatalogTests: XCTestCase {
         Pin(model: "grok-build-0.1", inp: 1, out: 2, cr: 0.2),
         Pin(model: "grok-4-6-build", inp: 1, out: 2, cr: 0.2),
         Pin(model: "grok-code-fast-1", inp: 1, out: 2, cr: 0.2),
-        Pin(model: "grok-4.1-fast", inp: 0.2, out: 0.5, cr: 0.05),
+        Pin(model: "grok-4.1-fast", inp: 1.25, out: 2.5, cr: 0.2),
+        Pin(model: "grok-4-fast-reasoning", inp: 1.25, out: 2.5, cr: 0.2),
         Pin(model: "composer-2.5", inp: 0.5, out: 2.5, cr: 0.05),
         Pin(model: "composer-2.5-fast", inp: 0.5, out: 2.5, cr: 0.05),
         Pin(model: "cursor-auto", inp: 1.25, out: 6, cr: 0.25, cw: 1.25),
@@ -185,6 +186,10 @@ final class TokenPricingCatalogTests: XCTestCase {
         Pin(model: "glm-5.3-flash", inp: 0.15, out: 0.5, cr: 0.03),
         Pin(model: "glm-5", inp: 1.0, out: 3.2, cr: 0.2),
         Pin(model: "kimi-k3", inp: 3, out: 15, cr: 0.3),
+        Pin(model: "kimi-k3.1-pro", inp: 2, out: 10, cr: 0.2),
+        Pin(model: "kimi-k3.1-pro-highspeed", inp: 4, out: 20, cr: 0.2),
+        Pin(model: "kimi-k3.2-flash", inp: 0.3, out: 1.2, cr: 0.006),
+        Pin(model: "kimi-k2.7-code-highspeed", inp: 1.9, out: 8, cr: 0.38),
         Pin(model: "kimi-k2.6", inp: 0.95, out: 4, cr: 0.16),
         Pin(model: "kimi-k2.7-code", inp: 0.95, out: 4, cr: 0.19),
         Pin(model: "deepseek-v4-pro", inp: 0.435, out: 0.87, cr: 0.003625),
@@ -195,8 +200,9 @@ final class TokenPricingCatalogTests: XCTestCase {
     ]
 
     func testPinnedStaticRatesMatchSnapshot() {
+        let day = Date(timeIntervalSince1970: 1_798_440_000) // December 28, 2026
         for pin in pins {
-            let r = TokenPricingCatalog.staticRate(forModel: pin.model)
+            let r = TokenPricingCatalog.staticRate(forModel: pin.model, at: day)
             XCTAssertEqual(r.inputPerMTok, pin.inp, accuracy: 1e-9, "\(pin.model) input")
             XCTAssertEqual(r.outputPerMTok, pin.out, accuracy: 1e-9, "\(pin.model) output")
             XCTAssertEqual(r.cacheReadPerMTok, pin.cr, accuracy: 1e-9, "\(pin.model) cache read")
@@ -226,6 +232,49 @@ final class TokenPricingCatalogTests: XCTestCase {
         XCTAssertFalse(TokenPricingCatalog.isUnpriced("gpt-7"))
         RemotePricingCatalog.replaceRatesForTesting([:])
         XCTAssertTrue(TokenPricingCatalog.isUnpriced("gpt-7"))
+    }
+
+    func testPricesFollowTheTimeOfTheRequest() {
+        let newYear = Date(timeIntervalSince1970: 1_798_790_400) // 2027-01-01 00:00 Pacific
+        let december = Date(timeIntervalSince1970: 1_796_112_000) // 2026-12-01 00:00 Pacific
+        let grokRedirect = Date(timeIntervalSince1970: 1_778_871_600) // 2026-05-15 12:00 Pacific
+        defer { RemotePricingCatalog.replaceRatesForTesting([:]) }
+        let feed: [String: TokenPricingCatalog.Rate] = [
+            "gemini-3-8-flash": .init(inputPerMTok: 1.6, outputPerMTok: 8, cacheReadPerMTok: 0.16),
+            "gemini-2-5-pro": .init(inputPerMTok: 1.6, outputPerMTok: 8, cacheReadPerMTok: 0.16),
+            "grok-4-1-fast-reasoning": .init(inputPerMTok: 0.2, outputPerMTok: 0.5, cacheReadPerMTok: 0.05),
+        ]
+        for (source, afterwards) in [([:], 1.5), (feed, 1.6)] {
+            RemotePricingCatalog.replaceRatesForTesting(source)
+            func input(_ model: String, _ date: Date) -> Double { TokenPricingCatalog.rate(forModel: model, at: date).inputPerMTok }
+            for model in ["gemini-3.8-flash", "gemini-3.8-flash-exp-a", "gemini-2.5-pro"] {
+                XCTAssertEqual(input(model, newYear.addingTimeInterval(-1)), 0.75, model)
+                XCTAssertEqual(input(model, newYear), afterwards, model)
+            }
+            XCTAssertEqual(input("gemini-2.5-pro", december.addingTimeInterval(-1)), 1.25)
+            XCTAssertEqual(input("gemini-2.5-pro", december), 0.75)
+            XCTAssertEqual(input("grok-4.1-fast-reasoning", grokRedirect.addingTimeInterval(-1)), 0.2)
+            XCTAssertEqual(input("grok-4.1-fast-reasoning", grokRedirect), 1.25, "resellers' old prices do not count")
+        }
+        func cost(_ day: Date) -> Double {
+            TokenPricingCatalog.requestCostUSD(model: "gemini-3.6-flash", uncachedInput: 1_000_000, output: 1_000_000, day: day)
+        }
+        XCTAssertEqual(cost(newYear.addingTimeInterval(-1)), 4.5, accuracy: 1e-9)
+        XCTAssertEqual(cost(newYear), 9, accuracy: 1e-9)
+        XCTAssertNil(TokenPricingCatalog.rate(forModel: "gemini-2.5-pro", at: december).longContext)
+        XCTAssertEqual(TokenPricingCatalog.rate(forModel: "gemini-2.5-pro", at: december.addingTimeInterval(-1)).longContext?.inputPerMTok, 2.5)
+    }
+
+    func testImageModelsAreUnpricedBecauseTheLogsDoNotSplitTheOutput() {
+        defer { RemotePricingCatalog.replaceRatesForTesting([:]) }
+        RemotePricingCatalog.replaceRatesForTesting([
+            "gemini-3-1-flash-image": TokenPricingCatalog.Rate(inputPerMTok: 0.5, outputPerMTok: 3, cacheReadPerMTok: 0.05),
+        ])
+        for model in ["gemini-2.5-flash-image", "gemini-3.1-flash-image", "gemini-3.1-flash-image-preview", "gemini-3.1-flash-lite-image",
+                      "gemini-3-pro-image", "gemini-nano-banana-3"] {
+            XCTAssertTrue(TokenPricingCatalog.isUnpriced(model), model)
+        }
+        XCTAssertFalse(TokenPricingCatalog.isUnpriced("gemini-3.1-flash-lite"))
     }
 
     func testHaiku55CostsMoreAbove100kPrompt() {
@@ -281,7 +330,7 @@ final class TokenPricingCatalogTests: XCTestCase {
             XCTAssertEqual(TokenPricingCatalog.staticRate(forModel: model).longContext?.thresholdTokens, 272_000, model)
         }
         for model in ["gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.3-codex", "claude-opus-5-5", "gemini-3.8-flash",
-                      "composer-2.5", "grok-4.1-fast", "glm-5.3"] {
+                      "composer-2.5", "gemini-2.5-pro", "gemini-3-pro-image", "glm-5.3"] {
             XCTAssertNil(TokenPricingCatalog.staticRate(forModel: model).longContext, model)
         }
 
@@ -296,6 +345,8 @@ final class TokenPricingCatalogTests: XCTestCase {
         XCTAssertEqual(grok?.inputPerMTok ?? -1, 4, accuracy: 1e-9)
         XCTAssertEqual(grok?.cacheReadPerMTok ?? -1, 1, accuracy: 1e-9)
         XCTAssertEqual(grok?.outputPerMTok ?? -1, 12, accuracy: 1e-9)
+
+        XCTAssertEqual(TokenPricingCatalog.staticRate(forModel: "grok-4.1-fast").longContext?.inputPerMTok ?? -1, 2.5, accuracy: 1e-9)
 
         let build = TokenPricingCatalog.staticRate(forModel: "grok-4-6-build").longContext
         XCTAssertEqual(build?.inputPerMTok ?? -1, 2, accuracy: 1e-9)

@@ -960,7 +960,7 @@ enum LocalGrokUsage {
                 cacheRead: 0,
                 total: parsed.tokens,
                 requests: parsed.requests,
-                cost: TokenPricingCatalog.estimateUSD(model: parsed.model, inputTokens: input, outputTokens: output)
+                cost: TokenPricingCatalog.estimateUSD(model: parsed.model, inputTokens: input, outputTokens: output, day: activity)
             ))
         }
 
@@ -1018,7 +1018,8 @@ enum LocalGrokUsage {
             inputTokens: turn.uncachedInput,
             outputTokens: turn.output,
             cacheReadTokens: turn.cacheRead,
-            cacheWriteTokens: turn.cacheWrite
+            cacheWriteTokens: turn.cacheWrite,
+            day: Date(timeIntervalSince1970: TimeInterval(turn.day))
         )
     }
 
@@ -1281,7 +1282,9 @@ enum LocalOpenCodeUsage {
             let day = dayKey(forEpoch: row.created, scale: scale)
             if row.model == nil { daysMissingModel.insert(day) }
             let model = row.model ?? "opencode"
-            perDay[day, default: [:]][row.usage.rowModel(model), default: TokenBucket()].add(row.usage, cost: row.usage.costUSD(model: model))
+            let answered = Date(timeIntervalSince1970: TimeInterval(row.created) / TimeInterval(max(1, scale)))
+            perDay[day, default: [:]][row.usage.rowModel(model), default: TokenBucket()]
+                .add(row.usage, cost: row.usage.costUSD(model: model, day: answered))
         }
         var result: [UsageDayKey: DailyProviderUsage] = [:]
         for (day, models) in perDay {
@@ -1370,14 +1373,15 @@ enum LocalOpenCodeUsage {
         var isListPriceOverride: Bool { hasStoredCost && storedCost <= 0 && !isFreeZenModel && total > 0 }
 
         /// OpenCode's own per-message cost (already model-aware); list price only when it stored none.
-        func costUSD(model: String) -> Double {
+        func costUSD(model: String, day: Date? = nil) -> Double {
             if storedCost > 0 || isFreeZenModel { return max(0, storedCost) }
             return TokenPricingCatalog.requestCostUSD(
                 model: model,
                 uncachedInput: input,
                 cacheRead: cacheRead,
                 cacheWrite5m: cacheWrite,
-                output: output
+                output: output,
+                day: day
             )
         }
 
@@ -1435,7 +1439,9 @@ enum LocalOpenCodeUsage {
             )
             guard usage.total > 0 || usage.storedCost > 0 else { continue }
 
-            let cost = usage.costUSD(model: model)
+            let updated = sqlite3_column_int64(stmt, 6)
+            let seconds = TimeInterval(updated) / (timeUpdatedIsMilliseconds(updated) ? 1000 : 1)
+            let cost = usage.costUSD(model: model, day: Date(timeIntervalSince1970: seconds))
             models[usage.rowModel(model), default: TokenBucket()].add(usage, cost: cost)
             historyTokens += usage.total
             historyCost += cost
@@ -1798,7 +1804,8 @@ enum LocalAntigravityUsage {
                     uncachedInput: usage.input,
                     cacheRead: usage.cacheRead,
                     cacheWrite5m: usage.cacheWrite,
-                    output: usage.output
+                    output: usage.output,
+                    day: Date(timeIntervalSince1970: usage.timestamp ?? TimeInterval(day))
                 )
                 : 0
             collection.days[day, default: [:]][usage.model, default: Bucket()].add(Bucket(
@@ -2008,18 +2015,21 @@ enum LocalCopilotUsage {
         let today = localDayEpoch(now)
 
         var merged: [String: Bucket] = [:]
+        var costs: [String: Double] = [:]
         var sessionTokens = 0
         var sessionCost = 0.0
         for (day, models) in collection.days {
             for (model, bucket) in models {
+                let cost = costUSD(model: model, bucket: bucket, day: day)
                 merged[model, default: Bucket()].add(bucket)
+                costs[model, default: 0] += cost
                 if day == today {
                     sessionTokens += bucket.input + bucket.output
-                    sessionCost += costUSD(model: model, bucket: bucket)
+                    sessionCost += cost
                 }
             }
         }
-        let rows = usageRows(merged)
+        let rows = usageRows(merged) { model, _ in costs[model] ?? 0 }
         let historyTokens = rows.reduce(0) { $0 + $1.totalVolume }
         guard historyTokens > 0 else { return nil }
 
@@ -2046,7 +2056,7 @@ enum LocalCopilotUsage {
         let collection = collect(cutoffStart: cutoffStart, root: root)
         var result: [UsageDayKey: DailyProviderUsage] = [:]
         for (day, models) in collection.days {
-            let rows = usageRows(models)
+            let rows = usageRows(models) { costUSD(model: $0, bucket: $1, day: day) }
             guard !rows.isEmpty else { continue }
             result[UsageDayKey(epoch: day)] = DailyProviderUsage(
                 providerID: "copilot",
@@ -2213,7 +2223,7 @@ enum LocalCopilotUsage {
         return days
     }
 
-    private static func usageRows(_ models: [String: Bucket]) -> [LocalUsageRow] {
+    private static func usageRows(_ models: [String: Bucket], cost: (String, Bucket) -> Double) -> [LocalUsageRow] {
         models.compactMap { model, bucket in
             let total = bucket.input + bucket.output
             guard total > 0 else { return nil }
@@ -2223,7 +2233,7 @@ enum LocalCopilotUsage {
                 outputTokens: bucket.output,
                 cacheReadTokens: 0,
                 totalVolume: total,
-                costUSD: costUSD(model: model, bucket: bucket),
+                costUSD: cost(model, bucket),
                 requests: bucket.requests,
                 volumeUnit: .estimatedTokens,
                 estimateBasis: model == transcriptModel ? transcriptEstimateBasis : sessionEstimateBasis
@@ -2232,11 +2242,12 @@ enum LocalCopilotUsage {
         .sorted { $0.totalVolume != $1.totalVolume ? $0.totalVolume > $1.totalVolume : $0.model < $1.model }
     }
 
-    private static func costUSD(model: String, bucket: Bucket) -> Double {
+    private static func costUSD(model: String, bucket: Bucket, day: Int) -> Double {
         TokenPricingCatalog.estimateUSD(
             model: model == transcriptModel ? transcriptPricingModel : model,
             inputTokens: bucket.input,
-            outputTokens: bucket.output
+            outputTokens: bucket.output,
+            day: Date(timeIntervalSince1970: TimeInterval(day))
         )
     }
 
