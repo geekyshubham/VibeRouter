@@ -161,7 +161,7 @@ test('the command palette finds accounts and models and runs actions', async ({ 
     await page.keyboard.press('Control+k');
     await page.getByLabel('Search commands').fill(text);
     // Accounts and models are found once they have loaded.
-    await seen(page.getByRole('option', { selected: true }));
+    await seen(page.getByRole('dialog', { name: 'Command menu' }).getByRole('option', { selected: true }));
     await page.keyboard.press('Enter');
     // The shortcut also closes the menu, so the next one must not come before it is gone.
     await page.getByRole('dialog', { name: 'Command menu' }).waitFor({ state: 'detached' });
