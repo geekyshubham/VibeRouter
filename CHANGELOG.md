@@ -7,6 +7,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- The Mac app can be the client of a VibeRouter server, such as a Raspberry Pi that is always on. Enter the address and key of its console under Settings, Server, or run `viberouter server connect`.
+  - While the server is on, the coding apps on the Mac use its models and the app shows its limits. When it is off, the Mac answers them, and hands back to the server when it returns.
+  - Accounts and API keys added or removed on one are added or removed on the other. The newer sign-in wins, and only one of them renews it.
+- Settings has an Apps page that connects your coding apps and shows where their models come from. `viberouter apps` does the same in Terminal.
+- T3 Code can be connected. It gets a VibeRouter provider with every model.
 - The management console shows the logos of over 50 providers and model makers, OpenCode Go and Experiential Labs among them. A model has the logo of its maker, whoever serves it.
 - The Overview shows what is left at every provider and what the last 7 days cost. Settings has a list of its sections.
 - When the price list of models.dev cannot be read, prices come from OpenRouter.
@@ -19,6 +24,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The fallback chain. A request is answered by the model it asks for, or fails.
 
 ### Fixed
+- A server offers Claude Sonnet 5.6, Claude Haiku 5.5 and Grok 4.7 of Kiro, and no longer Claude Sonnet 4, which Kiro has taken out.
+- In the console, typing right after choosing a filter no longer undoes it, and a copy box no longer copies the text of the tool shown before.
 - A Claude sign-in copied from a Mac to another computer asks for a new sign-in once it ends, instead of waiting for Claude Code to renew it.
 - You can switch Claude accounts again after Claude Code's login has ended. The switch used to stop and blame a locked Keychain.
 - After you unlock the Keychain, a switch tries again at once instead of failing for up to ten minutes.

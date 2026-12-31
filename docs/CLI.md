@@ -42,9 +42,15 @@ The TUI supports `Tab` or `1`–`4` to change pages, `j`/`k` or arrow keys to mo
 ## Model lists in your tools
 
 The models turned on in the management console's **Models** page are the ones your connected
-tools offer. VibeRouter updates the tools' lists every 15 seconds, and `claude-viberouter`
+tools offer. With a VibeRouter server these are the models of the server. VibeRouter updates the tools' lists every 15 seconds, and `claude-viberouter`
 updates its own before it starts. To update them now, run `viberouter harness refresh --json`.
 Restart a tool that reads its list only at startup.
+
+```bash
+viberouter apps                     # the apps on this Mac, and where their models come from
+viberouter apps connect t3          # claude, t3, codex, opencode, gemini or droid
+viberouter apps disconnect t3       # ends T3 Code sessions that use VibeRouter
+```
 
 Claude Code and OpenCode list every coding model that is on. Image and video models are left
 out. Factory gets the same models as custom entries. The Codex profile `viberouter` reads
@@ -100,6 +106,8 @@ viberouter server stop
 viberouter server restart
 viberouter server logs
 viberouter server open
+viberouter server connect https://viberouter.example.ts.net
+viberouter server disconnect
 
 viberouter providers list
 viberouter provider status
@@ -108,6 +116,9 @@ viberouter settings list
 viberouter settings set usage-refresh-minutes 5
 viberouter doctor --json
 ```
+
+`server connect` makes this Mac a client of the VibeRouter on another computer. It asks for the key of
+that console, or reads it from standard input. `server disconnect` ends that; the accounts stay on both.
 
 Server mutations are delivered to the running menu-bar process. `server start` launches
 the app when necessary. `doctor` always returns an inspectable result; check

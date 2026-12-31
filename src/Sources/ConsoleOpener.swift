@@ -3,9 +3,11 @@ import AppKit
 /// Opens the web console already signed in. The backend gives out a ticket that works once and for a
 /// minute, so the management key itself never appears in the browser.
 enum ConsoleOpener {
-    static func open() {
+    /// The console of the server while this Mac uses it, else the one of this Mac.
+    static func open(_ server: ServerConnection? = RemoteServer.shared.route) {
         Task {
-            let url = await signedInURL()
+            let url: URL
+            if let server { url = await signedInURL(page: server.consolePage, key: server.consoleKey) } else { url = await signedInURL() }
             await MainActor.run { _ = NSWorkspace.shared.open(url) }
         }
     }

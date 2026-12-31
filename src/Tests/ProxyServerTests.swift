@@ -13,6 +13,7 @@ final class ProxyServerTests: XCTestCase {
         let port = LocalSocket.freePort()
         let access = CallerAccess(localKey: { Self.key }, acceptsShared: { shared }, userKeys: { ["user-key"] })
         let proxy = ThinkingProxy(proxyPort: port, targetPort: backend?.port ?? LocalSocket.freePort(), access: access, ampEnabled: { false }, timeouts: timeouts)
+        proxy.remote = { nil }
         let started: Result<Void, ServerStartError> = await withCheckedContinuation { next in proxy.start { next.resume(returning: $0) } }
         try started.get()
         do { try await body(port, proxy) } catch { proxy.stop(); backend?.stop(); throw error }
@@ -83,6 +84,88 @@ final class ProxyServerTests: XCTestCase {
         XCTAssertTrue(access.allows([("Authorization", "Bearer sgamp_user_1")]))
         XCTAssertFalse(access.isOwnKey("sgamp_user_1"))
         for key in [Self.key, "user-key", LocalAPIKey.legacyShared] { XCTAssertTrue(access.isOwnKey(key), key) }
+    }
+
+    // MARK: - With a server
+
+    private static func serverAt(_ port: UInt16) -> ServerConnection {
+        ServerConnection(address: URL(string: "http://127.0.0.1:\(port)")!, consoleKey: "console", accessKey: "vr-on-server", name: "pi")
+    }
+
+    func testTheServerAnswersWithItsOwnKey() async throws {
+        let backend = LocalSocket.Server(Self.ok(#"{"here":true}"#))
+        let server = LocalSocket.Server { socket, request in
+            let isList = String(decoding: request, as: UTF8.self).hasPrefix("GET /v1/models")
+            Self.ok(isList ? #"{"object":"list","data":[{"id":"only-on-the-server"}]}"# : #"{"there":true}"#)(socket, request)
+        }
+        defer { server.stop() }
+        try await withProxy(backend: backend) { port, proxy in
+            proxy.remote = { Self.serverAt(server.port) }
+            for body in [#"{"model":"kiro/auto","messages":[]}"#, #"{"model":"gpt-6","messages":[]}"#] {
+                let answer = await self.send("POST /v1/messages HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost:3000\r\nx-api-key: \(Self.key)\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)", to: port)
+                XCTAssertTrue(answer.contains(#"{"there":true}"#), answer)
+                XCTAssertTrue(answer.contains("Access-Control-Allow-Origin"), "a local page can read it: \(answer)")
+            }
+            let models = await self.send("GET /v1/models HTTP/1.1\r\nHost: localhost\r\nx-api-key: \(Self.key)\r\n\r\n", to: port)
+            XCTAssertTrue(models.contains("only-on-the-server"), models)
+            XCTAssertTrue(backend.requests.isEmpty)
+            XCTAssertEqual(server.requests.count, 3)
+            for request in server.requests.map({ String(decoding: $0, as: UTF8.self) }) {
+                XCTAssertTrue(request.contains("Authorization: Bearer vr-on-server\r\n"), request)
+                XCTAssertFalse(request.contains(Self.key) || request.contains("localhost:3000"), request)
+            }
+            let refused = await self.send("GET /v1/models HTTP/1.1\r\nHost: localhost\r\nx-api-key: wrong\r\n\r\n", to: port)
+            XCTAssertTrue(refused.hasPrefix("HTTP/1.1 401"), "the server's key is only used for this Mac's own tools: \(refused)")
+        }
+    }
+
+    func testThisMacAnswersWhenTheServerIsGone() async throws {
+        let backend = LocalSocket.Server(Self.ok(#"{"object":"list","data":[{"id":"here"}]}"#))
+        try await withProxy(backend: backend) { port, proxy in
+            let gone = LocalSocket.freePort()
+            let failures = Counter()
+            proxy.remote = { Self.serverAt(gone) }
+            proxy.remoteFailed = { failures.add() }
+            for request in ["GET /v1/models HTTP/1.1\r\nHost: localhost\r\nx-api-key: \(Self.key)\r\n\r\n",
+                            Self.chat + "x-api-key: \(Self.key)\r\nContent-Length: 2\r\n\r\n{}"] {
+                let start = Date()
+                let answer = await self.send(request, to: port)
+                XCTAssertTrue(answer.hasPrefix("HTTP/1.1 200") && answer.contains("here"), answer)
+                XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+            }
+            XCTAssertEqual(failures.count, 2)
+            XCTAssertEqual(backend.requests.count, 2)
+        }
+    }
+
+    func testThisMacAnswersWhenOnlyTailscaleIsLeftOnTheServer() async throws {
+        let backend = LocalSocket.Server(Self.ok(#"{"here":true}"#))
+        let server = LocalSocket.Server { socket, _ in socket.send("HTTP/1.1 502 Bad Gateway\r\nDate: Mon, 28 Dec 2026 19:09:48 GMT\r\nContent-Length: 0\r\n\r\n") }
+        defer { server.stop() }
+        try await withProxy(backend: backend) { port, proxy in
+            proxy.remote = { Self.serverAt(server.port) }
+            let answer = await self.send(Self.chat + "x-api-key: \(Self.key)\r\nContent-Length: 2\r\n\r\n{}", to: port)
+            XCTAssertTrue(answer.hasPrefix("HTTP/1.1 200") && answer.contains("here"), answer)
+        }
+    }
+
+    func testAnErrorOfTheServerIsPassedOn() async throws {
+        let backend = LocalSocket.Server(Self.ok())
+        let server = LocalSocket.Server { socket, _ in socket.send("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 2\r\n\r\n{}") }
+        defer { server.stop() }
+        try await withProxy(backend: backend) { port, proxy in
+            proxy.remote = { Self.serverAt(server.port) }
+            let answer = await self.send(Self.chat + "x-api-key: \(Self.key)\r\nContent-Length: 2\r\n\r\n{}", to: port)
+            XCTAssertTrue(answer.hasPrefix("HTTP/1.1 429"), answer)
+            XCTAssertTrue(backend.requests.isEmpty, "a request is never sent twice")
+        }
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
     }
 
     func testTheSharedKeyWorksWhileItIsAccepted() async throws {

@@ -193,6 +193,7 @@ type Manager struct {
 	refreshLoop   *authAutoRefreshLoop
 
 	requestPrepareLocks sync.Map
+	renewalsHeldUntil   atomic.Int64
 }
 
 // NewManager constructs a manager with optional custom selector and hook.
@@ -4396,6 +4397,24 @@ func (m *Manager) CanRefresh(auth *Auth) bool {
 		}
 	}
 	return false
+}
+
+// HoldRenewals asks background checks not to renew sign-ins for a while.
+func (m *Manager) HoldRenewals(d time.Duration) {
+	m.renewalsHeldUntil.Store(time.Now().Add(d).UnixNano())
+}
+
+// RenewalsHeld reports whether HoldRenewals still applies.
+func (m *Manager) RenewalsHeld() bool { return time.Now().UnixNano() < m.renewalsHeldUntil.Load() }
+
+// WithoutRenewal runs change while no renewal of the account can start or be under way.
+func (m *Manager) WithoutRenewal(id string, change func()) {
+	lockValue, _ := m.requestPrepareLocks.LoadOrStore(strings.TrimSpace(id), &requestAuthPrepareLock{})
+	if lock, ok := lockValue.(*requestAuthPrepareLock); ok {
+		lock.mu.Lock()
+		defer lock.mu.Unlock()
+	}
+	change()
 }
 
 // renew asks the provider for a new sign-in. Providers accept a refresh token once, so only

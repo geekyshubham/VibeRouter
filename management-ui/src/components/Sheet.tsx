@@ -7,7 +7,7 @@
    turns false, so the page can refuse. Keep it mounted and switch `open`; the
    last content stays while it slides out.
    ========================================================================== */
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import Icon from '../lib/icons';
 import { Overlay, restoreFocus, trapTab, usePresence, useScrollLock } from './Overlay';
 
@@ -38,11 +38,16 @@ function SheetBody({ open, onRequestClose, title, tile, actions, footer, childre
   const titleRef = useRef<HTMLHeadingElement>(null);
   useScrollLock(open);
 
-  useEffect(() => {
+  // Before it is drawn, so that Escape works as soon as it can be seen.
+  const before = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
     if (!open) return;
-    const before = document.activeElement as HTMLElement | null;
+    before.current = document.activeElement as HTMLElement | null;
     titleRef.current?.focus({ preventScroll: true });
-    return () => restoreFocus(before);
+  }, [open]);
+  // Afterwards, because React keeps the focus where it was while it changes the page.
+  useEffect(() => {
+    if (open) return () => restoreFocus(before.current);
   }, [open]);
 
   return (

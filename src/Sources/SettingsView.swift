@@ -3,20 +3,24 @@ import SwiftUI
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
         case accounts = "Accounts"
+        case apps = "Apps"
+        case server = "Server"
         case general = "General"
         case alerts = "Alerts"
         case usage = "Usage"
-        case copies = "App copies"
+        case copies = "Copies"
         case advanced = "Advanced"
         var id: String { rawValue }
 
         var icon: String {
             switch self {
             case .accounts: return "person.crop.circle"
+            case .apps: return "app.connected.to.app.below.fill"
             case .general: return "gearshape"
             case .alerts: return "bell"
             case .usage: return "chart.bar"
             case .copies: return "macwindow.on.rectangle"
+            case .server: return "server.rack"
             case .advanced: return "wrench.and.screwdriver"
             }
         }
@@ -43,14 +47,16 @@ struct SettingsView: View {
             Rectangle().fill(Palette.hairline).frame(height: 1)
             switch pane {
             case .accounts: SettingsAccountsPane(serverManager: serverManager, authManager: authManager, usageStore: usageStore)
+            case .apps: SettingsForm { ToolSetupSection(onOpenServer: { pane = .server }) }
             case .general: SettingsGeneralPane(authManager: authManager)
             case .alerts: SettingsAlertsPane()
             case .usage: usage
             case .copies: AppInstancesView(authManager: authManager, usageStore: usageStore)
+            case .server: SettingsServerPane()
             case .advanced: SettingsAdvancedPane(serverManager: serverManager)
             }
         }
-        .frame(minWidth: 620, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity, alignment: .top)
+        .frame(minWidth: 760, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity, alignment: .top)
         .background(Palette.background)
         .sheet(item: $actions.form) { AccountFormSheet(form: $0) }
         .onChange(of: actions.form) { form in if form != nil { pane = .accounts } }

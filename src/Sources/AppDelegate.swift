@@ -101,6 +101,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         setupAlertsAndSwitching()
         preloadIcons()
 
+        RemoteServer.shared.onChange = { [weak self] isOnline in
+            // The sign-ins first: this Mac may have renewed some while the server was off.
+            Task {
+                if isOnline { await AccountSyncRunner.shared.run() }
+                self?.refreshUsage()
+            }
+        }
+        RemoteServer.shared.start()
+        Task { await AccountSyncRunner.shared.start() }
         ProxyController.shared.start()
         UpdateController.shared.start()
 
@@ -167,6 +176,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // process boundaries, so rebuild the schedules/config that depend on them.
         usageStore.applyRefreshSettings()
         serverManager.handleObservedConfigInputsChanged()
+        RemoteServer.shared.reload()
     }
     
     private func setupSessionAndScheduler() {
@@ -384,7 +394,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func createSettingsWindow() {
-        settingsWindow = makeWindow(title: "VibeRouter Settings", size: NSSize(width: 700, height: 740), minimum: NSSize(width: 620, height: 560),
+        settingsWindow = makeWindow(title: "VibeRouter Settings", size: NSSize(width: 780, height: 740), minimum: NSSize(width: 760, height: 560),
                                     content: SettingsView(serverManager: serverManager, authManager: authManager, usageStore: usageStore))
     }
 
@@ -453,6 +463,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         serverManager.handleObservedConfigInputsChanged()
         authManager.refreshInBackground()
         nativeSession.refresh(accounts: accounts)
+        Task { await AccountSyncRunner.shared.run() }
 
         // Debounce quota fetches: FSEvents can fire in bursts when any auth JSON is rewritten.
         // Continuous materialize thrash used to re-enter here every second.
