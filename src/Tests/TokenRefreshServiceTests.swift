@@ -558,6 +558,23 @@ final class TokenRefreshServiceTests: XCTestCase {
         XCTAssertFalse(NativeUsageFetcher.claudeSessionIsAbsent(keychain: nil, status: errSecNotAvailable, file: nil))
     }
 
+    func testLoginClaudeCodeCouldNotRenewCountsAsSignedOut() throws {
+        func item(_ access: String, _ refresh: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["claudeAiOauth": [
+                "accessToken": access, "refreshToken": refresh, "expiresAt": 0,
+                "scopes": ["user:inference"], "subscriptionType": "max",
+            ], "mcpOAuth": [:]])
+        }
+        func absent(_ data: Data) -> Bool {
+            NativeUsageFetcher.claudeSessionIsAbsent(keychain: data, status: errSecSuccess, file: nil)
+        }
+        XCTAssertTrue(absent(try item("", "")))
+        XCTAssertTrue(absent(Data(#"{"claudeAiOauth":null}"#.utf8)))
+        XCTAssertFalse(absent(try item("", "rt")))
+        XCTAssertFalse(absent(try item("at", "")))
+        XCTAssertFalse(absent(Data(#"{"claudeAiOauth":"unknown"}"#.utf8)))
+    }
+
     func testClaudeNativeSessionPrefersKeychainOverLeftoverFile() throws {
         func credentials(_ access: String, expiresAt: Double) throws -> Data {
             try JSONSerialization.data(withJSONObject: ["claudeAiOauth": [

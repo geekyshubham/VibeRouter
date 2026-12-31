@@ -20,6 +20,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - A Claude sign-in copied from a Mac to another computer asks for a new sign-in once it ends, instead of waiting for Claude Code to renew it.
+- You can switch Claude accounts again after Claude Code's login has ended. The switch used to stop and blame a locked Keychain.
+- After you unlock the Keychain, a switch tries again at once instead of failing for up to ten minutes.
 
 ## [1.5.0] - 2026-12-23
 

@@ -378,6 +378,9 @@ final class NativeSessionManager: ObservableObject {
         // Codex may still have a good login for another workspace of the same address.
         if type != .codex, let reason = AccountHealth.needsSignInReason(account.id) { return .failure(message: reason) }
 
+        // The pause after a refusal is for background reads. This one the user asked for.
+        if !automatic { NativeKeychain.SecurityTool.retryAfterRefusal() }
+
         let app = DesktopApp(for: type)
         let appWasRunning = app?.isRunning ?? false
         if type == .cursor, appWasRunning, !restartApp {
@@ -536,7 +539,10 @@ final class NativeSessionManager: ObservableObject {
         case .claude:
             // Claude Code rotates its token, so an unread session would be lost for good.
             guard NativeUsageFetcher.readClaudeAppPayload(waitingUpTo: 20, fresh: true) != nil
-                || NativeUsageFetcher.claudeSessionIsAbsent() else { throw ClaudeCodeStore.Failure.unavailable }
+                || NativeUsageFetcher.claudeSessionIsAbsent() else {
+                let status = NativeKeychain.read(service: "Claude Code-credentials").status
+                throw status == errSecSuccess ? ClaudeCodeStore.Failure.damagedItem : .unavailable
+            }
             NativeUsageFetcher.overlayClaudeCLICredentials(inDirectory: authDirectory)
         case .cursor, .kiro:
             let copies = ToolLoginSync.copies(kind: type.rawValue)

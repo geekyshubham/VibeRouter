@@ -169,6 +169,12 @@ enum NativeKeychain {
         static let path = "/usr/bin/security"
         static let pauseAfterRefusal: TimeInterval = 10 * 60
 
+        static func retryAfterRefusal() {
+            lock.lock()
+            pausedUntil.removeAll()
+            lock.unlock()
+        }
+
         static func read(service: String, account: String?, wait: TimeInterval, fresh: Bool) -> (data: Data?, status: OSStatus) {
             var arguments = ["find-generic-password", "-s", service]
             if let account { arguments += ["-a", account] }

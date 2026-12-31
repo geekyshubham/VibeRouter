@@ -110,7 +110,10 @@ extension NativeUsageFetcher {
         case errSecSuccess:
             guard let keychain,
                   let root = try? JSONSerialization.jsonObject(with: keychain) as? [String: Any] else { return false }
-            return claudeAppPayload(keychain: keychain, file: nil) == nil && root["claudeAiOauth"] == nil
+            // A login Claude Code could not renew stays there with empty tokens.
+            guard let oauth = root["claudeAiOauth"], !(oauth is NSNull) else { return true }
+            guard let session = oauth as? [String: Any] else { return false }
+            return text(session, ["accessToken"]) == nil && text(session, ["refreshToken"]) == nil
         default:
             return false
         }
